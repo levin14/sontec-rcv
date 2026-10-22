@@ -1,0 +1,794 @@
+"""Carga de bases de población (Excel .xlsx) a base_pob_suceptible / base_pob_objeto.
+
+Lee el Excel con openpyxl, mapea los encabezados a las columnas reales y
+inserta las filas creando un registro en base_cargas. No recrea tablas.
+"""
+import io
+import unicodedata
+from datetime import datetime, date
+
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from app.core.responses import ErrorNegocio
+from app.repositories.admin_repository import AdminRepository
+from app.services import auditoria_service
+
+
+def _norm(h: str) -> str:
+    """Normaliza un encabezado: minúsculas, sin acentos, espacios→_."""
+    h = (h or "").strip().lower()
+    h = "".join(c for c in unicodedata.normalize("NFD", h) if unicodedata.category(c) != "Mn")
+    for ch in (" ", ".", "-", "/"):
+        h = h.replace(ch, "_")
+    while "__" in h:
+        h = h.replace("__", "_")
+    return h.strip("_")
+
+
+# Alias de encabezado → columna real en base_pob_suceptible.
+# Incluye los encabezados REALES que exporta SONTEC (ej. TIPO, CODHABILITA,
+# RAZONSOCIAL, DRESCPOBLAC, FNACIMIENTO, FechaCreatinina, EstadiodeERC), ya
+# normalizados (minúsculas, sin acentos ni separadores).
+ALIAS_SUS = {
+    "tipo_id": "tipo_id", "tipo_documento": "tipo_id", "tipo_doc": "tipo_id", "tipo": "tipo_id",
+    "identificacion": "identificacion", "documento": "identificacion", "id": "identificacion",
+    "nombre_completo": "nombre_completo", "nombres": "nombre_completo", "nombre": "nombre_completo",
+    "fecha_nacimiento": "fecha_nacimiento", "fec_nacimiento": "fecha_nacimiento", "fnacimiento": "fecha_nacimiento",
+    "edad": "edad", "curso_vida": "curso_vida", "cursovida": "curso_vida",
+    "genero": "genero", "sexo": "genero",
+    "estado": "estado", "tipo_poblacion": "tipo_poblacion",
+    "desc_tipo_poblacion": "desc_tipo_poblacion", "descripcion_tipo_poblacion": "desc_tipo_poblacion",
+    "drescpoblac": "desc_tipo_poblacion", "descpoblac": "desc_tipo_poblacion", "desc_poblacion": "desc_tipo_poblacion",
+    "departamento": "departamento", "municipio": "municipio", "zona": "zona",
+    # Nota: base_pob_suceptible NO tiene columna "direccion" (el PHP usa '' AS direccion),
+    # por eso no se mapea; si llega en el Excel, se ignora sin romper el INSERT.
+    "telefono": "telefono", "regimen": "regimen",
+    "nit_prestador": "nit_prestador", "nit": "nit_prestador",
+    "cod_habilitacion": "cod_habilitacion", "codigo_habilitacion": "cod_habilitacion", "codhabilita": "cod_habilitacion",
+    "razon_social": "razon_social", "ips_primaria": "razon_social", "razonsocial": "razon_social",
+    "patologia": "patologia",
+    "creatinina": "creatinina", "resultado_creatinina": "creatinina",
+    "fecha_creatinina": "fecha_creatinina", "fechacreatinina": "fecha_creatinina",
+    "tfg": "tfg", "tasa_filtracion": "tfg",
+    "estadio_erc": "estadio_erc", "estadio": "estadio_erc", "estadiodeerc": "estadio_erc", "estadio_de_erc": "estadio_erc",
+    "codigosiris": "codigoSiris", "codigo_siris": "codigoSiris", "siris": "codigoSiris",
+}
+# Para objeto reutilizamos lo común (identificación + geo + prestador + régimen)
+ALIAS_OBJ = {
+    "tipo_id": "tipo_id", "tipo_documento": "tipo_id", "tipo": "tipo_id",
+    "identificacion": "identificacion", "documento": "identificacion",
+    "apellido1": "apellido1", "primer_apellido": "apellido1",
+    "apellido2": "apellido2", "segundo_apellido": "apellido2",
+    "nombre1": "nombre1", "primer_nombre": "nombre1",
+    "nombre2": "nombre2", "segundo_nombre": "nombre2",
+    "genero": "genero", "sexo": "genero",
+    "fecha_nacimiento": "fecha_nacimiento", "fnacimiento": "fecha_nacimiento",
+    "edad": "edad", "zona": "zona",
+    "tipo_poblacion": "tipo_poblacion", "drescpoblac": "tipo_poblacion", "descpoblac": "tipo_poblacion",
+    "telefono": "telefono",
+    "nit_prestador": "nit_prestador", "nit": "nit_prestador",
+    "cod_habilitacion": "cod_habilitacion", "codigo_habilitacion": "cod_habilitacion", "codhabilita": "cod_habilitacion",
+    "razon_social": "razon_social", "razonsocial": "razon_social",
+    "departamento": "departamento",
+    "municipio": "municipio", "regimen": "regimen", "estado": "estado",
+}
+
+# Partes del nombre (encabezados separados) que se combinan en nombre_completo
+PARTES_NOMBRE = ["nombre1", "nombre2", "apellido1", "apellido2",
+                 "primer_nombre", "segundo_nombre", "primer_apellido", "segundo_apellido"]
+
+# Columnas objetivo esperadas y requeridas por tipo (para validar estructura)
+ESPERADAS = {
+    "susceptible": ["tipo_id", "identificacion", "nombre_completo", "fecha_nacimiento", "edad",
+                    "curso_vida", "genero", "estado", "tipo_poblacion", "departamento", "municipio",
+                    "zona", "telefono", "regimen", "nit_prestador", "cod_habilitacion",
+                    "razon_social", "patologia", "creatinina", "fecha_creatinina", "tfg", "estadio_erc", "codigoSiris"],
+    "objeto": ["tipo_id", "identificacion", "apellido1", "apellido2", "nombre1", "nombre2",
+               "genero", "fecha_nacimiento", "edad", "zona", "tipo_poblacion", "telefono",
+               "nit_prestador", "cod_habilitacion", "razon_social", "departamento", "municipio",
+               "regimen", "estado"],
+}
+# Mínimas obligatorias (si faltan, la carga se rechaza)
+REQUERIDAS = {
+    "susceptible": ["identificacion", "cod_habilitacion"],
+    "objeto": ["identificacion", "cod_habilitacion"],
+}
+
+NUM = {"edad", "tfg", "creatinina"}
+FECHAS = {"fecha_nacimiento", "fecha_creatinina"}
+
+# Valores "basura" que llegan en el Excel y deben tratarse como vacío (NULL).
+# OJO: 'NA' NO entra aquí porque en estadio_erc significa "sin estadio" (se
+# normaliza a 'SIN ESTADIO', no se anula).
+SENTINELAS = {"", "NONE", "NULL", "N/A", "#N/A", "NAN", "-", "--", "S/D", "SD", "."}
+
+# Valor canónico para "sin estadio" en estadio_erc. Antes era 'NA'; ahora el
+# Excel trae 'SIN ESTADIO' y se usa ese texto en toda la aplicación.
+SIN_ESTADIO = "SIN ESTADIO"
+# Variantes de entrada que significan "sin estadio" y se normalizan a SIN_ESTADIO.
+SIN_ESTADIO_ALIAS = {"NA", "N.A", "N/A", "SINESTADIO", "SIN_ESTADIO", "SIN ESTADIO", "S/E", "SE"}
+
+# Longitud máxima de codigoSiris (columna VARCHAR(15) en base_pob_suceptible)
+MAX_SIRIS = 15
+
+# ─────────── Dominios de lista cerrada para la validación estricta ───────────
+# Para texto se compara con TRIM y sin distinguir mayúsculas; luego se guarda la
+# forma canónica. Los acentos SÍ importan (DRESCPOBLAC).
+GENERO_VALIDOS = {"F", "M"}
+ZONA_VALIDOS = {"R1", "R2", "U1", "U2"}
+REGIMEN_CANON = {"subsidiado": "Subsidiado", "contributivo": "Contributivo"}
+DRESCPOBLAC_CANON = {
+    "comunidades indígenas": "Comunidades indígenas",
+    "otro grupo poblacional": "Otro grupo poblacional",
+}
+# PATOLOGIA: valores permitidos HTA, DM, MIXTO (se guarda 'MIXTO').
+PATOLOGIA_CANON = {"HTA": "HTA", "DM": "DM", "MIXTO": "MIXTO"}
+# EstadiodeERC: 'NA' se acepta como heredado y se guarda como 'SIN ESTADIO'
+ESTADIO_CANON = {"1": "1", "2": "2", "3A": "3A", "3B": "3B", "4": "4", "5": "5",
+                 "SIN ESTADIO": "SIN ESTADIO", "NA": "SIN ESTADIO"}
+
+# Encabezados de la PLANTILLA de cargue: son EXACTAMENTE los nombres reales de
+# las columnas de base_pob_suceptible / base_pob_objeto, en el mismo orden en que
+# están definidas, EXCLUYENDO las columnas autogeneradas o de control:
+#   id, id_carga (las genera PostgreSQL) y user_asignado (control interno).
+# Se obtienen dinámicamente del modelo para mantenerse sincronizadas con la tabla.
+from app.models.poblacion import BasePobSusceptible, BasePobObjeto
+
+# Columnas que NUNCA deben aparecer en la plantilla (el usuario no las diligencia)
+COLS_EXCLUIR_PLANTILLA = {"id", "id_carga", "user_asignado"}
+
+
+def _cols_tabla(modelo) -> list[str]:
+    """Nombres reales de columnas del modelo (tal como están en la BD), sin las de control."""
+    return [c.name for c in modelo.__table__.columns if c.name not in COLS_EXCLUIR_PLANTILLA]
+
+
+PLANTILLA_HEADERS = {
+    "susceptible": _cols_tabla(BasePobSusceptible),
+    "objeto": _cols_tabla(BasePobObjeto),
+}
+
+# Etiqueta visible (BASENT) para el reporte de errores, por columna canónica
+ETIQUETA_BASENT = {
+    "identificacion": "IDENTIFICACION", "fecha_nacimiento": "FNACIMIENTO",
+    "fecha_creatinina": "FechaCreatinina", "genero": "GENERO",
+    "desc_tipo_poblacion": "DRESCPOBLAC", "zona": "ZONA", "regimen": "REGIMEN",
+    "patologia": "PATOLOGIA", "estadio_erc": "EstadiodeERC", "nit_prestador": "NIT",
+    "cod_habilitacion": "CODHABILITA", "razon_social": "RAZONSOCIAL",
+    "departamento": "Departamento", "municipio": "Municipio",
+}
+
+
+class CargaService:
+    def __init__(self, db: Session):
+        self.db = db
+        self.repo = AdminRepository(db)
+
+    def plantilla_columnas(self, tipo: str) -> list[str]:
+        """Devuelve los encabezados de la plantilla (estructura BASENT) para el tipo,
+        sin las columnas autogeneradas/control (id, id_carga, etc.)."""
+        if tipo not in PLANTILLA_HEADERS:
+            raise ErrorNegocio("Tipo de base no válido (susceptible | objeto).", 422)
+        return list(PLANTILLA_HEADERS[tipo])
+
+    def plantilla_bytes(self, tipo: str) -> bytes:
+        """Genera un Excel (.xlsx) con la fila de encabezados de la plantilla del tipo.
+        Los encabezados son los de la estructura BASENT (los que el usuario diligencia),
+        sin id ni id_carga ni columnas de control."""
+        if tipo not in ("susceptible", "objeto"):
+            raise ErrorNegocio("Tipo de base no válido (susceptible | objeto).", 422)
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "POB_" + ("SUSCEPTIBLE" if tipo == "susceptible" else "OBJETO")
+        encabezados = PLANTILLA_HEADERS[tipo]
+        ws.append(encabezados)
+        # Estilo del encabezado (gris + negrita) y ancho de columnas
+        relleno = PatternFill("solid", fgColor="E6E6E6")
+        for i, _ in enumerate(encabezados, start=1):
+            celda = ws.cell(row=1, column=i)
+            celda.font = Font(bold=True)
+            celda.fill = relleno
+            ws.column_dimensions[celda.column_letter].width = 20
+        ws.freeze_panes = "A2"
+        buf = io.BytesIO()
+        wb.save(buf)
+        return buf.getvalue()
+
+    def _leer_encabezados(self, contenido: bytes) -> list[str]:
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(contenido), read_only=True, data_only=True)
+        ws = wb.active
+        try:
+            fila = next(ws.iter_rows(values_only=True))
+        except StopIteration:
+            raise ErrorNegocio("El archivo está vacío.", 422)
+        return [_norm(str(c)) if c is not None else "" for c in fila]
+
+    def analizar_estructura(self, tipo: str, contenido: bytes) -> dict:
+        """Valida la estructura del Excel SIN insertar datos.
+        Devuelve columnas reconocidas, faltantes (esperadas no halladas),
+        no_reconocidas y si la estructura es válida."""
+        if tipo not in ("susceptible", "objeto"):
+            raise ErrorNegocio("Tipo de base no válido (susceptible | objeto).", 422)
+        try:
+            from openpyxl import load_workbook  # noqa: F401
+        except ImportError:
+            raise ErrorNegocio("Falta la librería openpyxl en el backend.", 500)
+
+        alias = ALIAS_SUS if tipo == "susceptible" else ALIAS_OBJ
+        encabezados = self._leer_encabezados(contenido)
+        detectadas = [h for h in encabezados if h]
+        # columnas destino que logramos mapear
+        mapeadas = {alias[h] for h in encabezados if h in alias}
+        # Las partes del nombre (nombre1/apellido1…) componen nombre_completo
+        hay_partes_nombre = any(h in PARTES_NOMBRE for h in encabezados)
+        if tipo == "susceptible" and hay_partes_nombre:
+            mapeadas.add("nombre_completo")
+        # edad y curso de vida se derivan de la fecha de nacimiento si no vienen
+        if tipo == "susceptible" and "fecha_nacimiento" in mapeadas:
+            mapeadas.update({"edad", "curso_vida"})
+        reconocidas = sorted(mapeadas)
+        # No consideramos "no reconocidas" a las partes del nombre (sí se usan)
+        no_reconocidas = sorted(h for h in detectadas if h not in alias and h not in PARTES_NOMBRE)
+        faltantes = [c for c in ESPERADAS[tipo] if c not in mapeadas]
+        requeridas_faltantes = [c for c in REQUERIDAS[tipo] if c not in mapeadas]
+        valido = len(requeridas_faltantes) == 0
+
+        # ── Validación de calidad de datos (muestra de filas) ──
+        advertencias = self._escanear_datos(tipo, contenido, alias) if valido else []
+
+        return {
+            "valido": valido,
+            "columnas_detectadas": detectadas,
+            "columnas_reconocidas": reconocidas,
+            "columnas_no_reconocidas": no_reconocidas,
+            "columnas_faltantes": faltantes,
+            "requeridas_faltantes": requeridas_faltantes,
+            "advertencias": advertencias,
+            "mensaje": ("Estructura válida." if valido
+                        else "Faltan columnas obligatorias: " + ", ".join(requeridas_faltantes)),
+        }
+
+    # Dominios válidos para las validaciones de datos de la NT-RCV
+    PATOLOGIAS_VALIDAS = {"DM", "HTA", "MIXTO"}
+    # 'SIN ESTADIO' es el nuevo valor para "sin estadio" (antes 'NA', que se acepta por compatibilidad)
+    ESTADIOS_VALIDOS = {"1", "2", "3A", "3B", "4", "5", "SIN ESTADIO", "NA"}
+
+    def _escanear_datos(self, tipo: str, contenido: bytes, alias: dict) -> list[str]:
+        """Revisa una muestra de filas y devuelve advertencias legibles sobre
+        calidad de los datos (sin bloquear la carga). Solo aplica a susceptible
+        los chequeos de patología/estadio; para ambos revisa id y prestador."""
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(contenido), read_only=True, data_only=True)
+        ws = wb.active
+        it = ws.iter_rows(values_only=True)
+        try:
+            enc = [_norm(str(c)) if c is not None else "" for c in next(it)]
+        except StopIteration:
+            return ["El archivo no tiene filas de datos."]
+        col_idx = {i: alias[h] for i, h in enumerate(enc) if h in alias}
+
+        total = 0
+        sin_id = sin_cod = pat_mal = est_mal = 0
+        pat_ejemplos, est_ejemplos = set(), set()
+        vistos, duplicados = set(), 0
+        LIMITE = 5000  # tope de filas a escanear para no penalizar archivos enormes
+
+        for fila in it:
+            if fila is None or all(v is None for v in fila):
+                continue
+            total += 1
+            if total > LIMITE:
+                break
+            reg = {col: fila[i] for i, col in col_idx.items() if i < len(fila)}
+
+            ident = reg.get("identificacion")
+            ident = str(ident).strip() if ident is not None else ""
+            if not ident or ident.upper() in SENTINELAS:
+                sin_id += 1
+            else:
+                if ident in vistos:
+                    duplicados += 1
+                vistos.add(ident)
+
+            cod = reg.get("cod_habilitacion")
+            if not (str(cod).strip() if cod is not None else ""):
+                sin_cod += 1
+
+            if tipo == "susceptible":
+                pat = str(reg.get("patologia") or "").strip().upper()
+                if pat and pat not in self.PATOLOGIAS_VALIDAS:
+                    pat_mal += 1
+                    if len(pat_ejemplos) < 5:
+                        pat_ejemplos.add(pat)
+                est = str(reg.get("estadio_erc") or "").strip().upper()
+                if est and est not in self.ESTADIOS_VALIDOS:
+                    est_mal += 1
+                    if len(est_ejemplos) < 5:
+                        est_ejemplos.add(est)
+
+        adv = []
+        if sin_id:
+            adv.append(f"{sin_id} fila(s) sin identificación: no se cargarán.")
+        if duplicados:
+            adv.append(f"{duplicados} identificación(es) duplicada(s) dentro del archivo.")
+        if sin_cod:
+            adv.append(f"{sin_cod} fila(s) sin código de habilitación: no aparecerán al filtrar por prestador.")
+        if pat_mal:
+            adv.append(f"{pat_mal} fila(s) con patología fuera de DM/HTA/MIXTO "
+                       f"(ej.: {', '.join(sorted(pat_ejemplos))}).")
+        if est_mal:
+            adv.append(f"{est_mal} fila(s) con estadio fuera de 1/2/3A/3B/4/5/NA "
+                       f"(ej.: {', '.join(sorted(est_ejemplos))}).")
+        if total > LIMITE:
+            adv.append(f"Validación limitada a las primeras {LIMITE} filas.")
+        return adv
+
+    # ─────────────── Validación estricta por columna (BASENT) ───────────────
+    @staticmethod
+    def _parse_fecha(val):
+        """Devuelve (date|None, valida, vacia). Acepta datetime de Excel y varios
+        formatos de texto de fecha."""
+        if val is None:
+            return None, True, True
+        if isinstance(val, (datetime, date)):
+            return (val.date() if isinstance(val, datetime) else val), True, False
+        s = str(val).strip()
+        if s == "" or s.upper() in SENTINELAS:
+            return None, True, True
+        for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d"):
+            try:
+                return datetime.strptime(s[:10], fmt).date(), True, False
+            except ValueError:
+                continue
+        return None, False, False
+
+    def _prestadores_lookup(self) -> dict:
+        """Mapa código de habilitación → {nit, razon_social} de prestadores activos."""
+        rows = self.db.execute(text(
+            "SELECT codigo_habilitacion, nit, razon_social FROM prestadores WHERE activo = TRUE"))
+        lk = {}
+        for r in rows:
+            m = r._mapping
+            cod = (m["codigo_habilitacion"] or "").strip()
+            if cod:
+                lk[cod] = {"nit": (str(m["nit"]) if m["nit"] is not None else "").strip(),
+                           "razon": (m["razon_social"] or "").strip()}
+        return lk
+
+    @staticmethod
+    def _txt(v) -> str:
+        """Convierte un valor de celda a texto limpio (sin '.0' de floats enteros)."""
+        if v is None:
+            return ""
+        if isinstance(v, float) and v.is_integer():
+            return str(int(v))
+        return str(v).strip()
+
+    def _geo_ref(self) -> dict:
+        """Referencia de departamentos→municipios. Como no hay catálogo geográfico
+        dedicado, se construye desde prestadores UNION base_pob_suceptible (igual que
+        el módulo geo). Claves normalizadas (minúsculas, sin espacios)."""
+        ref: dict[str, set] = {}
+        rows = self.db.execute(text("""
+            SELECT departamento, municipio FROM (
+                SELECT departamento, municipio FROM prestadores
+                UNION ALL SELECT departamento, municipio FROM base_pob_suceptible
+            ) t
+            WHERE departamento IS NOT NULL AND TRIM(departamento) <> ''
+        """))
+        for r in rows:
+            d = (r._mapping["departamento"] or "").strip().lower()
+            m = (r._mapping["municipio"] or "").strip().lower()
+            if d:
+                ref.setdefault(d, set())
+                if m:
+                    ref[d].add(m)
+        return ref
+
+    def _validar_susceptible(self, datos: list, src_idx: dict) -> list[dict]:
+        """Valida TODAS las filas y acumula los errores (fila, columna, valor, motivo).
+        No se detiene en el primero. Las filas de datos empiezan en la fila 2 del Excel."""
+        errores = []
+        lk = self._prestadores_lookup()
+        geo = self._geo_ref()   # {depto_norm: {municipio_norm, ...}}
+
+        def raw(canon, fila):
+            i = src_idx.get(canon)
+            return fila[i] if (i is not None and i < len(fila)) else None
+
+        def err(nfila, canon, valor, motivo):
+            errores.append({"fila": nfila, "columna": ETIQUETA_BASENT.get(canon, canon),
+                            "valor": "" if valor is None else str(valor), "motivo": motivo})
+
+        for pos, fila in enumerate(datos):
+            nfila = pos + 2  # +1 por encabezado, +1 por índice base 0
+
+            # Identificación obligatoria
+            ident = self._txt(raw("identificacion", fila))
+            if not ident or ident.upper() in SENTINELAS:
+                err(nfila, "identificacion", ident, "La identificación es obligatoria.")
+
+            # Fechas
+            fn, fn_ok, fn_vacia = self._parse_fecha(raw("fecha_nacimiento", fila))
+            if fn_vacia:
+                err(nfila, "fecha_nacimiento", raw("fecha_nacimiento", fila), "La fecha de nacimiento es obligatoria.")
+            elif not fn_ok:
+                err(nfila, "fecha_nacimiento", raw("fecha_nacimiento", fila), "Fecha inválida (use AAAA-MM-DD o DD/MM/AAAA).")
+            fc, fc_ok, fc_vacia = self._parse_fecha(raw("fecha_creatinina", fila))
+            if not fc_vacia and not fc_ok:
+                err(nfila, "fecha_creatinina", raw("fecha_creatinina", fila), "Fecha inválida (use AAAA-MM-DD o DD/MM/AAAA).")
+
+            # GENERO ∈ {F, M}
+            g = self._txt(raw("genero", fila)).upper()
+            if g not in GENERO_VALIDOS:
+                err(nfila, "genero", raw("genero", fila), "Valor no permitido (solo F o M).")
+
+            # DRESCPOBLAC
+            dp = self._txt(raw("desc_tipo_poblacion", fila)).lower()
+            if dp not in DRESCPOBLAC_CANON:
+                err(nfila, "desc_tipo_poblacion", raw("desc_tipo_poblacion", fila),
+                    'Valor no permitido (solo "Comunidades indígenas" u "Otro grupo poblacional").')
+
+            # ZONA ∈ {R1,R2,U1,U2}
+            z = self._txt(raw("zona", fila)).upper()
+            if z not in ZONA_VALIDOS:
+                err(nfila, "zona", raw("zona", fila), "Valor no permitido (solo R1, R2, U1, U2).")
+
+            # DEPARTAMENTO y MUNICIPIO válidos y coherentes entre sí
+            # (referencia: prestadores ∪ base_pob_suceptible). Si no hay referencia, se omite.
+            if geo:
+                dep = self._txt(raw("departamento", fila))
+                mun = self._txt(raw("municipio", fila))
+                depn, munn = dep.lower(), mun.lower()
+                if not dep:
+                    err(nfila, "departamento", dep, "El departamento es obligatorio.")
+                elif depn not in geo:
+                    err(nfila, "departamento", dep, "Departamento no válido (no existe en la referencia).")
+                elif not mun:
+                    err(nfila, "municipio", mun, "El municipio es obligatorio.")
+                elif munn not in geo[depn]:
+                    err(nfila, "municipio", mun,
+                        f"Municipio no válido o no corresponde al departamento '{dep}'.")
+
+            # REGIMEN ∈ {Subsidiado, Contributivo}
+            rg = self._txt(raw("regimen", fila)).lower()
+            if rg not in REGIMEN_CANON:
+                err(nfila, "regimen", raw("regimen", fila), "Valor no permitido (solo Subsidiado o Contributivo).")
+
+            # PATOLOGIA ∈ {HTA, DM, MIXTO}
+            pa = self._txt(raw("patologia", fila)).upper()
+            if pa not in PATOLOGIA_CANON:
+                err(nfila, "patologia", raw("patologia", fila), "Valor no permitido (solo HTA, DM o MIXTO).")
+
+            # EstadiodeERC ∈ {1,2,3A,3B,4,5,SIN ESTADIO}
+            es = self._txt(raw("estadio_erc", fila)).upper()
+            if es not in ESTADIO_CANON:
+                err(nfila, "estadio_erc", raw("estadio_erc", fila),
+                    "Valor no permitido (solo 1, 2, 3A, 3B, 4, 5 o SIN ESTADIO).")
+
+            # Prestador: CODHABILITA debe existir en 'prestadores' y coincidir NIT + RAZONSOCIAL
+            cod = self._txt(raw("cod_habilitacion", fila))
+            if not cod:
+                err(nfila, "cod_habilitacion", cod, "El código de habilitación es obligatorio.")
+            elif cod not in lk:
+                err(nfila, "cod_habilitacion", cod, "El prestador no está registrado en la tabla prestadores.")
+            else:
+                p = lk[cod]
+                nit = self._txt(raw("nit_prestador", fila))
+                if nit and nit != p["nit"]:
+                    err(nfila, "nit_prestador", nit,
+                        f"El NIT no coincide con el prestador registrado (esperado: {p['nit']}).")
+                rz = self._txt(raw("razon_social", fila))
+                if rz and rz.casefold() != p["razon"].casefold():
+                    err(nfila, "razon_social", rz,
+                        "La razón social no coincide con el prestador registrado.")
+        return errores
+
+    def _clasificar_existentes(self, datos: list, src_idx: dict):
+        """Compara cada fila contra lo YA cargado en base_pob_suceptible.
+
+        Reglas (en este orden):
+          1) Duplicado EXACTO: coincide identificación + departamento + municipio +
+             cod_habilitación → NO se carga (se omite) y se reporta como duplicado.
+          2) Cambio de IPS: la identificación ya existe pero con cod_habilitación
+             DIFERENTE → SÍ se carga, y se informa (prestador anterior vs nuevo).
+        También se aplica el duplicado exacto DENTRO del mismo archivo.
+
+        Devuelve (duplicados, cambios_ips, set_de_posiciones_a_omitir).
+        """
+        from sqlalchemy import bindparam
+
+        def raw(canon, fila):
+            i = src_idx.get(canon)
+            return fila[i] if (i is not None and i < len(fila)) else None
+
+        # Identificaciones presentes en el archivo
+        idents = sorted({self._txt(raw("identificacion", f)) for f in datos
+                         if self._txt(raw("identificacion", f))})
+        existentes: dict[str, list] = {}
+        if idents:
+            sql = text("""
+                SELECT identificacion, departamento, municipio, cod_habilitacion, razon_social
+                FROM base_pob_suceptible WHERE identificacion IN :lst
+            """).bindparams(bindparam("lst", expanding=True))
+            for r in self.db.execute(sql, {"lst": idents}):
+                m = r._mapping
+                existentes.setdefault(self._txt(m["identificacion"]), []).append({
+                    "dep": (m["departamento"] or "").strip(),
+                    "mun": (m["municipio"] or "").strip(),
+                    "cod": (m["cod_habilitacion"] or "").strip(),
+                    "razon": (m["razon_social"] or "").strip(),
+                })
+
+        duplicados, cambios, omitir = [], [], set()
+        vistos_archivo = set()   # key4 ya vistos dentro del propio archivo
+
+        for pos, fila in enumerate(datos):
+            nfila = pos + 2
+            ident = self._txt(raw("identificacion", fila))
+            dep = self._txt(raw("departamento", fila))
+            mun = self._txt(raw("municipio", fila))
+            cod = self._txt(raw("cod_habilitacion", fila))
+            razon = self._txt(raw("razon_social", fila))
+            key4 = (ident, dep.lower(), mun.lower(), cod)
+
+            prev = existentes.get(ident, [])
+            # 1) Duplicado exacto (contra BD o contra el propio archivo)
+            exacto_bd = any(e["dep"].lower() == dep.lower() and e["mun"].lower() == mun.lower()
+                            and e["cod"] == cod for e in prev)
+            if exacto_bd or key4 in vistos_archivo:
+                omitir.add(pos)
+                duplicados.append({"fila": nfila, "identificacion": ident,
+                                   "departamento": dep, "municipio": mun, "cod_habilitacion": cod})
+                continue
+
+            # 2) Cambio de IPS: misma identificación, distinto cod_habilitación en BD
+            otro = next((e for e in prev if e["cod"] and e["cod"] != cod), None)
+            if otro:
+                cambios.append({
+                    "fila": nfila, "identificacion": ident,
+                    "cod_anterior": otro["cod"], "razon_anterior": otro["razon"],
+                    "cod_nuevo": cod, "razon_nuevo": razon,
+                    "mensaje": "Ahora lo manejará otra IPS.",
+                })
+            vistos_archivo.add(key4)
+
+        return duplicados, cambios, omitir
+
+    def cargar_excel(self, tipo: str, nombre_archivo: str, contenido: bytes, actor: int) -> dict:
+        if tipo not in ("susceptible", "objeto"):
+            raise ErrorNegocio("Tipo de base no válido (susceptible | objeto).", 422)
+        try:
+            from openpyxl import load_workbook
+        except ImportError:
+            raise ErrorNegocio("Falta la librería openpyxl en el backend.", 500)
+
+        wb = load_workbook(io.BytesIO(contenido), read_only=True, data_only=True)
+        ws = wb.active
+        filas = ws.iter_rows(values_only=True)
+        try:
+            encabezados = [_norm(str(c)) if c is not None else "" for c in next(filas)]
+        except StopIteration:
+            raise ErrorNegocio("El archivo está vacío.", 422)
+
+        alias = ALIAS_SUS if tipo == "susceptible" else ALIAS_OBJ
+        tabla = "base_pob_suceptible" if tipo == "susceptible" else "base_pob_objeto"
+        # Mapa índice-columna → columna real
+        col_idx = {}
+        for i, h in enumerate(encabezados):
+            if h in alias:
+                col_idx[i] = alias[h]
+        # Mapa canónico → índice (para la validación por columna; último gana)
+        src_idx = {}
+        for i, h in enumerate(encabezados):
+            if h in alias:
+                src_idx[alias[h]] = i
+        # Índices de las partes del nombre (para componer nombre_completo en susceptible)
+        idx_nombre = [i for i, h in enumerate(encabezados) if h in PARTES_NOMBRE]
+        # Validar columnas obligatorias según el tipo
+        mapeadas = set(col_idx.values())
+        req_faltan = [c for c in REQUERIDAS[tipo] if c not in mapeadas]
+        if req_faltan:
+            raise ErrorNegocio("El Excel no cumple la estructura. Faltan columnas obligatorias: "
+                               + ", ".join(req_faltan), 422)
+
+        # Materializar las filas de datos (descartando filas totalmente vacías)
+        datos = [f for f in filas if not (f is None or all(v is None for v in f))]
+        # El archivo debe traer al menos una fila de datos (no solo los encabezados)
+        if not datos:
+            raise ErrorNegocio(
+                "El archivo no contiene filas de datos (solo encabezados). "
+                "Diligencia la plantilla y vuelve a cargarla.", 422)
+
+        # ── Validación estricta por columna + duplicados/cambios de IPS (susceptible) ──
+        duplicados, cambios_ips, omitir = [], [], set()
+        if tipo == "susceptible":
+            errores = self._validar_susceptible(datos, src_idx)
+            if errores:
+                # NO se inserta nada; se devuelve el reporte detallado para el frontend
+                return {"cargado": False, "total_filas": len(datos),
+                        "total_errores": len(errores), "errores": errores,
+                        "duplicados": [], "cambios_ips": []}
+            # Sin errores: clasificar duplicados exactos (omitir) y cambios de IPS (cargar)
+            duplicados, cambios_ips, omitir = self._clasificar_existentes(datos, src_idx)
+
+        tipo_base = "POB_SUCEPTIBLE" if tipo == "susceptible" else "POB_OBJETO"
+        id_carga = self.repo.crear_carga(tipo_base, nombre_archivo, actor)
+
+        ok_, err, total = 0, 0, 0
+        err_ejemplo = None   # primer error de inserción (diagnóstico)
+        for pos, fila in enumerate(datos):
+            total += 1
+            if pos in omitir:          # duplicado exacto → no se inserta
+                continue
+            registro = {"id_carga": id_carga}
+            for i, col in col_idx.items():
+                val = fila[i] if i < len(fila) else None
+                registro[col] = self._convertir(col, val)
+
+            if tipo == "susceptible":
+                # 1) Nombre completo a partir de las partes (ignorando basura como 'NONE')
+                if not registro.get("nombre_completo") and idx_nombre:
+                    partes = []
+                    for i in idx_nombre:
+                        v = fila[i] if i < len(fila) else None
+                        if v is None:
+                            continue
+                        t = str(v).strip()
+                        if t and t.upper() not in SENTINELAS:
+                            partes.append(t)
+                    if partes:
+                        registro["nombre_completo"] = " ".join(partes)
+                # 2) Edad y curso de vida: se CONSERVAN tal cual vienen en el archivo;
+                #    solo se calculan desde la fecha de nacimiento cuando vienen vacíos.
+                #    (El motor de la NT normaliza la etiqueta de curso de vida al agrupar.)
+                if registro.get("edad") in (None, ""):
+                    ed = self._edad_desde_fnac(registro.get("fecha_nacimiento"))
+                    if ed is not None:
+                        registro["edad"] = ed
+                if not registro.get("curso_vida"):
+                    cvv = self._curso_vida_por_edad(registro.get("edad")
+                                                    or self._edad_desde_fnac(registro.get("fecha_nacimiento")))
+                    if cvv:
+                        registro["curso_vida"] = cvv
+
+            if not registro.get("identificacion"):
+                err += 1
+                continue
+            try:
+                # Entrecomillar los identificadores para soportar columnas con
+                # mayúsculas como "codigoSiris" sin romper las demás (minúsculas).
+                cols = ", ".join(f'"{k}"' for k in registro.keys())
+                ph = ", ".join(f":{k}" for k in registro.keys())
+                # SAVEPOINT por fila: si una fila falla, solo se revierte esa fila
+                # y la transacción sigue viva (evita "transacción abortada" en PostgreSQL).
+                with self.db.begin_nested():
+                    self.db.execute(text(f"INSERT INTO {tabla} ({cols}) VALUES ({ph})"), registro)
+                ok_ += 1
+            except Exception as ex:
+                err += 1
+                if err_ejemplo is None:
+                    # Guardar un ejemplo del error (solo el mensaje raíz) para diagnóstico
+                    err_ejemplo = str(getattr(ex, "orig", ex)).splitlines()[0][:300]
+
+        self.repo.cerrar_carga(id_carga, total, ok_, err)
+        auditoria_service.registrar(self.db, actor, tabla, id_carga, "CARGA_EXCEL",
+                                    despues={"archivo": nombre_archivo, "total": total, "ok": ok_,
+                                             "error": err, "duplicados": len(duplicados),
+                                             "cambios_ips": len(cambios_ips)})
+        self.db.commit()
+        return {
+            "cargado": True, "id_carga": id_carga,
+            "total_filas": total, "filas_ok": ok_, "filas_error": err,
+            "omitidos_duplicado": len(duplicados), "total_cambios_ips": len(cambios_ips),
+            "errores": [], "duplicados": duplicados, "cambios_ips": cambios_ips,
+            "error_insercion_ejemplo": err_ejemplo,
+            "resumen": {
+                "total": total, "cargados": ok_,
+                "omitidos_duplicado": len(duplicados), "cambios_ips": len(cambios_ips),
+                "con_error_insercion": err,
+            },
+        }
+
+    @staticmethod
+    def _edad_desde_fnac(fnac) -> int | None:
+        """Calcula la edad (años cumplidos) a partir de la fecha de nacimiento."""
+        if not isinstance(fnac, (datetime, date)):
+            return None
+        f = fnac.date() if isinstance(fnac, datetime) else fnac
+        hoy = date.today()
+        edad = hoy.year - f.year - ((hoy.month, hoy.day) < (f.month, f.day))
+        return edad if 0 <= edad <= 120 else None
+
+    @staticmethod
+    def _curso_vida_por_edad(edad) -> str | None:
+        """Agrupa la edad en el curso de vida del Ministerio (grupos de la NT-RCV)."""
+        if edad is None or edad == "":
+            return None
+        try:
+            e = int(edad)
+        except (TypeError, ValueError):
+            return None
+        if e <= 5:
+            return "0-5"
+        if e <= 11:
+            return "6-11"
+        if e <= 17:
+            return "12-17"
+        if e <= 26:
+            return "18-26"
+        if e <= 59:
+            return "27-59"
+        return "60+"
+
+    @staticmethod
+    def _a_numero(s: str):
+        """Convierte un texto numérico a float tolerando separadores de miles y
+        coma decimal (formato Colombia): '29,97'→29.97, '1.234,56'→1234.56,
+        '0.8'→0.8, '999'→999."""
+        t = s.strip()
+        if "," in t and "." in t:
+            t = t.replace(".", "").replace(",", ".")   # '.' miles, ',' decimal
+        elif "," in t:
+            t = t.replace(",", ".")                     # ',' decimal
+        try:
+            return float(t)
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _convertir(col: str, val):
+        if val is None:
+            return None
+        # Fechas (datetime de Excel o texto ISO)
+        if col in FECHAS:
+            if isinstance(val, (datetime, date)):
+                return val.date() if isinstance(val, datetime) else val
+            try:
+                return datetime.strptime(str(val)[:10], "%Y-%m-%d").date()
+            except Exception:
+                return None
+
+        s = str(val).strip()
+        up = s.upper()
+
+        # estadio_erc: 'NA' y variantes se normalizan a 'SIN ESTADIO'
+        if col == "estadio_erc":
+            if up in SIN_ESTADIO_ALIAS:
+                return SIN_ESTADIO
+            if up in SENTINELAS:      # vacío real → también "sin estadio"
+                return SIN_ESTADIO
+            return up                 # '1', '2', '3A', '3B', '4', '5'
+
+        # Valores basura → NULL
+        if up in SENTINELAS:
+            return None
+
+        # Numéricos con coma decimal
+        if col in NUM:
+            return CargaService._a_numero(s)
+
+        # Normalizaciones de dominio para que coincidan con los cálculos de la NT
+        if col == "patologia":
+            return PATOLOGIA_CANON.get(up, up)   # MIXTO → MIXTOS; DM / HTA
+        if col == "regimen":
+            return REGIMEN_CANON.get(s.strip().lower(), s)   # canónico Subsidiado/Contributivo
+        if col == "desc_tipo_poblacion":
+            return DRESCPOBLAC_CANON.get(s.strip().lower(), s)
+        if col == "genero":
+            return up[:1]             # F / M
+        if col == "codigoSiris":
+            # Evita notación científica de Excel y recorta a la longitud de la columna
+            if isinstance(val, float) and val.is_integer():
+                s = str(int(val))
+            return s[:MAX_SIRIS]
+        if col == "identificacion":
+            # Si Excel lo entregó como número, quitar el '.0' final
+            if isinstance(val, float) and val.is_integer():
+                return str(int(val))
+            return s
+        return s

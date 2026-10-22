@@ -1,0 +1,85 @@
+"""Bases de carga y población mapeadas a tablas EXISTENTES.
+
+IDENTIFICACION es String (alfanumérica, ej. 91798I2932).
+user_asignado marca la población ya asignada a una NT (código NT);
+NULL/'' = pendiente por asignar.
+"""
+from sqlalchemy import Column, Integer, SmallInteger, String, Date, DateTime, Numeric, ForeignKey
+from app.db.session import Base
+
+
+class BaseCarga(Base):
+    __tablename__ = "base_cargas"
+    id = Column(Integer, primary_key=True)
+    tipo_base = Column(String(20), nullable=False)
+    nombre_archivo = Column(String(250))
+    total_filas = Column(Integer, default=0)
+    filas_ok = Column(Integer, default=0)
+    filas_error = Column(Integer, default=0)
+    estado = Column(String(10), default="OK")
+    uploaded_by = Column(Integer)
+    created_at = Column(DateTime)
+
+
+class BasePobSusceptible(Base):
+    # Nota: el nombre real de la tabla conserva la grafía original 'suceptible'.
+    __tablename__ = "base_pob_suceptible"
+    id = Column(Integer, primary_key=True)
+    id_carga = Column(Integer, ForeignKey("base_cargas.id"), nullable=False)
+    tipo_id = Column(String(5))
+    identificacion = Column(String(25), nullable=False)   # VARCHAR alfanumérico
+    nombre_completo = Column(String(250))
+    fecha_nacimiento = Column(Date)
+    edad = Column(SmallInteger)
+    # Admite tanto el código corto ('60+') como la etiqueta larga del Ministerio
+    # ('VEJEZ : 60 años y más'); el motor de la NT normaliza al agrupar.
+    curso_vida = Column(String(60))
+    genero = Column(String(1))
+    estado = Column(String(30))
+    tipo_poblacion = Column(String(5))
+    desc_tipo_poblacion = Column(String(250))
+    departamento = Column(String(100))
+    municipio = Column(String(100))
+    zona = Column(String(5))
+    telefono = Column(String(30))
+    regimen = Column(String(30))
+    nit_prestador = Column(String(20))
+    cod_habilitacion = Column(String(25))
+    razon_social = Column(String(250))
+    patologia = Column(String(10))
+    creatinina = Column(Numeric(8, 3))
+    fecha_creatinina = Column(Date)
+    tfg = Column(Numeric(8, 3))
+    estadio_erc = Column(String(5))
+    # Código SIRIS (numérico, máx. 15 caracteres). Columna real "codigoSiris".
+    codigo_siris = Column("codigoSiris", String(15))
+    # Atributo Python 'user_asignado' → columna real 'user_asignado'.
+    # Si en tu BD la columna se llama "userAsignado" (camelCase), cambia
+    # el primer argumento de Column por "userAsignado".
+    user_asignado = Column("user_asignado", String(30))
+
+
+class BasePobObjeto(Base):
+    __tablename__ = "base_pob_objeto"
+    id = Column(Integer, primary_key=True)
+    id_carga = Column(Integer, ForeignKey("base_cargas.id"), nullable=False)
+    tipo_id = Column(String(5))
+    identificacion = Column(String(25), nullable=False)
+    apellido1 = Column(String(80))
+    apellido2 = Column(String(80))
+    nombre1 = Column(String(80))
+    nombre2 = Column(String(80))
+    genero = Column(String(1))
+    fecha_nacimiento = Column(Date)
+    edad = Column(SmallInteger)
+    zona = Column(String(5))
+    tipo_poblacion = Column(String(120))
+    telefono = Column(String(30))
+    nit_prestador = Column(String(20))
+    cod_habilitacion = Column(String(25))
+    razon_social = Column(String(250))
+    departamento = Column(String(100))
+    municipio = Column(String(100))
+    regimen = Column(String(30))
+    estado = Column(String(30))
+    user_asignado = Column("user_asignado", String(30))

@@ -1,0 +1,134 @@
+"""Lógica de negocio de administración: usuarios, roles/permisos y prestadores."""
+import re
+from sqlalchemy.orm import Session
+
+from app.core.responses import ErrorNegocio
+from app.core.security import pwd_context
+from app.repositories.admin_repository import AdminRepository
+from app.services import auditoria_service
+
+
+class AdminService:
+    def __init__(self, db: Session):
+        self.db = db
+        self.repo = AdminRepository(db)
+
+    # ─────────── USUARIOS ───────────
+    def listar_usuarios(self, q=None):
+        return self.repo.listar_usuarios(q)
+
+    def guardar_usuario(self, id_: int | None, d: dict, actor: int) -> dict:
+        err = []
+        if len(d.get("nombre_usuario", "").strip()) < 4:
+            err.append("El usuario debe tener al menos 4 caracteres.")
+        elif not re.match(r"^[a-zA-Z0-9._]+$", d["nombre_usuario"].strip()):
+            err.append("El usuario solo admite letras, números, punto y guion bajo.")
+        if len(d.get("nombre", "").strip()) < 2: err.append("El nombre es obligatorio.")
+        if len(d.get("apellido", "").strip()) < 2: err.append("El apellido es obligatorio.")
+        if not re.match(r"[^@]+@[^@]+\.[^@]+", d.get("email", "")): err.append("Correo no válido.")
+        if d.get("tipo_usuario") not in ("EPS", "IPS"): err.append("Tipo de usuario no válido.")
+        if not d.get("id_rol"): err.append("Seleccione un rol.")
+        if d.get("tipo_usuario") == "IPS" and not d.get("id_prestador"):
+            err.append("Un usuario IPS requiere prestador vinculado.")
+        # Contraseña: obligatoria al crear; opcional al editar
+        pwd = d.get("password") or ""
+        if not id_ and len(pwd) < 8:
+            err.append("La contraseña debe tener al menos 8 caracteres.")
+        if pwd and (not re.search(r"[A-Z]", pwd) or not re.search(r"[0-9]", pwd)):
+            err.append("La contraseña debe incluir una mayúscula y un número.")
+        if err:
+            raise ErrorNegocio(" | ".join(err), 422)
+
+        nu = d["nombre_usuario"].strip()
+        email = d["email"].strip().lower()
+        if self.repo.usuario_existe("nombre_usuario", nu, id_):
+            raise ErrorNegocio("El nombre de usuario ya está en uso.", 409)
+        if self.repo.usuario_existe("email", email, id_):
+            raise ErrorNegocio("El correo ya está registrado.", 409)
+
+        payload = {
+            "id_rol": int(d["id_rol"]), "tipo_usuario": d["tipo_usuario"],
+            "id_prestador": int(d["id_prestador"]) if d.get("id_prestador") else None,
+            "nombre_usuario": nu, "nombre": d["nombre"].strip(), "apellido": d["apellido"].strip(),
+            "email": email, "cargo": (d.get("cargo") or None), "telefono": (d.get("telefono") or None),
+            "activo": bool(d.get("activo", True)),
+            "password_hash": pwd_context.hash(pwd) if pwd else None,
+        }
+        if id_:
+            self.repo.actualizar_usuario(id_, payload); accion = "UPDATE"
+        else:
+            id_ = self.repo.crear_usuario(payload); accion = "CREATE"
+        auditoria_service.registrar(self.db, actor, "usuarios", id_, accion,
+                                    despues={"nombre_usuario": nu, "id_rol": payload["id_rol"]})
+        self.db.commit()
+        return {"id": id_}
+
+    # ─────────── ROLES / PERMISOS ───────────
+    def roles(self): return self.repo.listar_roles()
+    def modulos(self): return self.repo.listar_modulos()
+    def permisos(self, id_rol): return self.repo.permisos_de_rol(id_rol)
+
+    def crear_rol(self, nombre: str, descripcion: str | None, actor: int) -> dict:
+        nombre = (nombre or "").strip()
+        if len(nombre) < 3:
+            raise ErrorNegocio("El nombre del rol debe tener al menos 3 caracteres.", 422)
+        if self.repo.rol_existe(nombre):
+            raise ErrorNegocio("Ya existe un rol con ese nombre.", 409)
+        id_rol = self.repo.crear_rol(nombre, (descripcion or "").strip() or None)
+        auditoria_service.registrar(self.db, actor, "roles", id_rol, "CREATE",
+                                    despues={"nombre": nombre})
+        self.db.commit()
+        return {"id": id_rol, "nombre": nombre}
+
+    def guardar_permisos(self, id_rol: int, permisos: list[dict], actor: int) -> dict:
+        for p in permisos:
+            self.repo.set_permiso(id_rol, int(p["id_modulo"]),
+                                  {k: bool(p.get(k)) for k in ("ver", "crear", "editar", "eliminar")})
+        auditoria_service.registrar(self.db, actor, "permisos", id_rol, "UPDATE",
+                                    despues={"id_rol": id_rol, "modulos": len(permisos)})
+        self.db.commit()
+        return {"id_rol": id_rol, "modulos": len(permisos)}
+
+    def actualizar_rol(self, id_: int, nombre: str, descripcion: str | None, actor: int) -> dict:
+        nombre = (nombre or "").strip()
+        if len(nombre) < 3:
+            raise ErrorNegocio("El nombre del rol debe tener al menos 3 caracteres.", 422)
+        if self.repo.rol_existe(nombre, id_):
+            raise ErrorNegocio("Ya existe otro rol con ese nombre.", 409)
+        self.repo.actualizar_rol(id_, nombre, (descripcion or "").strip() or None)
+        auditoria_service.registrar(self.db, actor, "roles", id_, "UPDATE", despues={"nombre": nombre})
+        self.db.commit()
+        return {"id": id_, "nombre": nombre}
+
+    # ─────────── PRESTADORES ───────────
+    def listar_prestadores(self, q=None): return self.repo.listar_prestadores(q)
+
+    def guardar_prestador(self, id_: int | None, d: dict, actor: int) -> dict:
+        if not (d.get("codigo_habilitacion") or "").strip():
+            raise ErrorNegocio("El código de habilitación es obligatorio.", 422)
+        if not (d.get("razon_social") or "").strip():
+            raise ErrorNegocio("La razón social es obligatoria.", 422)
+        cod = d["codigo_habilitacion"].strip()
+        if self.repo.prestador_cod_existe(cod, id_):
+            raise ErrorNegocio("Ya existe un prestador con ese código de habilitación.", 409)
+        payload = {
+            "codigo_habilitacion": cod, "nit": (d.get("nit") or None),
+            "razon_social": d["razon_social"].strip(), "nivel_atencion": (d.get("nivel_atencion") or None),
+            "tipo": (d.get("tipo") or None), "departamento": (d.get("departamento") or None),
+            "municipio": (d.get("municipio") or None), "direccion": (d.get("direccion") or None),
+            "telefono": (d.get("telefono") or None), "email": (d.get("email") or None),
+            "activo": bool(d.get("activo", True)),
+        }
+        if id_:
+            self.repo.actualizar_prestador(id_, payload); accion = "UPDATE"
+        else:
+            id_ = self.repo.crear_prestador(payload); accion = "CREATE"
+        auditoria_service.registrar(self.db, actor, "prestadores", id_, accion,
+                                    despues={"codigo_habilitacion": cod})
+        self.db.commit()
+        return {"id": id_}
+
+    def geo_departamentos(self): return self.repo.geo_departamentos()
+    def geo_municipios(self, depto): return self.repo.geo_municipios(depto)
+
+    def listar_cargas(self): return self.repo.listar_cargas()

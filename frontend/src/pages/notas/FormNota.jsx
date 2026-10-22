@@ -1,0 +1,725 @@
+import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useParams, useNavigate } from 'react-router-dom';
+import { detalleNota, previewNota, generarNota, actualizarNota, enviarConcertacion } from '../../api/notas';
+import ModalPoblacion from '../../components/notas/ModalPoblacion';
+import TablaServiciosNT from '../../components/notas/TablaServiciosNT';
+import TablaMedicamentosNT from '../../components/notas/TablaMedicamentosNT';
+import TablaPoblacionNT from '../../components/notas/TablaPoblacionNT';
+
+/* ════════════════════════════════════════════════════════════════════
+   Nueva Nota Técnica RCV — réplica del módulo PHP crear.php
+   Mismos cálculos, estructura y organización de formularios:
+     Servicio:     cumAn = pob × frec_anual ; cumMe = cumAn/12 ;
+                   costo = cumMe × periodo × tarifa
+     Medicamento:  tot = pob × frec_mensual × periodo ;
+                   costoAnual = tot × costo_unitario
+     Total NT = Σ costos servicios + Σ costos medicamentos
+   ════════════════════════════════════════════════════════════════════ */
+
+const cop = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
+const num = (n) => Number(n || 0).toLocaleString('es-CO');
+
+// Grupos de curso de vida (clave BD → etiqueta)
+const GRUPOS = [
+  ['0-5', 'Primera infancia (0–5)'], ['6-11', 'Infancia (6–11)'],
+  ['12-17', 'Adolescencia (12–17)'], ['18-26', 'Juventud (18–26)'],
+  ['27-59', 'Adultez (27–59)'], ['60+', 'Vejez (60+)'],
+];
+// Columnas de estadios ERC
+const EST_COLS = [['i', 'Est. I'], ['ii', 'Est. II'], ['3a', 'III-A'], ['3b', 'III-B'],
+  ['iv', 'Est. IV'], ['v', 'Est. V'], ['se', 'Sin Est.']];
+const PATS = [['dm', 'DM', '#2980b9'], ['hta', 'HTA', '#c0392b'], ['mixtos', 'MIXTOS', '#8e44ad']];
+
+export default function FormNota() {
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const esEdicion = !!id;
+
+  // ── Estado general ──
+  const [nt, setNt] = useState(null);                 // detalle en edición
+  const [modalAbierto, setModalAbierto] = useState(false);
+  const [filtros, setFiltros] = useState(null);       // filtros del modal (creación)
+  const [conteos, setConteos] = useState(null);
+  const [periodo, setPeriodo] = useState(12);
+  const [modalidad, setModalidad] = useState('CAPITA');
+  const [fase, setFase] = useState('Tratamiento');
+  const [msg, setMsg] = useState('');
+  const [proc, setProc] = useState(false);
+  const [tab, setTab] = useState('svc');
+
+  // ── Datos calculados (preview) ──
+  const [prestador, setPrestador] = useState({ razon_social: '', nit: '', codigo_habilitacion: '', departamento: '', municipio: '' });
+  const [regimen, setRegimen] = useState('');
+  const [pob, setPob] = useState(null);               // totales/geo/tipo/sexo/curso_vida/estadios
+  const [svcRows, setSvcRows] = useState([]);          // servicios editables
+  const [medRows, setMedRows] = useState([]);          // medicamentos editables
+  const [pobSus, setPobSus] = useState([]);
+  const [pobObj, setPobObj] = useState([]);
+  const [generado, setGenerado] = useState(false);
+
+  // Resumen de costos EN VIVO en edición (lo actualizan las tablas de ítems)
+  const [resumenEd, setResumenEd] = useState(null);
+  const onResumenEd = useCallback((r) => r && setResumenEd(r), []);
+  // Conteos de población en vivo (de la pestaña Susceptible) para el Resumen NT
+  const onConteosSus = useCallback((c) => {
+    if (!c) return;
+    setPob(prev => prev ? {
+      ...prev,
+      totales: { ...prev.totales, total: c.total, susceptible: c.susceptible, objeto: c.objeto },
+      sexo: { femenino: c.femenino, masculino: c.masculino },
+    } : prev);
+  }, []);
+
+  // Filtros de la tabla de servicios
+  const [fSvc, setFSvc] = useState({ pat: '', est: '', q: '' });
+  const [fMed, setFMed] = useState('');
+
+  // ───────────────────── Carga en modo edición ─────────────────────
+  useEffect(() => {
+    if (!esEdicion) return;
+    detalleNota(id).then(r => {
+      if (r.success && r.data) {
+        const d = r.data; const db = d.datos_basicos || {};
+        setNt(d);
+        setPeriodo(db.periodo_meses || 12);
+        setModalidad(db.modalidad_pago || 'CAPITA');
+        setRegimen(db.regimen || '');
+        setPrestador({
+          razon_social: d.razon_social || '', nit: d.nit || '',
+          codigo_habilitacion: d.codigo_habilitacion || '',
+          departamento: d.pss_departamento || '', municipio: d.pss_municipio || '',
+        });
+        // Reconstruir agregados desde las tablas hijas guardadas
+        setPob(construirPobDesdeDetalle(d));
+        // Resumen de costos inicial desde los valores guardados de la NT
+        setResumenEd({
+          valor_total_servicios: Number(d.valor_total_servicios || 0),
+          valor_total_medicamentos: Number(d.valor_total_medicamentos || 0),
+          valor_total: Number(d.valor_total_servicios || 0) + Number(d.valor_total_medicamentos || 0),
+        });
+        setGenerado(true);
+      }
+    });
+  }, [id, esEdicion]);
+
+  // ───────────────────── Aplicar filtros del modal ─────────────────────
+  function onAplicar(f, c) {
+    setFiltros(f);
+    setConteos(c);
+    setRegimen(f.regimen || '');
+    setPrestador(p => ({ ...p, codigo_habilitacion: f.cod || '', departamento: f.depto || '', municipio: f.mun || '' }));
+    setModalAbierto(false);
+    setGenerado(false);
+    setPob(null); setSvcRows([]); setMedRows([]);
+  }
+
+  // ───────────────────── Generar NT (preview, sin persistir) ─────────────────────
+  async function onGenerar() {
+    if (!filtros || (!filtros.cod && !filtros.id_carga)) {
+      setMsg('Seleccione un Prestador (PSS) o una Carga en "Selec. Población" primero.');
+      return;
+    }
+    if ((conteos?.pendiente || 0) === 0) {
+      setMsg('No hay población pendiente por asignar para los filtros seleccionados.');
+      return;
+    }
+    if (!window.confirm(
+      `Se calcularán los datos de población para la nueva Nota Técnica.\n\n` +
+      `• Registros encontrados: ${num(conteos.pendiente)}\n\n¿Desea continuar con la generación?`)) return;
+
+    setProc(true); setMsg('');
+    try {
+      const r = await previewNota({ filtros, periodo_meses: Number(periodo) });
+      if (!r.success) { setMsg(r.message); return; }
+      const d = r.data;
+      setPrestador({
+        razon_social: d.prestador?.razon_social || '', nit: d.prestador?.nit || '',
+        codigo_habilitacion: d.cod_habilitacion || '',
+        departamento: d.prestador?.departamento || '', municipio: d.prestador?.municipio || '',
+      });
+      setRegimen(d.regimen || '');
+      setPob({ totales: d.totales, geo: d.geo, tipo: d.tipo, sexo: d.sexo,
+        curso_vida: d.curso_vida, estadios: d.estadios });
+      // Servicios: población esperada del cálculo COUNTIFS; tarifa de referencia
+      setSvcRows((d.servicios || []).map(s => ({
+        id: s.id, patologia: s.patologia, estadio: s.estadio, codigo_cups: s.codigo_cups,
+        descripcion: s.descripcion, desc_agrupador: s.desc_agrupador, frec_gpc: s.frec_gpc,
+        frec_anual: Number(s.frec_anual) || 0, frec_mensual: Number(s.frec_mensual) || 0,
+        pob: Number(d.pob_por_servicio?.[s.id] ?? d.totales?.objeto ?? 0),
+        tarifa: Number(s.tarifa_referencia) || 0,
+      })));
+      // Medicamentos: población total por defecto; costo unitario de referencia
+      setMedRows((d.medicamentos || []).map(m => ({
+        id: m.id, codigo_cum: m.codigo_cum, nombre: m.nombre, principio_activo: m.principio_activo,
+        concentracion: m.concentracion, via_administracion: m.via_administracion,
+        frec_diaria: m.frec_diaria, frec_mensual: Number(m.frec_mensual) || 0,
+        pob: Number(d.totales?.objeto || 0), costo_unitario: Number(m.costo_unitario_referencia) || 0,
+      })));
+      setPobSus(d.pob_susceptible || []);
+      setPobObj(d.pob_objeto || []);
+      setGenerado(true);
+      window.alert(
+        `✅ Datos calculados correctamente.\n\n` +
+        `• Población total:        ${num(d.totales?.total)}\n` +
+        `• Población susceptible:  ${num(d.totales?.susceptible)}\n` +
+        `• Población objeto:       ${num(d.totales?.objeto)}\n\n` +
+        `Revise los datos y haga clic en "Guardar Nota Técnica" para crearla.`);
+    } catch (e) { setMsg(e.response?.data?.message || e.message); }
+    finally { setProc(false); }
+  }
+
+  // ───────────────────── Guardar / Enviar NT (persistir) ─────────────────────
+  async function onGuardar(enviar) {
+    if (!generado || !filtros) { setMsg('Primero genere los datos de población.'); return; }
+    if (!window.confirm(enviar
+      ? '¿Enviar la Nota Técnica? Quedará disponible para concertación.'
+      : '¿Guardar la Nota Técnica con los valores actuales?')) return;
+    setProc(true); setMsg('');
+    try {
+      const payload = {
+        filtros, periodo_meses: Number(periodo), modalidad_pago: modalidad,
+        servicios: svcRows.map(s => ({ id_catalogo: s.id, poblacion: Math.round(s.pob), tarifa: Math.round(s.tarifa) })),
+        medicamentos: medRows.map(m => ({ id_catalogo: m.id, poblacion: Math.round(m.pob), costo_unitario: Math.round(m.costo_unitario) })),
+      };
+      const r = await generarNota(payload);
+      if (!r.success) { setMsg(r.message); return; }
+      if (enviar) {
+        try { await enviarConcertacion(r.data.id); } catch { /* queda en creación si falla */ }
+      }
+      // La población quedó ASIGNADA a esta NT y ya no estará disponible para otra.
+      window.alert(`✅ ${r.message}\n\n${num(r.data.asignados)} registros quedaron asignados a esta NT ` +
+        `y ya no podrán asignarse a otra nota técnica.`);
+      navigate(`/notas/${r.data.id}`);
+    } catch (e) { setMsg(e.response?.data?.message || e.message); }
+    finally { setProc(false); }
+  }
+
+  // ───────────────────── Actualizar (edición, acumulativo) ─────────────────────
+  async function onActualizar() {
+    setProc(true); setMsg('');
+    try {
+      const chk = await actualizarNota(id, false);
+      if (!chk.success) { setMsg(chk.message); return; }
+      if ((chk.data.nuevos || 0) === 0) { window.alert(`ℹ️ ${chk.data.mensaje}`); return; }
+      if (!window.confirm(`Se encontraron ${chk.data.nuevos} registros nuevos (actuales: ${chk.data.total_anterior}).\n¿Agregarlos a la NT?`)) return;
+      const ap = await actualizarNota(id, true);
+      if (ap.success) { window.alert(`✅ ${ap.data.resumen}`); detalleNota(id).then(r => r.success && setNt(r.data)); }
+      else setMsg(ap.message);
+    } catch (e) { setMsg(e.response?.data?.message || e.message); }
+    finally { setProc(false); }
+  }
+
+  async function onEnviarConcertacion() {
+    if (!window.confirm('¿Enviar esta NT a concertación? No podrás editar la población luego.')) return;
+    setProc(true); setMsg('');
+    try {
+      const r = await enviarConcertacion(id);
+      if (r.success) { window.alert('✅ ' + r.message); detalleNota(id).then(x => x.success && setNt(x.data)); }
+      else setMsg(r.message);
+    } catch (e) { setMsg(e.response?.data?.message || e.message); }
+    finally { setProc(false); }
+  }
+
+  // ───────────────────── Cálculos en vivo ─────────────────────
+  const svcCalc = useMemo(() => svcRows.map(s => {
+    const cumAn = s.pob * s.frec_anual;
+    const cumMe = cumAn / 12;
+    const costo = cumMe * periodo * s.tarifa;
+    return { cumAn, cumMe, costo };
+  }), [svcRows, periodo]);
+
+  const medCalc = useMemo(() => medRows.map(m => {
+    const tot = m.pob * m.frec_mensual * periodo;
+    const costo = tot * m.costo_unitario;
+    return { tot, costo };
+  }), [medRows, periodo]);
+
+  const totSvc = useMemo(() => svcCalc.reduce((a, c) => a + c.costo, 0), [svcCalc]);
+  const totMed = useMemo(() => medCalc.reduce((a, c) => a + c.costo, 0), [medCalc]);
+  const totalNT = totSvc + totMed;
+
+  // En edición el total viene del resumen EN VIVO (lo actualizan las tablas de ítems)
+  const totSvcEd = Number(resumenEd?.valor_total_servicios || 0);
+  const totMedEd = Number(resumenEd?.valor_total_medicamentos || 0);
+  const totSvcView = esEdicion ? totSvcEd : totSvc;
+  const totMedView = esEdicion ? totMedEd : totMed;
+  const totalView = totSvcView + totMedView;
+
+  // Filtros de las tablas
+  const svcVis = useMemo(() => svcRows.map((s, i) => ({ ...s, _i: i })).filter(s =>
+    (!fSvc.pat || (s.patologia || '').toUpperCase() === fSvc.pat) &&
+    (!fSvc.est || (s.estadio || '').toUpperCase() === fSvc.est.toUpperCase()) &&
+    (!fSvc.q || (s.codigo_cups || '').toLowerCase().includes(fSvc.q.toLowerCase()) ||
+      (s.descripcion || '').toLowerCase().includes(fSvc.q.toLowerCase()))
+  ), [svcRows, fSvc]);
+
+  const medVis = useMemo(() => medRows.map((m, i) => ({ ...m, _i: i })).filter(m =>
+    !fMed || (`${m.codigo_cum}${m.nombre}${m.principio_activo}`).toLowerCase().includes(fMed.toLowerCase())
+  ), [medRows, fMed]);
+
+  // Helpers de edición de filas
+  const setSvc = useCallback((i, campo, val) => setSvcRows(rs => {
+    const c = [...rs]; c[i] = { ...c[i], [campo]: Math.max(0, Number(val) || 0) }; return c;
+  }), []);
+  const setMed = useCallback((i, campo, val) => setMedRows(rs => {
+    const c = [...rs]; c[i] = { ...c[i], [campo]: Math.max(0, Number(val) || 0) }; return c;
+  }), []);
+
+  const cv = pob?.curso_vida || {};
+  const est = pob?.estadios || {};
+  const geo = pob?.geo || {}; const tipo = pob?.tipo || {}; const tot = pob?.totales || {}; const sexo = pob?.sexo || {};
+  const tcv = GRUPOS.reduce((a, [g]) => {
+    const r = cv[g] || {}; a.d += r.dm || 0; a.h += r.hta || 0; a.m += r.mixtos || 0; return a;
+  }, { d: 0, h: 0, m: 0 });
+
+  return (
+    <div>
+      <div className="d-flex align-items-center mb-2">
+        <h5 className="fw-bold mb-0">
+          <i className="fas fa-heart-pulse me-2 text-danger"></i>
+          {esEdicion ? `Editar NT · ${nt?.codigo_nt || ''}` : 'Nueva Nota Técnica RCV'}
+          {esEdicion && nt?.estado ? ` · ${nt.estado}` : ''}
+        </h5>
+        <button className="btn btn-sm btn-outline-secondary ms-auto" onClick={() => navigate('/notas')}>
+          <i className="fas fa-arrow-left me-1"></i>Volver
+        </button>
+      </div>
+
+      {msg && <div className="alert alert-warning py-2" style={{ fontSize: '.8rem' }}>{msg}</div>}
+
+      {/* ═══ FILTROS DE CARGA / IDENTIFICACIÓN ═══ */}
+      <div className="nt-section">
+        <div className="nt-sb">
+          {/* Botón + chip de selección de población (solo creación) */}
+          {!esEdicion && (
+            <div className="d-flex align-items-center gap-2 flex-wrap mb-2">
+              <button type="button" className="btn btn-sm btn-outline-success fw-semibold"
+                      onClick={() => setModalAbierto(true)}>
+                <i className="fas fa-box-archive me-1"></i>Selec. Población
+              </button>
+              {filtros?.cod && (
+                <span className="badge bg-success-subtle text-success border border-success-subtle px-2 py-1" style={{ fontSize: '.7rem' }}>
+                  PSS {filtros.cod}{filtros.depto ? ` · ${filtros.depto}` : ''}{filtros.mun ? ` · ${filtros.mun}` : ''}
+                </span>
+              )}
+              <span className="badge bg-success" style={{ fontSize: '.68rem' }}>
+                <i className="fas fa-users me-1"></i>{num(conteos?.pendiente)} pendientes
+              </span>
+            </div>
+          )}
+
+          <div className="row g-1 align-items-end">
+            <div className="col-md-4">
+              <label className="form-label">Prestador NT <span className="text-danger">*</span></label>
+              <input type="text" className="form-control nt-ro" readOnly tabIndex={-1}
+                     value={prestador.razon_social} placeholder="Se completará al generar…" />
+            </div>
+            <div className="col-md-2">
+              <label className="form-label">Régimen</label>
+              <input type="text" className="form-control nt-ro" readOnly tabIndex={-1}
+                     value={regimen || '— Según población —'} />
+            </div>
+            <div className="col-md-2">
+              <label className="form-label">NIT Prestador</label>
+              <input type="text" className="form-control nt-ro" readOnly tabIndex={-1} value={prestador.nit} />
+            </div>
+            <div className="col-md-2">
+              <label className="form-label">Código Habilitación</label>
+              <input type="text" className="form-control nt-ro" readOnly tabIndex={-1} value={prestador.codigo_habilitacion} />
+            </div>
+            <div className="col-md-2">
+              <label className="form-label">Departamento</label>
+              <input type="text" className="form-control nt-ro" readOnly tabIndex={-1} value={prestador.departamento} />
+            </div>
+            <div className="col-md-2">
+              <label className="form-label">Municipio</label>
+              <input type="text" className="form-control nt-ro" readOnly tabIndex={-1} value={prestador.municipio} />
+            </div>
+            <div className="col-md-1">
+              <label className="form-label">Período (m)</label>
+              <input type="number" min={1} max={12} className="form-control" value={periodo}
+                     disabled={esEdicion}
+                     onChange={e => setPeriodo(Math.min(12, Math.max(1, Number(e.target.value) || 1)))} />
+            </div>
+            <div className="col-md-2">
+              <label className="form-label">Modalidad Pago</label>
+              <select className="form-select" value={modalidad} disabled={esEdicion}
+                      onChange={e => setModalidad(e.target.value)}>
+                <option value="CAPITA">Cápita</option>
+                <option value="EVENTO">Evento</option>
+                <option value="PAQUETE">Paquete</option>
+                <option value="GLOBAL">Global</option>
+              </select>
+            </div>
+            <div className="col-md-2">
+              <label className="form-label">Fase Atención</label>
+              <select className="form-select" value={fase} onChange={e => setFase(e.target.value)}>
+                <option>Tratamiento</option><option>Promoción</option><option>Prevención</option>
+                <option>Diagnóstico</option><option>Rehabilitación</option>
+              </select>
+            </div>
+            <div className="col-md-auto">
+              <label className="form-label d-block">&nbsp;</label>
+              {esEdicion ? (
+                <button type="button" className="btn btn-warning fw-bold" style={{ borderRadius: 8 }}
+                        onClick={onActualizar} disabled={proc}>
+                  <i className="fas fa-rotate me-1"></i>{proc ? '…' : 'Actualizar datos'}
+                </button>
+              ) : (
+                <button type="button" className="btn btn-info fw-bold" style={{ borderRadius: 8 }}
+                        onClick={onGenerar} disabled={proc}>
+                  <i className="fas fa-bolt me-1"></i>{proc ? 'Calculando…' : 'Generar NT'}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* ═══ POBLACIÓN: Curso de Vida + Geografía + Resumen NT ═══ */}
+      {pob && (
+        <div className="row g-2 mb-2">
+          {/* Curso de vida */}
+          <div className="col">
+            <div className="nt-section h-100">
+              <div className="nt-sh"><i className="fas fa-people-group"></i>Población por Curso de Vida
+                <span className="ms-auto"><i className="fas fa-lock fa-xs"></i></span></div>
+              <div className="nt-sb p-2">
+                <table className="table table-bordered cv-tbl mb-0">
+                  <thead><tr><th className="td-g">Grupo Etáreo</th><th>DM</th><th>HTA</th><th>MIXTOS</th></tr></thead>
+                  <tbody>
+                    {GRUPOS.map(([g, lbl]) => {
+                      const r = cv[g] || {};
+                      return (<tr key={g}>
+                        <td className="td-g">{lbl}</td>
+                        <td>{r.dm || 0}</td><td>{r.hta || 0}</td><td>{r.mixtos || 0}</td>
+                      </tr>);
+                    })}
+                  </tbody>
+                  <tfoot><tr className="cv-total-row">
+                    <td className="td-g">TOTAL</td><td>{tcv.d}</td><td>{tcv.h}</td><td>{tcv.m}</td>
+                  </tr></tfoot>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          {/* Distribución geográfica + resumen poblacional */}
+          <div className="col">
+            <div className="nt-section h-100">
+              <div className="nt-sh"><i className="fas fa-map-location-dot"></i>Distribución Geográfica y Tipo Población
+                <span className="ms-auto"><i className="fas fa-lock fa-xs"></i></span></div>
+              <div className="nt-sb p-0">
+                <table className="table table-bordered geo-tbl mb-0">
+                  <thead><tr>
+                    <th colSpan={2} className="geo-th">Área de Residencia</th>
+                    <th colSpan={2} className="geo-th">Tipo de Población</th>
+                  </tr></thead>
+                  <tbody>
+                    <tr><td className="geo-lbl">U1 – Cabecera</td><td className="geo-val">{geo.u1 || 0}</td>
+                        <td className="geo-lbl">Indígena</td><td className="geo-val">{tipo.indigena || 0}</td></tr>
+                    <tr><td className="geo-lbl">U2 – Centro</td><td className="geo-val">{geo.u2 || 0}</td>
+                        <td className="geo-lbl">Discapacitada</td><td className="geo-val">{tipo.discapacitada || 0}</td></tr>
+                    <tr><td className="geo-lbl">R1 – Resto Rural</td><td className="geo-val">{geo.r1 || 0}</td>
+                        <td className="geo-lbl">Afrodescendiente</td><td className="geo-val">{tipo.afrodescendiente || 0}</td></tr>
+                    <tr><td className="geo-lbl">R2 – Disperso</td><td className="geo-val">{geo.r2 || 0}</td>
+                        <td className="geo-lbl">No Indígena</td><td className="geo-val">{tipo.no_indigena || 0}</td></tr>
+                  </tbody>
+                </table>
+                <table className="table table-bordered geo-tbl mb-0" style={{ borderTop: '2px solid #3d4a5c' }}>
+                  <thead><tr><th colSpan={4} style={{ background: '#3d4a5c', color: '#fff', fontSize: '.63rem', textTransform: 'uppercase', padding: '3px 8px' }}>Resumen Poblacional</th></tr></thead>
+                  <tbody>
+                    <tr><td className="geo-lbl">Total</td><td className="geo-val fw-semibold">{num(tot.total)}</td>
+                        <td className="geo-lbl">Susceptible</td><td className="geo-val"><span className="badge bg-info text-dark">{num(tot.susceptible)}</span></td></tr>
+                    <tr><td className="geo-lbl">Objeto</td><td className="geo-val"><span className="badge bg-success">{num(tot.objeto)}</span></td>
+                        <td className="geo-lbl">Sin Estudio</td><td className="geo-val">{num(tot.sin_estudio)}</td></tr>
+                    <tr><td className="geo-lbl">Estudiada</td><td className="geo-val">{num(tot.estudiada)}</td>
+                        <td className="geo-lbl" style={{ color: '#d63384', fontWeight: 700 }}>F (Femenino)</td><td className="geo-val"><span className="badge" style={{ background: '#d63384' }}>{num(sexo.femenino)}</span></td></tr>
+                    <tr><td className="geo-lbl" style={{ color: '#0d6efd', fontWeight: 700 }}>M (Masculino)</td><td className="geo-val"><span className="badge bg-primary">{num(sexo.masculino)}</span></td>
+                        <td colSpan={2}></td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          {/* Resumen NT (costos) */}
+          <div className="col-auto d-flex align-items-stretch">
+            <div className="nt-section h-100" style={{ minWidth: 190 }}>
+              <div className="nt-sh" style={{ background: '#3d4a5c', color: '#fff' }}><i className="fas fa-calculator me-1"></i>Resumen NT</div>
+              <div className="nt-sb d-flex flex-column gap-2" style={{ background: '#f8f9fa' }}>
+                <div className="d-flex flex-column">
+                  <span style={{ fontSize: '.78rem', color: '#6c757d' }}>Servicios y Tecnologías</span>
+                  <span className="fw-semibold" style={{ fontSize: '1.05rem', color: '#0d6efd' }}>{cop(totSvcView)}</span>
+                </div>
+                <div className="d-flex flex-column">
+                  <span style={{ fontSize: '.78rem', color: '#6c757d' }}>Medicamentos</span>
+                  <span className="fw-semibold" style={{ fontSize: '1.05rem', color: '#fd7e14' }}>{cop(totMedView)}</span>
+                </div>
+                <hr className="my-1" />
+                <div className="d-flex flex-column">
+                  <span style={{ fontSize: '.78rem', color: '#6c757d' }}>TOTAL NT</span>
+                  <span className="fw-bold" style={{ fontSize: '1.3rem', color: '#198754' }}>{cop(totalView)}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ═══ ESTADIOS ERC ═══ */}
+      {pob && (
+        <div className="nt-section">
+          <div className="nt-sh"><i className="fas fa-chart-gantt"></i>Distribución por Estadios ERC</div>
+          <div className="nt-sb" style={{ padding: '6px 8px', overflowX: 'auto' }}>
+            <table className="table table-bordered est-tbl mb-0" style={{ width: '100%' }}>
+              <thead><tr>
+                <th>Pat.</th>{EST_COLS.map(([, l]) => <th key={l}>{l}</th>)}<th>TOTAL</th>
+              </tr></thead>
+              <tbody>
+                {PATS.map(([pp, lbl, col]) => {
+                  const e = est[pp] || {};
+                  const t = EST_COLS.reduce((a, [k]) => a + (e[k] || 0), 0);
+                  return (<tr key={pp}>
+                    <td><span className="badge" style={{ background: col, fontSize: '.65rem' }}>{lbl}</span></td>
+                    {EST_COLS.map(([k]) => <td key={k}>{e[k] || 0}</td>)}
+                    <td className="fw-bold">{t}</td>
+                  </tr>);
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ═══ PESTAÑAS EN EDICIÓN (gestión CRUD de ítems de la NT) ═══ */}
+      {esEdicion && nt && (
+        <div className="nt-section">
+          <div className="nt-sh"><i className="fas fa-table-list"></i>Servicios, Tecnologías y Medicamentos</div>
+          <ul className="nav nav-tabs nt-tabs px-3 pt-2">
+            <li className="nav-item"><button className={`nav-link${tab === 'svc' ? ' active' : ''}`} onClick={() => setTab('svc')}>
+              <i className="fas fa-stethoscope me-1"></i>Servicios y Tecnologías</button></li>
+            <li className="nav-item"><button className={`nav-link${tab === 'med' ? ' active' : ''}`} onClick={() => setTab('med')}>
+              <i className="fas fa-pills me-1"></i>Medicamentos</button></li>
+            <li className="nav-item"><button className={`nav-link${tab === 'sus' ? ' active' : ''}`} onClick={() => setTab('sus')}>
+              <i className="fas fa-users me-1"></i>Base Pob. Susceptible</button></li>
+            <li className="nav-item"><button className={`nav-link${tab === 'obj' ? ' active' : ''}`} onClick={() => setTab('obj')}>
+              <i className="fas fa-user-check me-1"></i>Base Pob. Objeto</button></li>
+          </ul>
+          <div className="px-3 pb-3">
+            {/* Se mantienen montadas con display:none para no perder datos al cambiar de pestaña */}
+            <div style={{ display: tab === 'svc' ? 'block' : 'none' }}>
+              <TablaServiciosNT idNt={nt.id} editable={nt.estado === 'EN_CREACION'} onResumen={onResumenEd} />
+            </div>
+            <div style={{ display: tab === 'med' ? 'block' : 'none' }}>
+              <TablaMedicamentosNT idNt={nt.id} editable={nt.estado === 'EN_CREACION'} onResumen={onResumenEd} />
+            </div>
+            <div style={{ display: tab === 'sus' ? 'block' : 'none' }}>
+              <TablaPoblacionNT idNt={nt.id} tipo="sus" onConteos={onConteosSus} />
+            </div>
+            <div style={{ display: tab === 'obj' ? 'block' : 'none' }}>
+              <TablaPoblacionNT idNt={nt.id} tipo="obj" />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ═══ SERVICIOS + MEDICAMENTOS + PESTAÑAS (solo creación con datos) ═══ */}
+      {!esEdicion && generado && (
+        <div className="nt-section">
+          <div className="nt-sh"><i className="fas fa-table-list"></i>Servicios, Tecnologías y Medicamentos</div>
+          <ul className="nav nav-tabs nt-tabs px-3 pt-2">
+            <li className="nav-item"><button className={`nav-link${tab === 'svc' ? ' active' : ''}`} onClick={() => setTab('svc')}>
+              <i className="fas fa-stethoscope me-1"></i>Servicios y Tecnologías <span className="badge bg-secondary ms-1">{svcRows.length}</span></button></li>
+            <li className="nav-item"><button className={`nav-link${tab === 'med' ? ' active' : ''}`} onClick={() => setTab('med')}>
+              <i className="fas fa-pills me-1"></i>Medicamentos <span className="badge bg-secondary ms-1">{medRows.length}</span></button></li>
+            <li className="nav-item"><button className={`nav-link${tab === 'sus' ? ' active' : ''}`} onClick={() => setTab('sus')}>
+              <i className="fas fa-users me-1"></i>Base Pob. Susceptible <span className="badge bg-secondary ms-1">{pobSus.length}</span></button></li>
+            <li className="nav-item"><button className={`nav-link${tab === 'obj' ? ' active' : ''}`} onClick={() => setTab('obj')}>
+              <i className="fas fa-user-check me-1"></i>Base Pob. Objeto <span className="badge bg-secondary ms-1">{pobObj.length}</span></button></li>
+          </ul>
+
+          <div className="px-3 pb-3">
+            {/* TAB SERVICIOS */}
+            {tab === 'svc' && (<>
+              <div className="d-flex gap-2 py-2 flex-wrap align-items-center">
+                <select className="form-select form-select-sm w-auto" value={fSvc.pat} onChange={e => setFSvc({ ...fSvc, pat: e.target.value })}>
+                  <option value="">Todas las patologías</option><option value="DM">DM</option><option value="HTA">HTA</option><option value="MIXTOS">MIXTOS</option>
+                </select>
+                <input type="text" className="form-control form-control-sm" placeholder="🔍 CUPS o descripción…"
+                       style={{ maxWidth: 220 }} value={fSvc.q} onChange={e => setFSvc({ ...fSvc, q: e.target.value })} />
+                <button className="btn btn-xs btn-outline-secondary" onClick={() => setFSvc({ pat: '', est: '', q: '' })}>Limpiar</button>
+                <span className="ms-auto small text-muted">{svcVis.length} filas</span>
+              </div>
+              <div className="tbl-scroll">
+                <table className="table table-bordered s-tbl" style={{ minWidth: 1080 }}>
+                  <thead><tr>
+                    <th>PAT</th><th>ESTADIO</th><th>CUPS</th><th>Servicio / Tecnología</th><th>Agrupador</th>
+                    <th>Frec.GPC</th><th>F.Anual</th><th>F.Mens.</th><th>Pob.Esp.</th><th>Cum.An.</th><th>Cum.Me.</th><th>Tarifa</th><th>Costo</th>
+                  </tr></thead>
+                  <tbody>
+                    {svcVis.map(s => {
+                      const c = svcCalc[s._i] || {};
+                      const bc = s.patologia === 'DM' ? '#2980b9' : s.patologia === 'HTA' ? '#c0392b' : '#8e44ad';
+                      return (<tr key={s.id}>
+                        <td><span className="badge" style={{ background: bc }}>{s.patologia}</span></td>
+                        <td><span className="badge bg-secondary" style={{ fontSize: '.65rem' }}>{s.estadio}</span></td>
+                        <td><code style={{ fontSize: '.67rem' }}>{s.codigo_cups}</code></td>
+                        <td style={{ fontSize: '.67rem', minWidth: 200 }}>{s.descripcion}</td>
+                        <td style={{ fontSize: '.65rem' }}>{s.desc_agrupador || ''}</td>
+                        <td><span className="badge bg-light text-dark border" style={{ fontSize: '.64rem' }}>{s.frec_gpc || '—'}</span></td>
+                        <td className="text-center">{s.frec_anual % 1 === 0 ? s.frec_anual : s.frec_anual.toFixed(4)}</td>
+                        <td className="text-center">{s.frec_mensual.toFixed(4)}</td>
+                        <td><input type="number" min={0} value={s.pob} onChange={e => setSvc(s._i, 'pob', e.target.value)} /></td>
+                        <td className="text-center">{(c.cumAn || 0).toFixed(2)}</td>
+                        <td className="text-center">{(c.cumMe || 0).toFixed(4)}</td>
+                        <td><input type="number" min={0} value={s.tarifa} onChange={e => setSvc(s._i, 'tarifa', e.target.value)} /></td>
+                        <td style={{ fontWeight: 600, color: c.costo > 0 ? '#155724' : '#6c757d' }}>{cop(c.costo)}</td>
+                      </tr>);
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>)}
+
+            {/* TAB MEDICAMENTOS */}
+            {tab === 'med' && (<>
+              <div className="d-flex gap-2 py-2 flex-wrap align-items-center">
+                <input type="text" className="form-control form-control-sm" placeholder="🔍 CUM, nombre, principio activo…"
+                       style={{ maxWidth: 280 }} value={fMed} onChange={e => setFMed(e.target.value)} />
+                <button className="btn btn-xs btn-outline-secondary" onClick={() => setFMed('')}>Limpiar</button>
+                <span className="ms-auto small text-muted">{medVis.length} filas</span>
+              </div>
+              <div className="tbl-scroll">
+                <table className="table table-bordered s-tbl" style={{ minWidth: 985 }}>
+                  <thead><tr>
+                    <th>Cód. CUM</th><th>Nombre</th><th>Principio Activo</th><th>Concentración</th><th>Vía</th>
+                    <th>F.Día</th><th>F.Mes</th><th>Pob.</th><th>Tot.Año</th><th>Costo U.</th><th>Costo An.</th>
+                  </tr></thead>
+                  <tbody>
+                    {medVis.map(m => {
+                      const c = medCalc[m._i] || {};
+                      return (<tr key={m.id}>
+                        <td><code style={{ fontSize: '.67rem' }}>{m.codigo_cum}</code></td>
+                        <td style={{ fontSize: '.67rem' }}>{m.nombre}</td>
+                        <td style={{ fontSize: '.67rem' }}>{m.principio_activo || '—'}</td>
+                        <td style={{ fontSize: '.67rem' }}>{m.concentracion || '—'}</td>
+                        <td style={{ fontSize: '.67rem' }}>{m.via_administracion || '—'}</td>
+                        <td className="text-center">{m.frec_diaria}</td>
+                        <td className="text-center">{m.frec_mensual}</td>
+                        <td><input type="number" min={0} value={m.pob} onChange={e => setMed(m._i, 'pob', e.target.value)} /></td>
+                        <td className="text-center">{Math.round(c.tot || 0)}</td>
+                        <td><input type="number" min={0} value={m.costo_unitario} onChange={e => setMed(m._i, 'costo_unitario', e.target.value)} /></td>
+                        <td style={{ fontWeight: 600, color: c.costo > 0 ? '#0d3b6e' : '#6c757d' }}>{cop(c.costo)}</td>
+                      </tr>);
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>)}
+
+            {/* TAB POBLACIÓN SUSCEPTIBLE */}
+            {tab === 'sus' && (
+              <div className="tbl-scroll mt-2">
+                <table className="table table-hover s-tbl mb-0" style={{ minWidth: 1080 }}>
+                  <thead><tr>
+                    <th>Tipo</th><th>Identificación</th><th>Sexo</th><th>Fec. Nacimiento</th><th>Cód. Hab.</th>
+                    <th>IPS Primaria</th><th>Depto.</th><th>Munici.</th><th>Régimen</th><th>Patología</th>
+                    <th>Res. Creatinina</th><th>Fec. Creatinina</th><th>TFG</th><th>Estadio</th>
+                  </tr></thead>
+                  <tbody>
+                    {pobSus.length === 0
+                      ? <tr><td colSpan={14} className="text-center py-3 text-muted">Sin registros.</td></tr>
+                      : pobSus.map((r, i) => (<tr key={i}>
+                        <td>{r.tipo}</td><td>{r.identificacion}</td><td>{r.sexo}</td><td>{r.fecha_nacimiento}</td>
+                        <td>{r.codigo_habilitacion}</td><td>{r.ips_primaria}</td><td>{r.departamento}</td>
+                        <td>{r.municipio}</td><td>{r.regimen}</td><td>{r.patologia}</td>
+                        <td>{r.resultado_creatinina}</td><td>{r.fecha_creatinina}</td><td>{r.tfg}</td><td>{r.estadio}</td>
+                      </tr>))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {/* TAB POBLACIÓN OBJETO */}
+            {tab === 'obj' && (
+              <div className="tbl-scroll mt-2">
+                <table className="table table-hover s-tbl mb-0" style={{ minWidth: 780 }}>
+                  <thead><tr>
+                    <th>Tipo</th><th>Identificación</th><th>Sexo</th><th>Fec. Nacimiento</th><th>Cód. Hab.</th>
+                    <th>IPS Primaria</th><th>Depto.</th><th>Munici.</th><th>Régimen</th><th>Estado</th>
+                  </tr></thead>
+                  <tbody>
+                    {pobObj.length === 0
+                      ? <tr><td colSpan={10} className="text-center py-3 text-muted">Sin registros.</td></tr>
+                      : pobObj.map((r, i) => (<tr key={i}>
+                        <td>{r.tipo}</td><td>{r.identificacion}</td><td>{r.sexo}</td><td>{String(r.fecha_nacimiento || '')}</td>
+                        <td>{r.codigo_habilitacion}</td><td>{r.ips_primaria}</td><td>{r.departamento}</td>
+                        <td>{r.municipio}</td><td>{r.regimen}</td><td>{r.estado}</td>
+                      </tr>))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ═══ BARRA SUBMIT ═══ */}
+      <div className="sbar">
+        <div className="text-dark small">
+          <i className="fas fa-calculator me-1"></i>Valor NT: <strong className="text-danger">{cop(totalView)}</strong>
+        </div>
+        <div className="ms-auto d-flex gap-2">
+          <button className="btn btn-sm btn-outline-secondary" onClick={() => navigate('/notas')}>
+            <i className="fas fa-xmark me-1"></i>Cancelar
+          </button>
+          {esEdicion ? (
+            nt?.estado === 'EN_CREACION' && (
+              <button className="btn btn-success flex-fill fw-bold" onClick={onEnviarConcertacion} disabled={proc}>
+                <i className="fas fa-paper-plane me-1"></i>Enviar a concertación
+              </button>
+            )
+          ) : (<>
+            <button className="btn btn-warning flex-fill fw-bold" disabled={proc || !generado}
+                    onClick={() => onGuardar(false)}>
+              <i className="fas fa-floppy-disk me-1"></i>Guardar Nota Técnica
+            </button>
+            <button className="btn btn-success flex-fill fw-bold" disabled={proc || !generado}
+                    onClick={() => onGuardar(true)}>
+              <i className="fas fa-paper-plane me-1"></i>Enviar Nota Técnica
+            </button>
+          </>)}
+        </div>
+      </div>
+
+      {/* Modal de selección de población (solo creación) */}
+      <ModalPoblacion abierto={modalAbierto} onCerrar={() => setModalAbierto(false)} onAplicar={onAplicar} />
+    </div>
+  );
+}
+
+/* Reconstruye los agregados (curso_vida/estadios/geo/tipo/totales/sexo) desde
+   el detalle guardado de la NT (tablas hijas), para mostrarlos en edición. */
+function construirPobDesdeDetalle(d) {
+  const db = d.datos_basicos || {};
+  const cv = {};
+  (d.curso_vida || []).forEach(r => {
+    cv[r.grupo_etareo] = { total: r.cantidad_total, dm: r.dm, hta: r.hta, mixtos: r.mixtos };
+  });
+  const est = {};
+  (d.estadios || []).forEach(r => {
+    const k = (r.patologia || '').toLowerCase();
+    est[k] = { i: r.estadio_i, ii: r.estadio_ii, '3a': r.estadio_iiia, '3b': r.estadio_iiib,
+      iv: r.estadio_iv, v: r.estadio_v, se: r.sin_estadio };
+  });
+  return {
+    totales: { total: db.pob_total, susceptible: db.pob_susceptible, objeto: db.pob_objeto,
+      estudiada: db.pob_estudiada, sin_estudio: db.pob_sin_estudio },
+    geo: { u1: db.pob_u1_cabecera, u2: db.pob_u2_centro, r1: db.pob_r1_rural, r2: db.pob_r2_disperso },
+    tipo: { indigena: db.pob_indigena, discapacitada: db.pob_discapacitada,
+      afrodescendiente: db.pob_afrodescendiente, no_indigena: db.pob_no_indigena },
+    sexo: { femenino: db.pob_femenino || 0, masculino: db.pob_masculino || 0 },
+    curso_vida: cv, estadios: est,
+  };
+}

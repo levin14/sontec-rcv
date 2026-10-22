@@ -1,0 +1,170 @@
+"""Endpoints de Administración: usuarios, roles/permisos, prestadores y cargas."""
+import io
+from fastapi import APIRouter, Depends, UploadFile, File, Form
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from app.db.session import get_db
+from app.core.deps import require_permiso, get_current_claims
+from app.core.responses import ok
+from app.services.admin_service import AdminService
+from app.services.carga_service import CargaService
+
+router = APIRouter(prefix="/api/admin", tags=["Administración"])
+MOD_U = "admin_usuarios"
+MOD_B = "admin_bases"
+
+
+class UsuarioIn(BaseModel):
+    id_rol: int; tipo_usuario: str; nombre_usuario: str; nombre: str; apellido: str; email: str
+    id_prestador: int | None = None; cargo: str | None = None; telefono: str | None = None
+    activo: bool = True; password: str | None = None
+
+
+class PrestadorIn(BaseModel):
+    codigo_habilitacion: str; razon_social: str
+    nit: str | None = None; nivel_atencion: str | None = None; tipo: str | None = None
+    departamento: str | None = None; municipio: str | None = None; direccion: str | None = None
+    telefono: str | None = None; email: str | None = None; activo: bool = True
+
+
+class RolIn(BaseModel):
+    nombre: str
+    descripcion: str | None = None
+
+
+class PermisoItem(BaseModel):
+    id_modulo: int; ver: bool = False; crear: bool = False; editar: bool = False; eliminar: bool = False
+
+
+class PermisosIn(BaseModel):
+    permisos: list[PermisoItem]
+
+
+# ─────────── USUARIOS ───────────
+@router.get("/usuarios", dependencies=[Depends(require_permiso(MOD_U, "ver"))])
+def usuarios(q: str | None = None, db: Session = Depends(get_db)):
+    return ok(AdminService(db).listar_usuarios(q))
+
+
+@router.post("/usuarios", dependencies=[Depends(require_permiso(MOD_U, "crear"))])
+def crear_usuario(body: UsuarioIn, claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
+    return ok(AdminService(db).guardar_usuario(None, body.model_dump(), int(claims["sub"])), "Usuario creado.")
+
+
+@router.put("/usuarios/{id_}", dependencies=[Depends(require_permiso(MOD_U, "editar"))])
+def editar_usuario(id_: int, body: UsuarioIn, claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
+    return ok(AdminService(db).guardar_usuario(id_, body.model_dump(), int(claims["sub"])), "Usuario actualizado.")
+
+
+# ─────────── ROLES / PERMISOS ───────────
+@router.get("/roles", dependencies=[Depends(require_permiso(MOD_U, "ver"))])
+def roles(db: Session = Depends(get_db)):
+    return ok(AdminService(db).roles())
+
+
+@router.post("/roles", dependencies=[Depends(require_permiso(MOD_U, "crear"))])
+def crear_rol(body: RolIn, claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
+    return ok(AdminService(db).crear_rol(body.nombre, body.descripcion, int(claims["sub"])), "Rol creado.")
+
+
+@router.put("/roles/{id_rol}", dependencies=[Depends(require_permiso(MOD_U, "editar"))])
+def editar_rol(id_rol: int, body: RolIn, claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
+    return ok(AdminService(db).actualizar_rol(id_rol, body.nombre, body.descripcion, int(claims["sub"])), "Rol actualizado.")
+
+
+@router.get("/modulos", dependencies=[Depends(require_permiso(MOD_U, "ver"))])
+def modulos(db: Session = Depends(get_db)):
+    return ok(AdminService(db).modulos())
+
+
+@router.get("/roles/{id_rol}/permisos", dependencies=[Depends(require_permiso(MOD_U, "ver"))])
+def permisos(id_rol: int, db: Session = Depends(get_db)):
+    return ok(AdminService(db).permisos(id_rol))
+
+
+@router.put("/roles/{id_rol}/permisos", dependencies=[Depends(require_permiso(MOD_U, "editar"))])
+def guardar_permisos(id_rol: int, body: PermisosIn, claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
+    data = AdminService(db).guardar_permisos(id_rol, [p.model_dump() for p in body.permisos], int(claims["sub"]))
+    return ok(data, "Permisos actualizados.")
+
+
+# ─────────── PRESTADORES ───────────
+@router.get("/prestadores", dependencies=[Depends(require_permiso(MOD_U, "ver"))])
+def prestadores(q: str | None = None, db: Session = Depends(get_db)):
+    return ok(AdminService(db).listar_prestadores(q))
+
+
+@router.post("/prestadores", dependencies=[Depends(require_permiso(MOD_U, "crear"))])
+def crear_prestador(body: PrestadorIn, claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
+    return ok(AdminService(db).guardar_prestador(None, body.model_dump(), int(claims["sub"])), "Prestador creado.")
+
+
+@router.put("/prestadores/{id_}", dependencies=[Depends(require_permiso(MOD_U, "editar"))])
+def editar_prestador(id_: int, body: PrestadorIn, claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
+    return ok(AdminService(db).guardar_prestador(id_, body.model_dump(), int(claims["sub"])), "Prestador actualizado.")
+
+
+# ─────────── GEO (dependiente: departamento -> municipios) ───────────
+@router.get("/geo/departamentos", dependencies=[Depends(require_permiso(MOD_U, "ver"))])
+def geo_departamentos(db: Session = Depends(get_db)):
+    return ok(AdminService(db).geo_departamentos())
+
+
+@router.get("/geo/municipios", dependencies=[Depends(require_permiso(MOD_U, "ver"))])
+def geo_municipios(departamento: str = "", db: Session = Depends(get_db)):
+    return ok(AdminService(db).geo_municipios(departamento) if departamento else [])
+
+
+# ─────────── CARGAS (Excel) ───────────
+@router.get("/cargas", dependencies=[Depends(require_permiso(MOD_B, "ver"))])
+def cargas(db: Session = Depends(get_db)):
+    return ok(AdminService(db).listar_cargas())
+
+
+@router.get("/cargas/plantilla", dependencies=[Depends(require_permiso(MOD_B, "ver"))])
+def descargar_plantilla(tipo: str = "susceptible", db: Session = Depends(get_db)):
+    """Descarga un Excel modelo con los encabezados esperados del tipo indicado."""
+    data = CargaService(db).plantilla_bytes(tipo)
+    nombre = f"plantilla_{tipo}.xlsx"
+    return StreamingResponse(
+        io.BytesIO(data),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{nombre}"'},
+    )
+
+
+@router.get("/cargas/plantilla-columnas", dependencies=[Depends(require_permiso(MOD_B, "ver"))])
+def plantilla_columnas(tipo: str = "susceptible", db: Session = Depends(get_db)):
+    """Devuelve los encabezados de la plantilla (BASENT) para el tipo indicado,
+    sin id, id_carga ni columnas de control. Permite al frontend sincronizarse."""
+    cols = CargaService(db).plantilla_columnas(tipo)
+    return ok({"tipo": tipo, "columnas": cols}, f"{len(cols)} columnas de plantilla.")
+
+
+@router.post("/cargas/validar", dependencies=[Depends(require_permiso(MOD_B, "ver"))])
+async def validar_carga(tipo: str = Form(...), archivo: UploadFile = File(...),
+                        db: Session = Depends(get_db)):
+    """Valida la estructura del Excel SIN insertar datos."""
+    contenido = await archivo.read()
+    data = CargaService(db).analizar_estructura(tipo, contenido)
+    return ok(data, data["mensaje"])
+
+
+@router.post("/cargas", dependencies=[Depends(require_permiso(MOD_B, "crear"))])
+async def subir_carga(tipo: str = Form(...), archivo: UploadFile = File(...),
+                      claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
+    contenido = await archivo.read()
+    data = CargaService(db).cargar_excel(tipo, archivo.filename, contenido, int(claims["sub"]))
+    # Si la validación estricta falló, no se insertó nada: se devuelve el reporte
+    if data.get("cargado") is False:
+        return ok(data, f"El archivo tiene {data['total_errores']} error(es) de validación. "
+                        f"No se cargó ningún registro.")
+    err = data.get("filas_error", 0)
+    msg = (f"Carga: {data['filas_ok']} cargado(s), "
+           f"{data.get('omitidos_duplicado', 0)} duplicado(s) omitido(s), "
+           f"{data.get('total_cambios_ips', 0)} cambio(s) de IPS (id_carga {data['id_carga']}).")
+    if err:
+        msg += f" ⚠ {err} fila(s) no se insertaron por error."
+    return ok(data, msg)

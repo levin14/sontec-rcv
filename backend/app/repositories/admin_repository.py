@@ -1,0 +1,180 @@
+"""Acceso a datos de administración: usuarios, roles, permisos, prestadores, cargas."""
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+
+class AdminRepository:
+    def __init__(self, db: Session):
+        self.db = db
+
+    # ─────────── USUARIOS ───────────
+    def listar_usuarios(self, q: str | None) -> list[dict]:
+        cond = ["1=1"]; p: dict = {}
+        if q:
+            cond.append("(u.nombre_usuario ILIKE :q OR u.nombre ILIKE :q OR u.apellido ILIKE :q OR u.email ILIKE :q)")
+            p["q"] = f"%{q}%"
+        sql = text(f"""
+            SELECT u.id, u.nombre_usuario, u.nombre, u.apellido, u.email, u.tipo_usuario,
+                   u.cargo, u.activo, u.id_rol, r.nombre AS rol_nombre,
+                   u.id_prestador, p.razon_social AS prestador
+            FROM usuarios u
+            JOIN roles r ON r.id = u.id_rol
+            LEFT JOIN prestadores p ON p.id = u.id_prestador
+            WHERE {' AND '.join(cond)} ORDER BY u.id""")
+        return [dict(r._mapping) for r in self.db.execute(sql, p)]
+
+    def usuario_existe(self, campo: str, valor: str, excluir_id: int | None = None) -> bool:
+        sql = f"SELECT 1 FROM usuarios WHERE LOWER({campo}) = LOWER(:v)"
+        pr = {"v": valor}
+        if excluir_id:
+            sql += " AND id <> :id"; pr["id"] = excluir_id
+        return self.db.execute(text(sql + " LIMIT 1"), pr).first() is not None
+
+    def crear_usuario(self, d: dict) -> int:
+        return int(self.db.execute(text("""
+            INSERT INTO usuarios (id_rol, tipo_usuario, id_prestador, nombre_usuario, nombre,
+                apellido, email, password_hash, cargo, telefono, activo)
+            VALUES (:id_rol,:tipo_usuario,:id_prestador,:nombre_usuario,:nombre,:apellido,
+                    :email,:password_hash,:cargo,:telefono,:activo)
+            RETURNING id"""), d).scalar())
+
+    def actualizar_usuario(self, id_: int, d: dict) -> None:
+        d = dict(d, id=id_)
+        sets = ("id_rol=:id_rol, tipo_usuario=:tipo_usuario, id_prestador=:id_prestador, "
+                "nombre=:nombre, apellido=:apellido, email=:email, cargo=:cargo, "
+                "telefono=:telefono, activo=:activo")
+        if d.get("password_hash"):
+            sets += ", password_hash=:password_hash"
+        self.db.execute(text(f"UPDATE usuarios SET {sets} WHERE id=:id"), d)
+
+    def usuario(self, id_: int) -> dict | None:
+        r = self.db.execute(text("SELECT * FROM usuarios WHERE id=:id"), {"id": id_}).first()
+        return dict(r._mapping) if r else None
+
+    # ─────────── ROLES / PERMISOS ───────────
+    def listar_roles(self) -> list[dict]:
+        return [dict(r._mapping) for r in self.db.execute(text(
+            "SELECT id, nombre, descripcion, activo FROM roles ORDER BY id"))]
+
+    def rol_existe(self, nombre: str, excluir_id: int | None = None) -> bool:
+        sql = "SELECT 1 FROM roles WHERE LOWER(nombre)=LOWER(:n)"
+        pr = {"n": nombre}
+        if excluir_id:
+            sql += " AND id <> :id"; pr["id"] = excluir_id
+        return self.db.execute(text(sql + " LIMIT 1"), pr).first() is not None
+
+    def actualizar_rol(self, id_: int, nombre: str, descripcion: str | None) -> None:
+        self.db.execute(text(
+            "UPDATE roles SET nombre=:n, descripcion=:d WHERE id=:id"),
+            {"n": nombre, "d": descripcion, "id": id_})
+
+    def crear_rol(self, nombre: str, descripcion: str | None) -> int:
+        return int(self.db.execute(text(
+            "INSERT INTO roles (nombre, descripcion, activo) VALUES (:n,:d,TRUE) RETURNING id"),
+            {"n": nombre, "d": descripcion}).scalar())
+
+    def listar_modulos(self) -> list[dict]:
+        return [dict(r._mapping) for r in self.db.execute(text(
+            "SELECT id, codigo, nombre FROM modulos WHERE activo = TRUE ORDER BY id"))]
+
+    def permisos_de_rol(self, id_rol: int) -> list[dict]:
+        return [dict(r._mapping) for r in self.db.execute(text("""
+            SELECT m.id AS id_modulo, m.codigo, m.nombre,
+                   COALESCE(p.ver,FALSE) ver, COALESCE(p.crear,FALSE) crear,
+                   COALESCE(p.editar,FALSE) editar, COALESCE(p.eliminar,FALSE) eliminar
+            FROM modulos m
+            LEFT JOIN permisos p ON p.id_modulo = m.id AND p.id_rol = :rol
+            WHERE m.activo = TRUE ORDER BY m.id"""), {"rol": id_rol})]
+
+    def set_permiso(self, id_rol: int, id_modulo: int, v: dict) -> None:
+        existe = self.db.execute(text(
+            "SELECT id FROM permisos WHERE id_rol=:r AND id_modulo=:m"),
+            {"r": id_rol, "m": id_modulo}).first()
+        pr = {"r": id_rol, "m": id_modulo, "ver": v["ver"], "crear": v["crear"],
+              "editar": v["editar"], "eliminar": v["eliminar"]}
+        if existe:
+            self.db.execute(text(
+                "UPDATE permisos SET ver=:ver,crear=:crear,editar=:editar,eliminar=:eliminar "
+                "WHERE id_rol=:r AND id_modulo=:m"), pr)
+        else:
+            self.db.execute(text(
+                "INSERT INTO permisos (id_rol,id_modulo,ver,crear,editar,eliminar) "
+                "VALUES (:r,:m,:ver,:crear,:editar,:eliminar)"), pr)
+
+    # ─────────── PRESTADORES ───────────
+    def listar_prestadores(self, q: str | None) -> list[dict]:
+        cond = ["1=1"]; p: dict = {}
+        if q:
+            cond.append("(razon_social ILIKE :q OR codigo_habilitacion ILIKE :q OR nit ILIKE :q)")
+            p["q"] = f"%{q}%"
+        sql = text(f"SELECT * FROM prestadores WHERE {' AND '.join(cond)} ORDER BY razon_social")
+        return [dict(r._mapping) for r in self.db.execute(sql, p)]
+
+    def crear_prestador(self, d: dict) -> int:
+        return int(self.db.execute(text("""
+            INSERT INTO prestadores (codigo_habilitacion, nit, razon_social, nivel_atencion,
+                tipo, departamento, municipio, direccion, telefono, email, activo)
+            VALUES (:codigo_habilitacion,:nit,:razon_social,:nivel_atencion,:tipo,
+                    :departamento,:municipio,:direccion,:telefono,:email,:activo)
+            RETURNING id"""), d).scalar())
+
+    def actualizar_prestador(self, id_: int, d: dict) -> None:
+        d = dict(d, id=id_)
+        self.db.execute(text("""
+            UPDATE prestadores SET codigo_habilitacion=:codigo_habilitacion, nit=:nit,
+                razon_social=:razon_social, nivel_atencion=:nivel_atencion, tipo=:tipo,
+                departamento=:departamento, municipio=:municipio, direccion=:direccion,
+                telefono=:telefono, email=:email, activo=:activo
+            WHERE id=:id"""), d)
+
+    def prestador(self, id_: int) -> dict | None:
+        r = self.db.execute(text("SELECT * FROM prestadores WHERE id=:id"), {"id": id_}).first()
+        return dict(r._mapping) if r else None
+
+    def prestador_cod_existe(self, cod: str, excluir_id: int | None = None) -> bool:
+        sql = "SELECT 1 FROM prestadores WHERE TRIM(codigo_habilitacion)=TRIM(:c)"
+        pr = {"c": cod}
+        if excluir_id:
+            sql += " AND id <> :id"; pr["id"] = excluir_id
+        return self.db.execute(text(sql + " LIMIT 1"), pr).first() is not None
+
+    # ─────────── GEO (departamentos / municipios dependientes) ───────────
+    def geo_departamentos(self) -> list[str]:
+        sql = text("""
+            SELECT DISTINCT TRIM(departamento) AS d FROM (
+                SELECT departamento FROM base_pob_suceptible
+                UNION ALL SELECT departamento FROM prestadores
+            ) t WHERE departamento IS NOT NULL AND TRIM(departamento) <> ''
+            ORDER BY d""")
+        return [r[0] for r in self.db.execute(sql)]
+
+    def geo_municipios(self, depto: str) -> list[str]:
+        sql = text("""
+            SELECT DISTINCT TRIM(municipio) AS m FROM (
+                SELECT departamento, municipio FROM base_pob_suceptible
+                UNION ALL SELECT departamento, municipio FROM prestadores
+            ) t
+            WHERE municipio IS NOT NULL AND TRIM(municipio) <> ''
+              AND LOWER(TRIM(departamento)) = LOWER(TRIM(:d))
+            ORDER BY m""")
+        return [r[0] for r in self.db.execute(sql, {"d": depto})]
+
+    # ─────────── CARGAS ───────────
+    def listar_cargas(self) -> list[dict]:
+        return [dict(r._mapping) for r in self.db.execute(text("""
+            SELECT bc.id, bc.tipo_base, bc.nombre_archivo, bc.total_filas, bc.filas_ok,
+                   bc.filas_error, bc.estado, bc.created_at, u.nombre AS usuario
+            FROM base_cargas bc LEFT JOIN usuarios u ON u.id = bc.uploaded_by
+            ORDER BY bc.created_at DESC LIMIT 50"""))]
+
+    def crear_carga(self, tipo: str, nombre: str, uploaded_by: int) -> int:
+        return int(self.db.execute(text("""
+            INSERT INTO base_cargas (tipo_base, nombre_archivo, estado, uploaded_by, created_at)
+            VALUES (:t,:n,'PROC',:u, NOW()) RETURNING id"""),
+            {"t": tipo, "n": nombre, "u": uploaded_by}).scalar())
+
+    def cerrar_carga(self, id_: int, total: int, ok_: int, err: int) -> None:
+        self.db.execute(text("""
+            UPDATE base_cargas SET total_filas=:t, filas_ok=:ok, filas_error=:er,
+                estado = CASE WHEN :er > 0 THEN 'ERRORES' ELSE 'OK' END
+            WHERE id=:id"""), {"t": total, "ok": ok_, "er": err, "id": id_})

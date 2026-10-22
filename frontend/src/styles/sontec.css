@@ -1,0 +1,124 @@
+/* Identidad visual SONTEC: colores, radius 4px inputs / 8px botones /
+   10rem submit; sin sombras ni animaciones. */
+:root{
+  --bg:#F5F6F8;--bg-alt:#EDEEF1;--surface:#FFFFFF;--border:#E4E6EA;
+  --border-strong:#CDD0D6;--hover:#F0F1F4;
+  --text:#1a1d23;--text-muted:#5a5f6b;--text-soft:#8a8f9c;
+  --primary:#3d4a5c;--primary-dark:#2d3645;--accent:#b04a52;
+  --navbar-h:50px;--radius-sm:4px;--radius:8px;
+}
+*{box-sizing:border-box;}
+body{font-family:'Inter','Segoe UI',system-ui,sans-serif;background:var(--bg);
+  color:var(--text);margin:0;font-size:13px;line-height:1.5;}
+a{text-decoration:none;}
+/* ── Botones globales: compactos y border-radius reducido a 4% ──
+   Se reduce el padding vertical/horizontal y el tamaño de fuente para
+   que todos los botones del sistema (listados, formularios, modales,
+   acciones) ocupen menos espacio manteniendo legibilidad. */
+button,.btn{border-radius:4%!important;}
+.btn{font-weight:500;padding:.25rem .6rem;font-size:.78rem;line-height:1.35;}
+/* btn-sm pasa a ser aún más compacto (tamaño base preferido del sistema) */
+.btn-sm,.btn-group-sm>.btn{padding:.18rem .45rem;font-size:.73rem;}
+/* btn-lg sigue disponible pero moderado */
+.btn-lg{padding:.4rem .9rem;font-size:.9rem;}
+/* El botón de submit ya no usa pastilla: respeta el 4% global */
+button[type="submit"]{border-radius:4%!important;}
+.form-control,.form-select{border-radius:var(--radius-sm)!important;
+  border:1px solid var(--border-strong);font-size:.82rem;}
+.form-control:focus,.form-select:focus{border-color:var(--primary);
+  outline:2px solid rgba(61,74,92,.25);box-shadow:none;}
+/* Navbar superior */
+.nb{height:var(--navbar-h);background:var(--surface);
+  border-bottom:1px solid var(--border);display:flex;align-items:center;
+  padding:0 16px;position:sticky;top:0;z-index:1030;}
+.nb-brand{display:flex;align-items:center;gap:8px;}
+.nb-brand-icon{width:30px;height:30px;background:var(--bg-alt);
+  border:1px solid var(--border-strong);border-radius:var(--radius-sm);
+  display:flex;align-items:center;justify-content:center;color:var(--accent);}
+.nb-brand-title{font-size:.9rem;font-weight:700;letter-spacing:1.2px;color:var(--text);}
+.nb-link{font-size:.78rem;font-weight:500;color:var(--text-muted);
+  padding:4px 10px;border-radius:var(--radius-sm);background:none;border:none;}
+.nb-link:hover{color:var(--text);background:var(--hover);}
+.nb-user{width:30px;height:30px;border-radius:50%;background:var(--bg-alt);
+  border:1px solid var(--border-strong);color:var(--text);font-weight:700;
+  display:flex;align-items:center;justify-content:center;cursor:pointer;}
+.sontec-main{padding:16px 18px;}
+.card{background:var(--surface);border:1px solid var(--border);
+  border-radius:var(--radius);box-shadow:none;}
+/* Login */
+.login-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;
+  background:var(--bg-alt);padding:24px;}
+.login-card{width:100%;max-width:400px;background:var(--surface);
+  border:1px solid var(--border);border-radius:14px;padding:36px 32px;}
+.login-brand{text-align:center;margin-bottom:24px;}
+.login-brand h1{font-size:2.2rem;font-weight:800;letter-spacing:6px;
+  color:var(--primary);margin:0;}
+.login-brand p{font-size:.78rem;color:var(--text-soft);margin:4px 0 0;}
+.btn-login{background:var(--primary);border:none;color:#fff;font-weight:600;
+  width:100%;padding:10px;border-radius:var(--radius)!important;}
+.btn-login:hover{background:var(--primary-dark);color:#fff;}
+
+/* ── Fase 2: tablas, metric-cards, modal, labels ── */
+.form-label-xs{font-size:.7rem;font-weight:600;color:#4c4c4c;display:block;margin-bottom:1px;}
+.tbl-scroll{display:block;width:100%;overflow-x:auto;overflow-y:auto;max-height:460px;
+  border:1px solid #E6E6E6;border-radius:6px;}
+.s-tbl{font-size:.74rem;margin-bottom:0;width:100%;}
+.s-tbl thead th{position:sticky;top:0;background:#E6E6E6;color:#2c2c2c;padding:5px 8px;
+  font-size:.66rem;text-transform:uppercase;letter-spacing:.3px;white-space:nowrap;}
+.s-tbl tbody td{padding:4px 8px;vertical-align:middle;border-color:#E6E6E6;}
+.s-tbl tbody tr:hover{background:#EEF2F6;}
+.btn-xs{font-size:.66rem;padding:1px 6px;border-radius:4%!important;}
+.metric-card{background:#fff;border:1px solid #E6E6E6;border-radius:8px;padding:8px 14px;
+  min-width:140px;}
+.metric-val{font-size:1.35rem;font-weight:800;line-height:1;color:#2c2c2c;}
+.metric-lbl{font-size:.6rem;color:#6c757d;text-transform:uppercase;letter-spacing:.4px;margin-top:2px;}
+/* Modal propio (sin depender del JS de Bootstrap) */
+.modal-backdrop-sontec{position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:1050;
+  display:flex;align-items:flex-start;justify-content:center;padding-top:6vh;}
+.modal-sontec{background:#fff;border:1px solid #CDD0D6;border-radius:10px;width:100%;
+  max-width:760px;max-height:82vh;overflow:auto;}
+.modal-sontec-head{display:flex;align-items:center;justify-content:space-between;
+  padding:10px 14px;border-bottom:1px solid #E4E6EA;background:#f0fff4;}
+.modal-sontec-body{padding:14px;}
+.modal-sontec-foot{display:flex;gap:8px;justify-content:flex-end;padding:10px 14px;
+  border-top:1px solid #E4E6EA;background:#F5F6F8;}
+
+/* Mejora de modales de administración */
+.modal-sontec.lg{max-width:860px;}
+.sec-label{font-size:.66rem;font-weight:700;text-transform:uppercase;letter-spacing:.5px;
+  color:#8a8f9c;border-bottom:1px solid #E4E6EA;padding-bottom:2px;margin:6px 0 4px;}
+
+/* ════════ Formulario Nueva NT RCV (réplica de crear.php) ════════ */
+.nt-section{background:#fff;border:1px solid #E6E6E6;border-radius:6px;margin-bottom:8px;}
+.nt-section .form-label{font-size:.72rem;font-weight:600;margin-bottom:1px;color:#4c4c4c;}
+.nt-section .form-control,.nt-section .form-select{font-size:.8rem;padding:2px 6px;}
+.nt-sh{display:flex;align-items:center;gap:6px;font-size:.74rem;font-weight:700;
+  text-transform:uppercase;letter-spacing:.3px;color:#3d4a5c;background:#f2f4f7;
+  padding:5px 10px;border-bottom:1px solid #E6E6E6;border-radius:6px 6px 0 0;}
+.nt-sb{padding:8px 10px;}
+/* Inputs bloqueados (solo lectura) */
+.nt-ro{background:#f8f9fa!important;cursor:not-allowed;}
+/* Tabla curso de vida */
+.cv-tbl,.est-tbl,.geo-tbl{font-size:.72rem;margin-bottom:0;}
+.cv-tbl th,.est-tbl th{background:#eef1f4;color:#2c2c2c;font-size:.64rem;text-transform:uppercase;
+  letter-spacing:.2px;padding:3px 6px;text-align:center;}
+.cv-tbl td,.est-tbl td{padding:3px 6px;text-align:center;vertical-align:middle;border-color:#E6E6E6;}
+.cv-tbl td.td-g{text-align:left;font-size:.7rem;}
+.cv-total-row td{font-weight:700;background:#f2f4f7;}
+.geo-tbl td{padding:3px 8px;border-color:#E6E6E6;font-size:.72rem;}
+.geo-tbl .geo-th{background:#eef1f4;font-size:.63rem;text-transform:uppercase;
+  letter-spacing:.3px;padding:3px 8px;text-align:center;color:#2c2c2c;}
+.geo-lbl{color:#5a5f6b;}
+.geo-val{text-align:right;font-weight:600;}
+/* Pestañas NT */
+.nt-tabs{border-bottom:1px solid #E6E6E6;}
+.nt-tabs .nav-link{font-size:.74rem;padding:4px 10px;color:#6c6c6c;border:none;
+  border-radius:4px 4px 0 0;}
+.nt-tabs .nav-link.active{background:#fff;color:#2c2c2c;font-weight:600;
+  border:1px solid #E6E6E6;border-bottom-color:#fff;}
+/* Barra de envío inferior */
+.sbar{display:flex;align-items:center;gap:10px;background:#fff;border:1px solid #E6E6E6;
+  border-radius:8px;padding:8px 14px;margin-top:8px;position:sticky;bottom:0;z-index:5;}
+/* Inputs numéricos compactos de las tablas de servicios/medicamentos */
+.s-tbl input[type=number]{width:100%;text-align:right;font-size:.7rem;padding:1px 3px;
+  border:1px solid var(--border-strong);border-radius:4px;}
