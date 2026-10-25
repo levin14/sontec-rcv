@@ -27,7 +27,7 @@ export default function Login() {
       <div className="login-card">
         <div className="login-brand">
           <h1>SONTEC</h1>
-          <p>Riesgo Cerebro Cardiovascular · Nota Técnica</p>
+          <p>Sistema organizacional de nota técnica</p>
         </div>
         {error && (
           <div className="alert alert-danger py-2" style={{ fontSize: '.8rem' }}>
@@ -52,6 +52,8 @@ export default function Login() {
           </button>
         </form>
       </div>
+      {/* Footer discreto en la parte inferior del login */}
+      <div className="login-footer">Desarrollado por: Osman Yamith Pastás</div>
     </div>
   );
 }

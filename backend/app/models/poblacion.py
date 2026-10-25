@@ -53,6 +53,8 @@ class BasePobSusceptible(Base):
     estadio_erc = Column(String(5))
     # Código SIRIS (numérico, máx. 15 caracteres). Columna real "codigoSiris".
     codigo_siris = Column("codigoSiris", String(15))
+    # Modalidad de pago del registro: 'Cápita' o 'PGP'. Columna real "ModalidadPago".
+    modalidad_pago = Column("ModalidadPago", String(20))
     # Atributo Python 'user_asignado' → columna real 'user_asignado'.
     # Si en tu BD la columna se llama "userAsignado" (camelCase), cambia
     # el primer argumento de Column por "userAsignado".

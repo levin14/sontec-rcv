@@ -4,6 +4,7 @@ from sqlalchemy import (
     Column, Integer, SmallInteger, BigInteger, String, Text, Date,
     DateTime, Numeric, ForeignKey
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 
 from app.db.session import Base
@@ -27,6 +28,8 @@ class NotaTecnica(Base):
     fecha_concertacion = Column(DateTime)
     created_at = Column(DateTime)
     updated_at = Column(DateTime)
+    # Copia (JSON) de la NT tal como se envió a concertación (versión enviada)
+    snapshot_enviado = Column(JSONB)
 
     prestador = relationship("Prestador", back_populates="notas_tecnicas")
     datos_basicos = relationship("NtCvDatosBasicos", back_populates="nota", uselist=False)

@@ -47,7 +47,10 @@ button[type="submit"]{border-radius:4%!important;}
   border-radius:var(--radius);box-shadow:none;}
 /* Login */
 .login-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;
-  background:var(--bg-alt);padding:24px;}
+  background:var(--bg-alt);padding:24px;position:relative;}
+/* Footer discreto del login */
+.login-footer{position:absolute;bottom:14px;left:0;right:0;text-align:center;
+  font-size:.72rem;color:var(--text-soft);}
 .login-card{width:100%;max-width:400px;background:var(--surface);
   border:1px solid var(--border);border-radius:14px;padding:36px 32px;}
 .login-brand{text-align:center;margin-bottom:24px;}

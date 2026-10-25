@@ -7,6 +7,7 @@ class FiltrosPoblacion(BaseModel):
     depto: str | None = None
     mun: str | None = None
     regimen: str | None = None
+    modalidad_pago: str | None = None  # 'Cápita' | 'PGP' (filtro por ModalidadPago)
     id_carga: int | None = None
     identificacion: str | None = None
 

@@ -281,19 +281,14 @@ class NotaTecnicaService:
         self._poblar_medicamentos(id_nt, agg["total"], edit_med)
         self._recalcular_totales(id_nt)
 
-        # ── Marcar la población como ASIGNADA a esta NT ──
-        # Al guardar/enviar la NT, esta población queda asignada (user_asignado =
-        # código de la NT) y NO podrá asignarse a otra nota técnica. Esto hace que
-        # los conteos "Pendiente por asignar" y "Asignada" del modal cambien de
-        # inmediato en la siguiente consulta.
-        marcados = self.pob.marcar_asignados(codigo, id_nt)
-
+        # NOTA: la población NO se marca como asignada al crear la NT.
+        # El marcado de user_asignado ocurre SOLO al "Confirmar y asignar" el
+        # contrato (ConcertacionService.asignar_contrato). Mientras la NT está en
+        # creación o revisión, su población sigue disponible para otras NT.
         auditoria_service.registrar(self.db, id_usuario, "notas_tecnicas", id_nt, "CREATE",
-                                    despues={"codigo_nt": codigo, "pob_susceptible": agg["total"],
-                                             "poblacion_asignada": marcados})
+                                    despues={"codigo_nt": codigo, "pob_susceptible": agg["total"]})
         self.db.commit()
         return {"id": id_nt, "codigo_nt": codigo, "pob_susceptible": agg["total"],
-                "asignados": marcados,
                 "femenino": agg["femenino"], "masculino": agg["masculino"]}
 
     # ─────────────────────── ACTUALIZAR (btnActualizar) ───────────────────────
@@ -335,8 +330,8 @@ class NotaTecnicaService:
         self._repoblar_servicios(id_nt, filas_totales)
         self._recalcular_totales(id_nt)
 
-        # Marcar también como asignados los registros nuevos agregados a la NT
-        self.pob.marcar_asignados(nt["codigo_nt"], id_nt)
+        # NOTA: no se marca user_asignado aquí. El marcado ocurre solo al
+        # "Confirmar y asignar" el contrato (ConcertacionService.asignar_contrato).
 
         total_nuevo = total_anterior + len(nuevos)
         auditoria_service.registrar(self.db, id_usuario, "notas_tecnicas", id_nt, "ACTUALIZAR_POB",

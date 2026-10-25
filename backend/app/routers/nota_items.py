@@ -3,7 +3,9 @@ servicios/tecnologías, medicamentos y bases de población (susceptible/objeto).
 
 Rutas bajo /api/notas/{id_nt}/… — toda operación acotada a esa NT.
 """
+import io
 from fastapi import APIRouter, Depends
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -84,6 +86,29 @@ def editar_medicamento(id_nt: int, id_item: int, body: MedicamentoEditIn, db: Se
 def eliminar_medicamento(id_nt: int, id_item: int, db: Session = Depends(get_db)):
     r = NotaItemsService(db).eliminar_medicamento(id_nt, id_item)
     return ok(r, "Medicamento eliminado.")
+
+
+# ═══════════════ EXCEL de población por NT ═══════════════
+@router.get("/{id_nt}/poblacion-excel", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
+def poblacion_excel(id_nt: int, db: Session = Depends(get_db)):
+    """Descarga un .xlsx con la población susceptible y objeto de la NT
+    (todas las columnas de base_pob_suceptible y base_pob_objeto)."""
+    contenido, nombre = NotaItemsService(db).excel_poblacion(id_nt)
+    return StreamingResponse(
+        io.BytesIO(contenido),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{nombre}"'},
+    )
+
+
+# ═══════════════ VERSIONES ENVIADA / CONTRATADA ═══════════════
+@router.get("/{id_nt}/version", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
+def version_nt(id_nt: int, tipo: str = "contratada", db: Session = Depends(get_db)):
+    """Devuelve la NT en la versión indicada:
+       tipo='enviada' → snapshot al enviar a concertación;
+       tipo='contratada' → estado vivo actual (con ajustes de concertación)."""
+    t = "enviada" if tipo == "enviada" else "contratada"
+    return ok(NotaItemsService(db).version(id_nt, t), f"NT (versión {t}).")
 
 
 # ═══════════════ BASE POBLACIÓN SUSCEPTIBLE ═══════════════

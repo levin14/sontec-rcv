@@ -3,7 +3,17 @@ import api from './client';
 // ── Listado y detalle ──
 export const listarNotas  = (params) => api.get('/notas', { params }).then(r => r.data);
 export const detalleNota   = (id)     => api.get(`/notas/${id}`).then(r => r.data);
+// Tabla de prestadores con el conteo de NT creadas (nuevo flujo de creación)
+export const prestadoresConNT = ()      => api.get('/notas/prestadores').then(r => r.data);
+// NT de un prestador: sin año → vigentes; con año → histórico de ese año
+export const notasDePrestador = (id, anio) =>
+  api.get(`/notas/prestadores/${id}/notas`, { params: anio ? { anio } : {} }).then(r => r.data);
 export const previewNota   = (payload)=> api.post('/notas/preview', payload).then(r => r.data);
+// Versión de la NT: tipo='enviada' (snapshot) | 'contratada' (estado vivo con ajustes)
+export const versionNota   = (id, tipo) => api.get(`/notas/${id}/version`, { params: { tipo } }).then(r => r.data);
+// Descarga (blob) del Excel de población (susceptible + objeto) de la NT
+export const descargarPoblacionExcel = (id) =>
+  api.get(`/notas/${id}/poblacion-excel`, { responseType: 'blob' });
 export const generarNota   = (payload)=> api.post('/notas/generar', payload).then(r => r.data);
 export const actualizarNota= (id, confirmar) =>
   api.post(`/notas/${id}/actualizar`, { confirmar }).then(r => r.data);
@@ -22,7 +32,14 @@ export const concertar          = (id) => api.post(`/notas/${id}/concertar`).the
 export const guardarContrato    = (id, numero_contrato) =>
   api.post(`/notas/${id}/contrato`, { numero_contrato }).then(r => r.data);
 export const enviarIps          = (id) => api.post(`/notas/${id}/enviar-ips`).then(r => r.data);
-export const listarConcertacion = ()   => api.get('/concertacion').then(r => r.data);
+// Bandeja de concertación con filtros (estado: pendientes|devueltas|aprobadas, desde, hasta)
+export const listarConcertacion = (params) => api.get('/concertacion', { params }).then(r => r.data);
+// Devolver NT a Notas Técnicas con observaciones
+export const devolverNota       = (id, observaciones) =>
+  api.post(`/notas/${id}/devolver`, { observaciones }).then(r => r.data);
+// Asignar contrato / aprobar NT (marca userAsignado)
+export const asignarContrato    = (id, numero_contrato) =>
+  api.post(`/notas/${id}/asignar-contrato`, { numero_contrato }).then(r => r.data);
 export const listarIps          = ()   => api.get('/prestador/notas').then(r => r.data);
 
 // ── Consulta Población (módulo consultaUsuario) ──

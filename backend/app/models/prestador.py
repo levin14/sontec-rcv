@@ -20,7 +20,7 @@ class Prestador(Base):
     telefono = Column(String(40))
     email = Column(String(120))
     representante_legal = Column(String(150))
-    zona = Column(String(5))
+    zona = Column(String(20))   # 'Rural' | 'Urbano'
     id_usuario = Column(Integer)
     activo = Column(Boolean, default=True)
 

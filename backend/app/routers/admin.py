@@ -26,7 +26,7 @@ class PrestadorIn(BaseModel):
     codigo_habilitacion: str; razon_social: str
     nit: str | None = None; nivel_atencion: str | None = None; tipo: str | None = None
     departamento: str | None = None; municipio: str | None = None; direccion: str | None = None
-    telefono: str | None = None; email: str | None = None; activo: bool = True
+    telefono: str | None = None; email: str | None = None; zona: str | None = None; activo: bool = True
 
 
 class RolIn(BaseModel):

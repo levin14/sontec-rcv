@@ -17,6 +17,14 @@ class ContratoIn(BaseModel):
     numero_contrato: str
 
 
+class DevolverIn(BaseModel):
+    observaciones: str
+
+
+class AsignarContratoIn(BaseModel):
+    numero_contrato: str | None = None
+
+
 # ── Transiciones de estado (EPS) ──
 @router.post("/notas/{id_nt}/enviar-concertacion",
              dependencies=[Depends(require_permiso("nt_cv", "editar"))])
@@ -45,10 +53,29 @@ def enviar_ips(id_nt: int, claims: dict = Depends(get_current_claims), db: Sessi
     return ok(ConcertacionService(db).enviar_a_ips(id_nt, int(claims["sub"])), "NT enviada a la IPS.")
 
 
-# ── Listado panel Concertación (EPS) ──
+# ── Acciones de la bandeja de Concertación ──
+@router.post("/notas/{id_nt}/devolver",
+             dependencies=[Depends(require_permiso("concertacion", "editar"))])
+def devolver(id_nt: int, body: DevolverIn,
+             claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
+    return ok(ConcertacionService(db).devolver(id_nt, body.observaciones, int(claims["sub"])),
+              "NT devuelta a Notas Técnicas.")
+
+
+@router.post("/notas/{id_nt}/asignar-contrato",
+             dependencies=[Depends(require_permiso("concertacion", "crear"))])
+def asignar_contrato(id_nt: int, body: AsignarContratoIn,
+                     claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
+    data = ConcertacionService(db).asignar_contrato(id_nt, body.numero_contrato, int(claims["sub"]))
+    return ok(data, f"Contrato asignado; {data['poblacion_marcada']} registros marcados.")
+
+
+# ── Bandeja de Concertación (EPS) con filtros ──
 @router.get("/concertacion", dependencies=[Depends(require_permiso("concertacion", "ver"))])
-def listar_concertacion(db: Session = Depends(get_db)):
-    return ok(ConcertacionService(db).listar_concertacion(), "NTs en concertación.")
+def listar_concertacion(estado: str | None = None, desde: str | None = None,
+                        hasta: str | None = None, db: Session = Depends(get_db)):
+    f = {"estado": estado, "desde": desde, "hasta": hasta}
+    return ok(ConcertacionService(db).listar_concertacion(f), "Bandeja de concertación.")
 
 
 # ── Listado para el prestador (IPS): NTs enviadas a su institución ──

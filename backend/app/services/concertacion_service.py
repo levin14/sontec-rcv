@@ -31,14 +31,57 @@ class ConcertacionService:
 
     def enviar_a_concertacion(self, id_nt: int, usuario: int) -> dict:
         nt = self._nt(id_nt)
-        if nt["estado"] != "EN_CREACION":
-            raise ErrorNegocio(f"La NT está en estado {nt['estado']}; solo se puede enviar desde EN_CREACION.", 409)
+        # Se puede enviar desde creación o si fue DEVUELTA (reenvío tras corregir)
+        if nt["estado"] not in ("EN_CREACION", "DEVUELTA"):
+            raise ErrorNegocio(
+                f"La NT está en estado {nt['estado']}; solo se envía desde EN_CREACION o DEVUELTA.", 409)
         self.nts.cambiar_estado(id_nt, "REVISION_PSS")
+        # Guardar la versión ENVIADA (snapshot) para conservarla aunque luego se
+        # ajuste en concertación. Import local para evitar dependencia circular.
+        from app.services.nota_items_service import NotaItemsService
+        NotaItemsService(self.db).guardar_snapshot_enviado(id_nt)
         self.nts.bitacora(id_nt, usuario, "ENVIO_REVISION")
         auditoria_service.registrar(self.db, usuario, "notas_tecnicas", id_nt, "ENVIAR_CONCERTACION",
                                     despues={"codigo_nt": nt["codigo_nt"], "estado": "REVISION_PSS"})
         self.db.commit()
         return {"codigo_nt": nt["codigo_nt"], "estado": "REVISION_PSS"}
+
+    # ── Acciones de la bandeja de Concertación ──
+    def devolver(self, id_nt: int, observaciones: str, usuario: int) -> dict:
+        """DEVUELVE la NT a Notas Técnicas con observaciones obligatorias.
+        Queda en estado DEVUELTA y vuelve a ser editable."""
+        nt = self._nt(id_nt)
+        if not (observaciones or "").strip():
+            raise ErrorNegocio("Las observaciones de la devolución son obligatorias.", 422)
+        if nt["estado"] not in ("REVISION_PSS", "CONCERTADA"):
+            raise ErrorNegocio(f"La NT en estado {nt['estado']} no se puede devolver.", 409)
+        self.nts.cambiar_estado(id_nt, "DEVUELTA")
+        self.nts.bitacora(id_nt, usuario, "DEVOLUCION", observaciones.strip())
+        auditoria_service.registrar(self.db, usuario, "notas_tecnicas", id_nt, "DEVOLVER",
+                                    despues={"codigo_nt": nt["codigo_nt"], "estado": "DEVUELTA",
+                                             "observaciones": observaciones.strip()})
+        self.db.commit()
+        return {"codigo_nt": nt["codigo_nt"], "estado": "DEVUELTA"}
+
+    def asignar_contrato(self, id_nt: int, numero: str | None, usuario: int) -> dict:
+        """APRUEBA la NT (estado CONTRATO_ASIGNADO) y MARCA su población como
+        asignada (user_asignado = codigo_nt) para que no se use en otra NT."""
+        nt = self._nt(id_nt)
+        if nt["estado"] not in ("REVISION_PSS", "CONCERTADA"):
+            raise ErrorNegocio(f"La NT en estado {nt['estado']} no admite asignar contrato.", 409)
+        if numero and numero.strip():
+            self.nts.set_numero_contrato(id_nt, numero.strip())
+        self.nts.cambiar_estado(id_nt, "CONTRATO_ASIGNADO", fecha_concertacion=True)
+        marcados = self.pob.marcar_asignados(nt["codigo_nt"], id_nt)
+        self.nts.bitacora(id_nt, usuario, "CONTRATO_ASIGNADO",
+                          f"Contrato {numero.strip()}" if (numero and numero.strip()) else None)
+        auditoria_service.registrar(self.db, usuario, "base_pob_suceptible", id_nt, "ASIGNAR_CONTRATO",
+                                    despues={"codigo_nt": nt["codigo_nt"], "estado": "CONTRATO_ASIGNADO",
+                                             "numero_contrato": (numero or "").strip() or None,
+                                             "registros_marcados": marcados})
+        self.db.commit()
+        return {"codigo_nt": nt["codigo_nt"], "estado": "CONTRATO_ASIGNADO",
+                "poblacion_marcada": marcados, "numero_contrato": (numero or "").strip() or None}
 
     def concertar(self, id_nt: int, usuario: int) -> dict:
         nt = self._nt(id_nt)
@@ -83,10 +126,21 @@ class ConcertacionService:
         return {"codigo_nt": nt["codigo_nt"], "estado": "ENVIADO_IPS"}
 
     # ── Listados ──
-    def listar_concertacion(self) -> list[dict]:
-        """NTs que ya salieron de creación (para el panel de Concertación EPS)."""
-        return self.nts.listar_por_estados_y_prestador(
-            ["REVISION_PSS", "CONCERTADA", "ENVIADO_IPS", "EN_EVALUACION", "LIQUIDADA"])
+    # Mapa del filtro de la bandeja → estados reales de la NT
+    _FILTRO_ESTADOS = {
+        "pendientes": ["REVISION_PSS", "CONCERTADA"],
+        "devueltas": ["DEVUELTA"],
+        "aprobadas": ["CONTRATO_ASIGNADO"],
+    }
+    _TODOS = ["REVISION_PSS", "CONCERTADA", "DEVUELTA", "CONTRATO_ASIGNADO"]
+
+    def listar_concertacion(self, filtros: dict | None = None) -> list[dict]:
+        """Bandeja de concertación (EPS) con filtros opcionales por estado y fechas.
+        estado: pendientes | devueltas | aprobadas | todos (por defecto, todos)."""
+        filtros = filtros or {}
+        estado = (filtros.get("estado") or "todos").lower()
+        estados = self._FILTRO_ESTADOS.get(estado, self._TODOS)
+        return self.nts.bandeja_concertacion(estados, filtros.get("desde"), filtros.get("hasta"))
 
     def listar_ips(self, cod_hab: str) -> list[dict]:
         """NTs enviadas a un prestador IPS (estado ENVIADO_IPS)."""

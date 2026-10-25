@@ -53,6 +53,7 @@ ALIAS_SUS = {
     "tfg": "tfg", "tasa_filtracion": "tfg",
     "estadio_erc": "estadio_erc", "estadio": "estadio_erc", "estadiodeerc": "estadio_erc", "estadio_de_erc": "estadio_erc",
     "codigosiris": "codigoSiris", "codigo_siris": "codigoSiris", "siris": "codigoSiris",
+    "modalidadpago": "ModalidadPago", "modalidad_pago": "ModalidadPago", "modalidad": "ModalidadPago",
 }
 # Para objeto reutilizamos lo común (identificación + geo + prestador + régimen)
 ALIAS_OBJ = {
@@ -127,6 +128,9 @@ PATOLOGIA_CANON = {"HTA": "HTA", "DM": "DM", "MIXTO": "MIXTO"}
 # EstadiodeERC: 'NA' se acepta como heredado y se guarda como 'SIN ESTADIO'
 ESTADIO_CANON = {"1": "1", "2": "2", "3A": "3A", "3B": "3B", "4": "4", "5": "5",
                  "SIN ESTADIO": "SIN ESTADIO", "NA": "SIN ESTADIO"}
+# ModalidadPago: solo 'Cápita' o 'PGP' (se guarda con la forma canónica, con tilde).
+# La clave es el texto en minúsculas y sin acentos para comparar de forma tolerante.
+MODALIDAD_CANON = {"capita": "Cápita", "cápita": "Cápita", "pgp": "PGP"}
 
 # Encabezados de la PLANTILLA de cargue: son EXACTAMENTE los nombres reales de
 # las columnas de base_pob_suceptible / base_pob_objeto, en el mismo orden en que
@@ -157,6 +161,7 @@ ETIQUETA_BASENT = {
     "patologia": "PATOLOGIA", "estadio_erc": "EstadiodeERC", "nit_prestador": "NIT",
     "cod_habilitacion": "CODHABILITA", "razon_social": "RAZONSOCIAL",
     "departamento": "Departamento", "municipio": "Municipio",
+    "ModalidadPago": "ModalidadPago",
 }
 
 
@@ -470,6 +475,13 @@ class CargaService:
                 err(nfila, "estadio_erc", raw("estadio_erc", fila),
                     "Valor no permitido (solo 1, 2, 3A, 3B, 4, 5 o SIN ESTADIO).")
 
+            # ModalidadPago ∈ {Cápita, PGP} — obligatoria
+            mp = self._txt(raw("ModalidadPago", fila))
+            if not mp:
+                err(nfila, "ModalidadPago", mp, "La modalidad de pago es obligatoria.")
+            elif mp.lower() not in MODALIDAD_CANON:
+                err(nfila, "ModalidadPago", mp, "Valor no permitido (solo Cápita o PGP).")
+
             # Prestador: CODHABILITA debe existir en 'prestadores' y coincidir NIT + RAZONSOCIAL
             cod = self._txt(raw("cod_habilitacion", fila))
             if not cod:
@@ -779,6 +791,8 @@ class CargaService:
             return REGIMEN_CANON.get(s.strip().lower(), s)   # canónico Subsidiado/Contributivo
         if col == "desc_tipo_poblacion":
             return DRESCPOBLAC_CANON.get(s.strip().lower(), s)
+        if col == "ModalidadPago":
+            return MODALIDAD_CANON.get(s.strip().lower(), s)   # 'Cápita' / 'PGP'
         if col == "genero":
             return up[:1]             # F / M
         if col == "codigoSiris":

@@ -15,9 +15,32 @@ router = APIRouter(prefix="/api/notas", tags=["Notas Técnicas"])
 
 @router.get("", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
 def listar(codigo: str | None = None, estado: str | None = None,
-           depto: str | None = None, mun: str | None = None, db: Session = Depends(get_db)):
-    f = {"codigo": codigo, "estado": estado, "depto": depto, "mun": mun}
+           depto: str | None = None, mun: str | None = None,
+           anio: int | None = None, db: Session = Depends(get_db)):
+    f = {"codigo": codigo, "estado": estado, "depto": depto, "mun": mun, "anio": anio}
     return ok(NotaTecnicaRepository(db).listar(f), "Listado de NT-RCV.")
+
+
+@router.get("/prestadores", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
+def prestadores_con_conteo(db: Session = Depends(get_db)):
+    """Tabla de todos los prestadores (todas sus columnas) + número de NT creadas
+    por cada uno. Alimenta el nuevo flujo de creación de NT por prestador."""
+    return ok(NotaTecnicaRepository(db).prestadores_con_conteo(), "Prestadores con conteo de NT.")
+
+
+@router.get("/prestadores/{id_prestador}/notas", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
+def notas_de_prestador(id_prestador: int, anio: int | None = None, db: Session = Depends(get_db)):
+    """NT de un prestador. Sin 'anio' → VIGENTES (cobertura activa: periodo_fin >= hoy
+    y estado no terminal). Con 'anio' → histórico de ese año. Devuelve además los años
+    disponibles para el filtro."""
+    repo = NotaTecnicaRepository(db)
+    data = {
+        "vigencia": "vigentes" if not anio else f"anio:{anio}",
+        "criterio_vigencia": "Vigente = período de cobertura activo (periodo_fin >= hoy) y estado no LIQUIDADA/ANULADA.",
+        "anios": repo.anios_nt_prestador(id_prestador),
+        "notas": repo.notas_de_prestador(id_prestador, anio),
+    }
+    return ok(data, "Notas técnicas del prestador.")
 
 
 @router.get("/{id_nt}", dependencies=[Depends(require_permiso("nt_cv", "ver"))])

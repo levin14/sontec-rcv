@@ -29,6 +29,67 @@ class NotaItemsService:
             raise ErrorNegocio(f"Nota técnica #{id_nt} no encontrada.", 404)
         return nt
 
+    # ─────────────── Versiones ENVIADA / CONTRATADA ───────────────
+    def construir_detalle(self, id_nt: int) -> dict:
+        """Arma el detalle ACTUAL de la NT (datos básicos + servicios + medicamentos
+        + totales) en un dict plano. Se usa para el snapshot 'enviada' y para la
+        vista 'contratada' (estado vivo)."""
+        det = self.nts.por_id_detalle(id_nt) or {}
+        db = det.get("datos_basicos") or {}
+        servicios = self.repo.listar_servicios(id_nt)
+        for s in servicios:
+            pob = _f(s.get("poblacion_esperada")); fa = _f(s.get("frec_anual"))
+            s["cumplimiento_anual"] = round(pob * fa, 2)
+            s["cumplimiento_mensual"] = round(pob * fa / 12, 4)
+            s["costo_total"] = int(s.get("costo_total") or 0)
+        medicamentos = self.repo.listar_medicamentos(id_nt)
+        for m in medicamentos:
+            m["costo_anual"] = int(m.get("costo_anual") or 0)
+        svc = int(det.get("valor_total_servicios") or 0)
+        med = int(det.get("valor_total_medicamentos") or 0)
+        return {
+            "codigo_nt": det.get("codigo_nt"), "estado": det.get("estado"),
+            "numero_contrato": db.get("numero_contrato"),
+            "regimen": db.get("regimen"), "modalidad_pago": db.get("modalidad_pago"),
+            "periodo_meses": db.get("periodo_meses"),
+            "pob_total": db.get("pob_total"), "pob_susceptible": db.get("pob_susceptible"),
+            "pob_objeto": db.get("pob_objeto"),
+            "valor_total_servicios": svc, "valor_total_medicamentos": med,
+            "valor_total": svc + med,
+            "servicios": servicios, "medicamentos": medicamentos,
+        }
+
+    def guardar_snapshot_enviado(self, id_nt: int) -> None:
+        """Guarda en notas_tecnicas.snapshot_enviado la versión ACTUAL (la enviada)."""
+        import json
+        detalle = self.construir_detalle(id_nt)
+        self.db.execute(text(
+            "UPDATE notas_tecnicas SET snapshot_enviado = CAST(:j AS JSONB) WHERE id = :id"),
+            {"j": json.dumps(detalle, default=str), "id": id_nt})
+
+    def version(self, id_nt: int, tipo: str) -> dict:
+        """Devuelve la NT en la versión pedida:
+          - 'contratada' (por defecto): estado vivo actual (con ajustes de concertación).
+          - 'enviada': el snapshot guardado al enviar a concertación; si no existe
+            (NT aún no enviada) se devuelve el estado vivo como referencia."""
+        self._nt_o_404(id_nt)
+        if tipo == "enviada":
+            row = self.db.execute(text(
+                "SELECT snapshot_enviado FROM notas_tecnicas WHERE id = :id"), {"id": id_nt}).first()
+            snap = row[0] if row else None
+            if snap:
+                # psycopg2 devuelve JSONB ya como dict; si viniera texto, parsear
+                if isinstance(snap, str):
+                    import json
+                    snap = json.loads(snap)
+                snap["version"] = "enviada"
+                return snap
+            det = self.construir_detalle(id_nt); det["version"] = "enviada"
+            det["_sin_snapshot"] = True
+            return det
+        det = self.construir_detalle(id_nt); det["version"] = "contratada"
+        return det
+
     # ─────────────── SERVICIOS Y TECNOLOGÍAS ───────────────
     def listar_servicios(self, id_nt: int) -> dict:
         self._nt_o_404(id_nt)
@@ -94,6 +155,70 @@ class NotaItemsService:
         if self.repo.eliminar_medicamento(id_nt, id_item) == 0:
             raise ErrorNegocio("El medicamento no pertenece a esta NT.", 404)
         return self._commit_y_resumen(id_nt)
+
+    # ─────────────── EXCEL de población (susceptible + objeto) por NT ───────────────
+    def excel_poblacion(self, id_nt: int) -> tuple[bytes, str]:
+        """Genera un Excel (.xlsx) con DOS hojas: la población susceptible y la
+        objeto asociadas a esta NT, incluyendo TODAS las columnas reales de
+        base_pob_suceptible y base_pob_objeto.
+
+        Susceptible: registros marcados con user_asignado = código de la NT.
+        Objeto: registros del prestador de la NT (cod_habilitacion)."""
+        from datetime import datetime, date
+        from decimal import Decimal
+        try:
+            from openpyxl import Workbook
+            from openpyxl.styles import Font, PatternFill
+        except ImportError:
+            raise ErrorNegocio("Falta la librería openpyxl en el backend.", 500)
+
+        nt = self._nt_o_404(id_nt)
+        codigo = nt["codigo_nt"]
+        cod_hab = nt.get("codigo_habilitacion") or ""
+        # Número de contrato asignado de la NT (puede ser None si aún no está asignado)
+        numero_contrato = self.db.execute(text(
+            "SELECT numero_contrato FROM nt_cv_datos_basicos WHERE id_nota_tecnica = :id"),
+            {"id": id_nt}).scalar()
+
+        def _val(v):
+            # openpyxl no acepta Decimal; convertir a tipos nativos
+            if isinstance(v, Decimal):
+                return float(v)
+            if isinstance(v, (datetime, date, int, float, str)) or v is None:
+                return v
+            return str(v)
+
+        def _hoja(ws, sql, params):
+            res = self.db.execute(text(sql), params)
+            # Se EXCLUYE la columna 'id' y se AGREGA 'numero_contrato' al final.
+            cols_src = [c for c in res.keys() if c != "id"]
+            cols = cols_src + ["numero_contrato"]
+            ws.append(cols)
+            relleno = PatternFill("solid", fgColor="E6E6E6")
+            for i, _ in enumerate(cols, start=1):
+                c = ws.cell(row=1, column=i)
+                c.font = Font(bold=True); c.fill = relleno
+                ws.column_dimensions[c.column_letter].width = 18
+            ws.freeze_panes = "A2"
+            for row in res:
+                m = row._mapping
+                ws.append([_val(m[c]) for c in cols_src] + [numero_contrato or ""])
+
+        wb = Workbook()
+        ws1 = wb.active
+        ws1.title = "POB_SUSCEPTIBLE"
+        _hoja(ws1, "SELECT * FROM base_pob_suceptible WHERE user_asignado = :c ORDER BY id",
+              {"c": codigo})
+        ws2 = wb.create_sheet("POB_OBJETO")
+        _hoja(ws2, "SELECT * FROM base_pob_objeto WHERE TRIM(cod_habilitacion) = TRIM(:c) ORDER BY id",
+              {"c": cod_hab})
+
+        import io
+        buf = io.BytesIO(); wb.save(buf)
+        # Nombre del archivo "NT-RCV_<numero>" (código sin prefijo NT-CV- ni guiones)
+        num = (codigo or "").replace("NT-CV-", "").replace("-", "")
+        nombre = f"NT-RCV_{num}.xlsx"
+        return buf.getvalue(), nombre
 
     # ─────────────── POBLACIÓN SUSCEPTIBLE ───────────────
     def poblacion_susceptible(self, id_nt: int, f: dict, pagina: int, por_pagina: int) -> dict:

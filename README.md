@@ -40,7 +40,7 @@ sontec-rcv/
 ## 1) Backend (API FastAPI)
 ```bash
 cd backend
-python -m venv .venv
+python -mvenv .venv 
 # Windows:
 .venv\Scripts\activate
 # Linux/Mac:

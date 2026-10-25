@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from app.core.responses import ErrorNegocio
 from app.core.security import pwd_context
 from app.repositories.admin_repository import AdminRepository
-from app.services import auditoria_service
+from app.services import auditoria_service, geo_catalogo
 
 
 class AdminService:
@@ -111,12 +111,25 @@ class AdminService:
         cod = d["codigo_habilitacion"].strip()
         if self.repo.prestador_cod_existe(cod, id_):
             raise ErrorNegocio("Ya existe un prestador con ese código de habilitación.", 409)
+
+        # Validación de coherencia departamento ↔ municipio contra el catálogo oficial
+        dep = (d.get("departamento") or "").strip()
+        mun = (d.get("municipio") or "").strip()
+        # Validación tolerante a acentos/mayúsculas e independiente de ocultos de la vista
+        if dep and not geo_catalogo.existe_departamento(dep):
+            raise ErrorNegocio(f"El departamento '{dep}' no es válido.", 422)
+        if mun and not geo_catalogo.municipio_valido(dep, mun):
+            raise ErrorNegocio(f"El municipio '{mun}' no pertenece al departamento '{dep}'.", 422)
+
         payload = {
+            # Se conserva 'nivel_atencion' con el valor existente (si lo hubiera); el
+            # formulario ya no envía este dato (campo Nivel eliminado de la vista).
             "codigo_habilitacion": cod, "nit": (d.get("nit") or None),
             "razon_social": d["razon_social"].strip(), "nivel_atencion": (d.get("nivel_atencion") or None),
-            "tipo": (d.get("tipo") or None), "departamento": (d.get("departamento") or None),
-            "municipio": (d.get("municipio") or None), "direccion": (d.get("direccion") or None),
+            "tipo": (d.get("tipo") or None), "departamento": (dep or None),
+            "municipio": (mun or None), "direccion": (d.get("direccion") or None),
             "telefono": (d.get("telefono") or None), "email": (d.get("email") or None),
+            "zona": (d.get("zona") or None),   # 'Rural' | 'Urbano'
             "activo": bool(d.get("activo", True)),
         }
         if id_:
@@ -128,7 +141,8 @@ class AdminService:
         self.db.commit()
         return {"id": id_}
 
-    def geo_departamentos(self): return self.repo.geo_departamentos()
-    def geo_municipios(self, depto): return self.repo.geo_municipios(depto)
+    # Geo: usan el catálogo oficial DANE (datos de apoyo), no datos derivados
+    def geo_departamentos(self): return geo_catalogo.departamentos()
+    def geo_municipios(self, depto): return geo_catalogo.municipios(depto)
 
     def listar_cargas(self): return self.repo.listar_cargas()

@@ -56,6 +56,9 @@ class PoblacionRepository:
             cond.append("id_carga = :id_carga"); params["id_carga"] = int(f["id_carga"])
         if f.get("regimen"):
             cond.append("LOWER(TRIM(regimen)) = LOWER(TRIM(:regimen))"); params["regimen"] = f["regimen"]
+        # Filtro por modalidad de pago (columna "ModalidadPago", con mayúsculas → comillas dobles)
+        if f.get("modalidad_pago"):
+            cond.append('LOWER(TRIM("ModalidadPago")) = LOWER(TRIM(:modp))'); params["modp"] = f["modalidad_pago"]
         if f.get("identificacion"):
             cond.append("identificacion ILIKE :ident"); params["ident"] = f"%{f['identificacion']}%"
 
@@ -100,11 +103,19 @@ class PoblacionRepository:
             text(f"SELECT COUNT(*) FROM {self.TABLA} WHERE {where}"), params).scalar() or 0)
         off = (max(1, pagina) - 1) * por_pagina
         p2 = dict(params, lim=por_pagina, off=off)
+        # Se quita codigoSiris y se agregan telefono, creatinina, fecha_creatinina,
+        # tfg (nombres reales en base_pob_suceptible, en minúsculas) y user_asignado.
         filas = [dict(r._mapping) for r in self.db.execute(text(f"""
-            SELECT id, tipo_id, identificacion, "codigoSiris" AS codigo_siris,
+            SELECT id, tipo_id, identificacion,
                    nombre_completo, genero, edad, curso_vida, departamento, municipio,
                    zona, regimen, cod_habilitacion, razon_social, patologia, estadio_erc,
-                   user_asignado
+                   telefono, creatinina, fecha_creatinina, tfg, user_asignado,
+                   -- Número de contrato de la NT a la que fue asignado el registro
+                   -- (user_asignado guarda el código de la NT)
+                   (SELECT d.numero_contrato
+                      FROM notas_tecnicas n
+                      JOIN nt_cv_datos_basicos d ON d.id_nota_tecnica = n.id
+                     WHERE n.codigo_nt = {self.TABLA}.user_asignado LIMIT 1) AS numero_contrato
             FROM {self.TABLA} WHERE {where}
             ORDER BY id LIMIT :lim OFFSET :off"""), p2)]
         return {"total": total, "pagina": pagina,

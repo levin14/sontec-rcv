@@ -1,7 +1,8 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { detalleNota, previewNota, generarNota, actualizarNota, enviarConcertacion } from '../../api/notas';
-import ModalPoblacion from '../../components/notas/ModalPoblacion';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import { detalleNota, previewNota, generarNota, actualizarNota, enviarConcertacion,
+         getConteos, descargarPoblacionExcel } from '../../api/notas';
+import TablaPrestadores from '../../components/notas/TablaPrestadores';
 import TablaServiciosNT from '../../components/notas/TablaServiciosNT';
 import TablaMedicamentosNT from '../../components/notas/TablaMedicamentosNT';
 import TablaPoblacionNT from '../../components/notas/TablaPoblacionNT';
@@ -18,6 +19,15 @@ import TablaPoblacionNT from '../../components/notas/TablaPoblacionNT';
 
 const cop = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
 const num = (n) => Number(n || 0).toLocaleString('es-CO');
+// Código visual "NT-RCV 20260001" (sin prefijo NT-CV- ni guiones). No altera el real.
+const fmtCodigo = (c) => 'NT-RCV ' + String(c || '').replace(/^NT-CV-/i, '').replace(/-/g, '');
+// Etiqueta legible de estado (evita mostrar el valor crudo tipo CONTRATO_ASIGNADO)
+const ESTADO_TXT = {
+  EN_CREACION: 'En creación', REVISION_PSS: 'En concertación', DEVUELTA: 'Devuelta',
+  CONCERTADA: 'Concertada', CONTRATO_ASIGNADO: 'Contrato asignado',
+  ENVIADO_IPS: 'Enviada a IPS', EN_EVALUACION: 'En evaluación',
+  LIQUIDADA: 'Liquidada', ANULADA: 'Anulada',
+};
 
 // Grupos de curso de vida (clave BD → etiqueta)
 const GRUPOS = [
@@ -34,14 +44,16 @@ export default function FormNota() {
   const { id } = useParams();
   const navigate = useNavigate();
   const esEdicion = !!id;
+  // ?ver=1 → abrir la NT en modo SOLO LECTURA (botón "Ver NT contratada")
+  const [sp] = useSearchParams();
+  const soloLectura = sp.get('ver') === '1';
 
   // ── Estado general ──
   const [nt, setNt] = useState(null);                 // detalle en edición
-  const [modalAbierto, setModalAbierto] = useState(false);
-  const [filtros, setFiltros] = useState(null);       // filtros del modal (creación)
+  const [filtros, setFiltros] = useState(null);       // prestador seleccionado (creación)
   const [conteos, setConteos] = useState(null);
   const [periodo, setPeriodo] = useState(12);
-  const [modalidad, setModalidad] = useState('CAPITA');
+  const [modalidad, setModalidad] = useState('Cápita');   // Cápita | PGP
   const [fase, setFase] = useState('Tratamiento');
   const [msg, setMsg] = useState('');
   const [proc, setProc] = useState(false);
@@ -56,6 +68,10 @@ export default function FormNota() {
   const [pobSus, setPobSus] = useState([]);
   const [pobObj, setPobObj] = useState([]);
   const [generado, setGenerado] = useState(false);
+
+  // Conteos globales de población para las metric-cards (modo creación)
+  const [conteosPob, setConteosPob] = useState(null);
+  const [descargando, setDescargando] = useState(false);   // Excel de población
 
   // Resumen de costos EN VIVO en edición (lo actualizan las tablas de ítems)
   const [resumenEd, setResumenEd] = useState(null);
@@ -82,7 +98,8 @@ export default function FormNota() {
         const d = r.data; const db = d.datos_basicos || {};
         setNt(d);
         setPeriodo(db.periodo_meses || 12);
-        setModalidad(db.modalidad_pago || 'CAPITA');
+        // Normaliza la modalidad guardada ('CÁPITA'/'CAPITA'/'PGP') a las opciones del selector
+        setModalidad(/pgp/i.test(db.modalidad_pago || '') ? 'PGP' : 'Cápita');
         setRegimen(db.regimen || '');
         setPrestador({
           razon_social: d.razon_social || '', nit: d.nit || '',
@@ -102,36 +119,68 @@ export default function FormNota() {
     });
   }, [id, esEdicion]);
 
-  // ───────────────────── Aplicar filtros del modal ─────────────────────
-  function onAplicar(f, c) {
-    setFiltros(f);
-    setConteos(c);
-    setRegimen(f.regimen || '');
-    setPrestador(p => ({ ...p, codigo_habilitacion: f.cod || '', departamento: f.depto || '', municipio: f.mun || '' }));
-    setModalAbierto(false);
+  // Conteos globales de población para las metric-cards (solo en creación)
+  useEffect(() => {
+    if (!esEdicion) getConteos({}).then(r => r.success && setConteosPob(r.data));
+  }, [esEdicion]);
+
+  // Descarga del Excel de población (susceptible + objeto) de la NT en edición
+  async function onDescargarExcel() {
+    setDescargando(true);
+    try {
+      const resp = await descargarPoblacionExcel(id);
+      const url = window.URL.createObjectURL(new Blob([resp.data]));
+      const a = document.createElement('a');
+      // Nombre "NT-RCV_<numero>" (código sin prefijo NT-CV- ni guiones)
+      const num = String(nt?.codigo_nt || id).replace(/^NT-CV-/i, '').replace(/-/g, '');
+      a.href = url; a.download = `NT-RCV_${num}.xlsx`;
+      document.body.appendChild(a); a.click(); a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (e) { setMsg(e.response?.data?.message || e.message); }
+    finally { setDescargando(false); }
+  }
+
+  // ─── Crear NT desde la tabla de prestadores (nuevo flujo) ───
+  // Toma depto/municipio/prestador directamente de la fila seleccionada.
+  function onCrearNT(p) {
+    setFiltros({ cod: p.codigo_habilitacion, depto: p.departamento || '', mun: p.municipio || '' });
+    setConteos(null);
+    setPrestador({
+      razon_social: p.razon_social || '', nit: p.nit || '',
+      codigo_habilitacion: p.codigo_habilitacion || '',
+      departamento: p.departamento || '', municipio: p.municipio || '',
+    });
     setGenerado(false);
-    setPob(null); setSvcRows([]); setMedRows([]);
+    setPob(null); setSvcRows([]); setMedRows([]); setMsg('');
+  }
+  // Volver a la tabla de prestadores (descartar selección)
+  function volverATabla() {
+    setFiltros(null); setGenerado(false); setPob(null);
+    setSvcRows([]); setMedRows([]); setMsg('');
   }
 
   // ───────────────────── Generar NT (preview, sin persistir) ─────────────────────
   async function onGenerar() {
-    if (!filtros || (!filtros.cod && !filtros.id_carga)) {
-      setMsg('Seleccione un Prestador (PSS) o una Carga en "Selec. Población" primero.');
-      return;
-    }
-    if ((conteos?.pendiente || 0) === 0) {
-      setMsg('No hay población pendiente por asignar para los filtros seleccionados.');
+    if (!filtros || !filtros.cod) {
+      setMsg('Seleccione un prestador en la tabla para crear la NT.');
       return;
     }
     if (!window.confirm(
-      `Se calcularán los datos de población para la nueva Nota Técnica.\n\n` +
-      `• Registros encontrados: ${num(conteos.pendiente)}\n\n¿Desea continuar con la generación?`)) return;
+      'Se calcularán los datos de población para la nueva Nota Técnica del prestador '
+      + `${prestador.razon_social || filtros.cod}.\n\n¿Desea continuar con la generación?`)) return;
 
     setProc(true); setMsg('');
     try {
-      const r = await previewNota({ filtros, periodo_meses: Number(periodo) });
+      // La población se filtra además por la modalidad de pago seleccionada
+      const r = await previewNota({ filtros: { ...filtros, modalidad_pago: modalidad }, periodo_meses: Number(periodo) });
       if (!r.success) { setMsg(r.message); return; }
       const d = r.data;
+      // Si no hay población pendiente, avisar y no continuar
+      if (d.sin_datos || (d.totales?.susceptible || 0) === 0) {
+        setMsg('No hay población pendiente por asignar para este prestador.');
+        return;
+      }
+      setConteos({ pendiente: d.totales?.susceptible || 0 });
       setPrestador({
         razon_social: d.prestador?.razon_social || '', nit: d.prestador?.nit || '',
         codigo_habilitacion: d.cod_habilitacion || '',
@@ -177,7 +226,8 @@ export default function FormNota() {
     setProc(true); setMsg('');
     try {
       const payload = {
-        filtros, periodo_meses: Number(periodo), modalidad_pago: modalidad,
+        filtros: { ...filtros, modalidad_pago: modalidad },
+        periodo_meses: Number(periodo), modalidad_pago: modalidad,
         servicios: svcRows.map(s => ({ id_catalogo: s.id, poblacion: Math.round(s.pob), tarifa: Math.round(s.tarifa) })),
         medicamentos: medRows.map(m => ({ id_catalogo: m.id, poblacion: Math.round(m.pob), costo_unitario: Math.round(m.costo_unitario) })),
       };
@@ -186,9 +236,9 @@ export default function FormNota() {
       if (enviar) {
         try { await enviarConcertacion(r.data.id); } catch { /* queda en creación si falla */ }
       }
-      // La población quedó ASIGNADA a esta NT y ya no estará disponible para otra.
-      window.alert(`✅ ${r.message}\n\n${num(r.data.asignados)} registros quedaron asignados a esta NT ` +
-        `y ya no podrán asignarse a otra nota técnica.`);
+      // La población NO se marca al guardar; eso ocurre al "Confirmar y asignar"
+      // el contrato en Concertación.
+      window.alert(`✅ ${r.message}`);
       navigate(`/notas/${r.data.id}`);
     } catch (e) { setMsg(e.response?.data?.message || e.message); }
     finally { setProc(false); }
@@ -265,6 +315,12 @@ export default function FormNota() {
     const c = [...rs]; c[i] = { ...c[i], [campo]: Math.max(0, Number(val) || 0) }; return c;
   }), []);
 
+  // La NT es editable mientras no tenga contrato: EN_CREACION, DEVUELTA (en Notas)
+  // y REVISION_PSS, CONCERTADA (ajustes en Concertación). Al asignar contrato
+  // (CONTRATO_ASIGNADO) o estados posteriores, queda SOLO LECTURA.
+  const ntEditable = !soloLectura && (!esEdicion ||
+    ['EN_CREACION', 'DEVUELTA', 'REVISION_PSS', 'CONCERTADA'].includes(nt?.estado));
+
   const cv = pob?.curso_vida || {};
   const est = pob?.estadios || {};
   const geo = pob?.geo || {}; const tipo = pob?.tipo || {}; const tot = pob?.totales || {}; const sexo = pob?.sexo || {};
@@ -277,34 +333,70 @@ export default function FormNota() {
       <div className="d-flex align-items-center mb-2">
         <h5 className="fw-bold mb-0">
           <i className="fas fa-heart-pulse me-2 text-danger"></i>
-          {esEdicion ? `Editar NT · ${nt?.codigo_nt || ''}` : 'Nueva Nota Técnica RCV'}
-          {esEdicion && nt?.estado ? ` · ${nt.estado}` : ''}
+          {esEdicion ? `Editar NT · ${fmtCodigo(nt?.codigo_nt)}` : 'Nueva Nota Técnica RCV'}
+          {esEdicion && nt?.estado ? ` · ${ESTADO_TXT[nt.estado] || nt.estado}` : ''}
         </h5>
-        <button className="btn btn-sm btn-outline-secondary ms-auto" onClick={() => navigate('/notas')}>
+        {/* Número de Contrato visible cuando la NT ya fue asignada */}
+        {esEdicion && nt?.datos_basicos?.numero_contrato && (
+          <span className="badge bg-success ms-2" style={{ fontSize: '.78rem' }} title="Número de contrato asignado">
+            <i className="fas fa-file-contract me-1"></i>Contrato: {nt.datos_basicos.numero_contrato}
+          </span>
+        )}
+        {/* Descargar Excel de población (susceptible + objeto) — en vista de NT existente */}
+        {esEdicion && (
+          <button className="btn btn-sm btn-outline-success ms-auto" onClick={onDescargarExcel} disabled={descargando}>
+            {descargando
+              ? <><span className="spinner-border spinner-border-sm me-1"></span>Generando…</>
+              : <><i className="fas fa-file-excel me-1"></i>Descargar NT-RCV (Excel)</>}
+          </button>
+        )}
+        <button className={`btn btn-sm btn-outline-secondary ${esEdicion ? 'ms-2' : 'ms-auto'}`} onClick={() => navigate('/notas')}>
           <i className="fas fa-arrow-left me-1"></i>Volver
         </button>
       </div>
 
       {msg && <div className="alert alert-warning py-2" style={{ fontSize: '.8rem' }}>{msg}</div>}
 
-      {/* ═══ FILTROS DE CARGA / IDENTIFICACIÓN ═══ */}
+      {/* ═══ PASO 1 (creación): metric-cards de población + tabla de prestadores ═══ */}
+      {!esEdicion && !filtros && (
+        <div className="d-flex gap-2 mb-2 flex-wrap">
+          <div className="metric-card">
+            <div className="metric-val text-success">{num(conteosPob?.pendiente)}</div>
+            <div className="metric-lbl">Pendiente por asignar</div>
+          </div>
+          <div className="metric-card">
+            <div className="metric-val text-danger">{num(conteosPob?.asignada)}</div>
+            <div className="metric-lbl">Asignada</div>
+          </div>
+          <div className="metric-card">
+            <div className="metric-val" style={{ color: '#3d4a5c' }}>{num(conteosPob?.total)}</div>
+            <div className="metric-lbl">Registros</div>
+          </div>
+        </div>
+      )}
+      {!esEdicion && !filtros && <TablaPrestadores onCrearNT={onCrearNT} />}
+
+      {/* ═══ FORMULARIO DE LA NT (edición, o tras elegir prestador en creación) ═══ */}
+      {(esEdicion || filtros) && (
+      <>
+      {/* ═══ DATOS DEL PRESTADOR / NT ═══ */}
       <div className="nt-section">
         <div className="nt-sb">
-          {/* Botón + chip de selección de población (solo creación) */}
+          {/* Chip del prestador elegido + opción de cambiarlo (solo creación) */}
           {!esEdicion && (
             <div className="d-flex align-items-center gap-2 flex-wrap mb-2">
-              <button type="button" className="btn btn-sm btn-outline-success fw-semibold"
-                      onClick={() => setModalAbierto(true)}>
-                <i className="fas fa-box-archive me-1"></i>Selec. Población
+              <span className="badge bg-success-subtle text-success border border-success-subtle px-2 py-1" style={{ fontSize: '.72rem' }}>
+                <i className="fas fa-hospital-user me-1"></i>
+                {prestador.razon_social} · PSS {filtros.cod}{filtros.depto ? ` · ${filtros.depto}` : ''}{filtros.mun ? ` · ${filtros.mun}` : ''}
+              </span>
+              <button type="button" className="btn btn-xs btn-outline-secondary" onClick={volverATabla}>
+                <i className="fas fa-arrow-left me-1"></i>Cambiar prestador
               </button>
-              {filtros?.cod && (
-                <span className="badge bg-success-subtle text-success border border-success-subtle px-2 py-1" style={{ fontSize: '.7rem' }}>
-                  PSS {filtros.cod}{filtros.depto ? ` · ${filtros.depto}` : ''}{filtros.mun ? ` · ${filtros.mun}` : ''}
+              {conteos?.pendiente != null && (
+                <span className="badge bg-success" style={{ fontSize: '.68rem' }}>
+                  <i className="fas fa-users me-1"></i>{num(conteos.pendiente)} pendientes
                 </span>
               )}
-              <span className="badge bg-success" style={{ fontSize: '.68rem' }}>
-                <i className="fas fa-users me-1"></i>{num(conteos?.pendiente)} pendientes
-              </span>
             </div>
           )}
 
@@ -343,12 +435,11 @@ export default function FormNota() {
             </div>
             <div className="col-md-2">
               <label className="form-label">Modalidad Pago</label>
+              {/* Solo Cápita y PGP. Además filtra la población por ModalidadPago. */}
               <select className="form-select" value={modalidad} disabled={esEdicion}
-                      onChange={e => setModalidad(e.target.value)}>
-                <option value="CAPITA">Cápita</option>
-                <option value="EVENTO">Evento</option>
-                <option value="PAQUETE">Paquete</option>
-                <option value="GLOBAL">Global</option>
+                      onChange={e => { setModalidad(e.target.value); setGenerado(false); setPob(null); }}>
+                <option value="Cápita">Cápita</option>
+                <option value="PGP">PGP</option>
               </select>
             </div>
             <div className="col-md-2">
@@ -362,7 +453,8 @@ export default function FormNota() {
               <label className="form-label d-block">&nbsp;</label>
               {esEdicion ? (
                 <button type="button" className="btn btn-warning fw-bold" style={{ borderRadius: 8 }}
-                        onClick={onActualizar} disabled={proc}>
+                        onClick={onActualizar} disabled={proc || !ntEditable}
+                        title={ntEditable ? 'Actualizar datos' : 'NT en concertación: edición bloqueada'}>
                   <i className="fas fa-rotate me-1"></i>{proc ? '…' : 'Actualizar datos'}
                 </button>
               ) : (
@@ -509,10 +601,10 @@ export default function FormNota() {
           <div className="px-3 pb-3">
             {/* Se mantienen montadas con display:none para no perder datos al cambiar de pestaña */}
             <div style={{ display: tab === 'svc' ? 'block' : 'none' }}>
-              <TablaServiciosNT idNt={nt.id} editable={nt.estado === 'EN_CREACION'} onResumen={onResumenEd} />
+              <TablaServiciosNT idNt={nt.id} editable={ntEditable} onResumen={onResumenEd} />
             </div>
             <div style={{ display: tab === 'med' ? 'block' : 'none' }}>
-              <TablaMedicamentosNT idNt={nt.id} editable={nt.estado === 'EN_CREACION'} onResumen={onResumenEd} />
+              <TablaMedicamentosNT idNt={nt.id} editable={ntEditable} onResumen={onResumenEd} />
             </div>
             <div style={{ display: tab === 'sus' ? 'block' : 'none' }}>
               <TablaPoblacionNT idNt={nt.id} tipo="sus" onConteos={onConteosSus} />
@@ -675,7 +767,7 @@ export default function FormNota() {
             <i className="fas fa-xmark me-1"></i>Cancelar
           </button>
           {esEdicion ? (
-            nt?.estado === 'EN_CREACION' && (
+            !soloLectura && ['EN_CREACION', 'DEVUELTA'].includes(nt?.estado) && (
               <button className="btn btn-success flex-fill fw-bold" onClick={onEnviarConcertacion} disabled={proc}>
                 <i className="fas fa-paper-plane me-1"></i>Enviar a concertación
               </button>
@@ -692,9 +784,8 @@ export default function FormNota() {
           </>)}
         </div>
       </div>
-
-      {/* Modal de selección de población (solo creación) */}
-      <ModalPoblacion abierto={modalAbierto} onCerrar={() => setModalAbierto(false)} onAplicar={onAplicar} />
+      </>
+      )}
     </div>
   );
 }

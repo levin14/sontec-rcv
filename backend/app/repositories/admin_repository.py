@@ -113,9 +113,9 @@ class AdminRepository:
     def crear_prestador(self, d: dict) -> int:
         return int(self.db.execute(text("""
             INSERT INTO prestadores (codigo_habilitacion, nit, razon_social, nivel_atencion,
-                tipo, departamento, municipio, direccion, telefono, email, activo)
+                tipo, departamento, municipio, direccion, telefono, email, zona, activo)
             VALUES (:codigo_habilitacion,:nit,:razon_social,:nivel_atencion,:tipo,
-                    :departamento,:municipio,:direccion,:telefono,:email,:activo)
+                    :departamento,:municipio,:direccion,:telefono,:email,:zona,:activo)
             RETURNING id"""), d).scalar())
 
     def actualizar_prestador(self, id_: int, d: dict) -> None:
@@ -124,7 +124,7 @@ class AdminRepository:
             UPDATE prestadores SET codigo_habilitacion=:codigo_habilitacion, nit=:nit,
                 razon_social=:razon_social, nivel_atencion=:nivel_atencion, tipo=:tipo,
                 departamento=:departamento, municipio=:municipio, direccion=:direccion,
-                telefono=:telefono, email=:email, activo=:activo
+                telefono=:telefono, email=:email, zona=:zona, activo=:activo
             WHERE id=:id"""), d)
 
     def prestador(self, id_: int) -> dict | None:

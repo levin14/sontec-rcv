@@ -80,25 +80,38 @@ export default function ConsultaPoblacion() {
       </div>
 
       <div className="tbl-scroll">
-        <table className="table table-hover s-tbl" style={{ minWidth: 1100 }}>
+        <table className="table table-hover s-tbl" style={{ minWidth: 1320 }}>
           <thead><tr>
-            <th>Tipo</th><th>Identificación</th><th>codigoSiris</th><th>Nombre</th><th>Sexo</th>
-            <th>Depto.</th><th>Municipio</th><th>Régimen</th><th>Patología</th><th>Estadio</th><th>Estado</th>
+            <th>Tipo</th><th>Identificación</th><th>Nombre</th><th>Sexo</th>
+            <th>Teléfono</th><th>Depto.</th><th>Municipio</th><th>Régimen</th><th>Patología</th><th>Estadio</th>
+            <th>Creatinina</th><th>Fec. Creatinina</th><th>TFG</th>
+            <th>User Asignado</th><th>N.º Contrato</th><th>Estado</th>
           </tr></thead>
           <tbody>
-            {cargando && <tr><td colSpan={11} className="text-center py-3 text-muted">Consultando…</td></tr>}
+            {cargando && <tr><td colSpan={16} className="text-center py-3 text-muted">Consultando…</td></tr>}
             {!cargando && data.data.length === 0 && (
-              <tr><td colSpan={11} className="text-center py-4 text-muted">Sin resultados</td></tr>)}
+              <tr><td colSpan={16} className="text-center py-4 text-muted">Sin resultados</td></tr>)}
             {data.data.map(r => (
               <tr key={r.id}>
                 <td>{r.tipo_id || '—'}</td>
                 <td><code>{r.identificacion}</code></td>
-                <td>{r.codigo_siris || '—'}</td>
                 <td title={r.nombre_completo} style={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.nombre_completo || '—'}</td>
                 <td className="text-center">{r.genero || '—'}</td>
+                <td>{r.telefono || '—'}</td>
                 <td>{r.departamento || '—'}</td><td>{r.municipio || '—'}</td>
                 <td>{r.regimen || '—'}</td><td>{r.patologia || '—'}</td>
                 <td className="text-center">{r.estadio_erc || '—'}</td>
+                <td className="text-center">{r.creatinina ?? '—'}</td>
+                <td>{r.fecha_creatinina ? String(r.fecha_creatinina).slice(0, 10) : '—'}</td>
+                <td className="text-center">{r.tfg ?? '—'}</td>
+                {/* user_asignado: código de la NT asignada; si está vacío → pendiente */}
+                <td>{r.user_asignado
+                  ? <span className="badge bg-danger" title="Asignado a esta NT">{r.user_asignado}</span>
+                  : <span className="text-muted">— Pendiente —</span>}</td>
+                {/* N.º de contrato asociado a la NT asignada (si aplica) */}
+                <td>{r.numero_contrato
+                  ? <span className="badge bg-success-subtle text-success border border-success-subtle">{r.numero_contrato}</span>
+                  : <span className="text-muted">—</span>}</td>
                 <td>{badgeEstado(r.user_asignado)}</td>
               </tr>
             ))}

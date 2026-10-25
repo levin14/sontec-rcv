@@ -1,26 +1,32 @@
-import { useState, useEffect, useCallback } from 'react';
-import { listarPrestadores, crearPrestador, editarPrestador, geoDepartamentos, geoMunicipios } from '../../api/admin';
+import { useState, useEffect, useCallback, useMemo } from 'react';
+import { listarPrestadores, crearPrestador, editarPrestador } from '../../api/admin';
+// Departamentos y municipios desde un JSON LOCAL del proyecto (sin consultas a internet)
+import geoData from '../../data/departamentos_municipios.json';
 
-const vacio = { codigo_habilitacion: '', razon_social: '', nit: '', nivel_atencion: '',
-  tipo: '', departamento: '', municipio: '', direccion: '', telefono: '', email: '', activo: true };
+// 'nivel_atencion' se elimina del formulario (ya no se solicita ni se envía).
+// 'zona' (Rural / Urbano) se incluye en el formulario.
+const vacio = { codigo_habilitacion: '', razon_social: '', nit: '',
+  tipo: '', departamento: '', municipio: '', direccion: '', telefono: '', email: '', zona: '', activo: true };
 
 export default function Prestadores() {
   const [lista, setLista] = useState([]);
   const [q, setQ] = useState('');
   const [modal, setModal] = useState(null);
   const [msg, setMsg] = useState('');
-  const [deptos, setDeptos] = useState([]);
-  const [muns, setMuns] = useState([]);
+
+  // Departamentos desde el JSON local (ordenados)
+  const deptos = useMemo(
+    () => (geoData.departamentos || []).map(d => d.nombre).sort((a, b) => a.localeCompare(b, 'es')),
+    []);
+  // Municipios del departamento seleccionado en el modal (dependiente, desde el JSON local)
+  const muns = useMemo(() => {
+    const d = (geoData.departamentos || []).find(
+      x => x.nombre.toLowerCase() === (modal?.departamento || '').toLowerCase());
+    return d ? [...d.municipios].sort((a, b) => a.localeCompare(b, 'es')) : [];
+  }, [modal?.departamento]);
 
   const cargar = useCallback(() => { listarPrestadores(q).then(r => r.success && setLista(r.data)); }, [q]);
   useEffect(() => { cargar(); }, [cargar]);
-  useEffect(() => { geoDepartamentos().then(r => r.success && setDeptos(r.data)); }, []);
-  // Al cambiar el departamento del modal, recargar sus municipios
-  useEffect(() => {
-    const d = modal?.departamento;
-    if (d) geoMunicipios(d).then(r => r.success && setMuns(r.data));
-    else setMuns([]);
-  }, [modal?.departamento]);
 
   async function guardar() {
     setMsg('');
@@ -36,7 +42,8 @@ export default function Prestadores() {
   return (
     <div className="card p-3">
       <div className="d-flex align-items-center mb-2">
-        <h5 className="fw-bold mb-0"><i className="fas fa-hospital me-2 text-secondary"></i>Prestadores (PSS)</h5>
+        {/* Texto del módulo: "Prestadores" (antes "Prestadores (PSS)") */}
+        <h5 className="fw-bold mb-0"><i className="fas fa-hospital me-2 text-secondary"></i>Prestadores</h5>
         <button className="btn btn-sm btn-success ms-auto" onClick={() => { setMsg(''); setModal({ ...vacio }); }}>
           <i className="fas fa-plus me-1"></i>Nuevo Prestador</button>
       </div>
@@ -52,7 +59,10 @@ export default function Prestadores() {
                 <td style={{ maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.razon_social}</td>
                 <td>{p.nit || '—'}</td><td>{p.departamento || '—'}</td><td>{p.municipio || '—'}</td>
                 <td>{p.activo ? <span className="badge bg-success">Activo</span> : <span className="badge bg-secondary">Inactivo</span>}</td>
-                <td><button className="btn btn-xs btn-outline-primary" onClick={() => { setMsg(''); setModal({ ...p }); }}><i className="fas fa-pen"></i></button></td>
+                {/* Editar: abre el modal de edición en la MISMA pestaña */}
+                <td><button className="btn btn-xs btn-outline-primary" title="Editar"
+                            onClick={() => { setMsg(''); setModal({ ...p }); }}>
+                  <i className="fas fa-pen"></i></button></td>
               </tr>
             ))}
             {lista.length === 0 && <tr><td colSpan={7} className="text-center py-4 text-muted">Sin prestadores</td></tr>}
@@ -72,18 +82,18 @@ export default function Prestadores() {
                   <input className="form-control form-control-sm" value={modal.codigo_habilitacion} onChange={e => set('codigo_habilitacion', e.target.value)} /></div>
                 <div className="col-md-8"><label className="form-label-xs">Razón Social *</label>
                   <input className="form-control form-control-sm" value={modal.razon_social} onChange={e => set('razon_social', e.target.value)} /></div>
-                <div className="col-md-3"><label className="form-label-xs">NIT</label>
+                <div className="col-md-4"><label className="form-label-xs">NIT</label>
                   <input className="form-control form-control-sm" value={modal.nit || ''} onChange={e => set('nit', e.target.value)} /></div>
-                <div className="col-md-3"><label className="form-label-xs">Nivel</label>
-                  <input className="form-control form-control-sm" value={modal.nivel_atencion || ''} onChange={e => set('nivel_atencion', e.target.value)} /></div>
-                <div className="col-md-3"><label className="form-label-xs">Departamento</label>
+                <div className="col-md-4"><label className="form-label-xs">Departamento</label>
+                  {/* Departamentos desde el JSON local */}
                   <select className="form-select form-select-sm" value={modal.departamento || ''} onChange={e => setDepto(e.target.value)}>
                     <option value="">— Seleccionar —</option>
                     {/* Conservar el valor actual aunque no esté en la lista (ej. al editar) */}
                     {modal.departamento && !deptos.includes(modal.departamento) && <option value={modal.departamento}>{modal.departamento}</option>}
                     {deptos.map(d => <option key={d} value={d}>{d}</option>)}
                   </select></div>
-                <div className="col-md-3"><label className="form-label-xs">Municipio</label>
+                <div className="col-md-4"><label className="form-label-xs">Municipio</label>
+                  {/* Municipios del departamento seleccionado (JSON local, dependiente) */}
                   <select className="form-select form-select-sm" value={modal.municipio || ''} onChange={e => set('municipio', e.target.value)}
                           disabled={!modal.departamento}>
                     <option value="">{modal.departamento ? '— Seleccionar —' : '— Elija departamento —'}</option>
@@ -94,6 +104,13 @@ export default function Prestadores() {
                   <input className="form-control form-control-sm" value={modal.direccion || ''} onChange={e => set('direccion', e.target.value)} /></div>
                 <div className="col-md-3"><label className="form-label-xs">Teléfono</label>
                   <input className="form-control form-control-sm" value={modal.telefono || ''} onChange={e => set('telefono', e.target.value)} /></div>
+                {/* Campo ZONA: Rural / Urbano (se precarga al editar porque el modal copia el prestador) */}
+                <div className="col-md-3"><label className="form-label-xs">Zona</label>
+                  <select className="form-select form-select-sm" value={modal.zona || ''} onChange={e => set('zona', e.target.value)}>
+                    <option value="">— Seleccionar —</option>
+                    <option value="Rural">Rural</option>
+                    <option value="Urbano">Urbano</option>
+                  </select></div>
                 <div className="col-md-3"><label className="form-label-xs">Estado</label>
                   <select className="form-select form-select-sm" value={modal.activo ? '1' : '0'} onChange={e => set('activo', e.target.value === '1')}>
                     <option value="1">Activo</option><option value="0">Inactivo</option></select></div>
