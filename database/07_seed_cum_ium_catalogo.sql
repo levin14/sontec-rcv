@@ -1,5 +1,5 @@
 -- ============================================================================
--- SONTEC-RCV · Seed del catálogo de referencia CUM/IUM (PostgreSQL)
+-- SONTEC · Seed del catálogo de referencia CUM/IUM (PostgreSQL)
 -- Convertido desde el dump MySQL cum_ium_catalogo.sql (21 filas).
 -- Alimenta la búsqueda de medicamentos por código CUM/IUM. No recrea la tabla.
 -- Ejecutar una vez. Descomenta el TRUNCATE si quieres reemplazar lo existente.

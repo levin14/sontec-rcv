@@ -1,9 +1,14 @@
-# SONTEC-RCV (FastAPI + React + PostgreSQL)
+# SONTEC (FastAPI + React + PostgreSQL)
 
 Reconstrucción desacoplada de SONTEC enfocada **solo** en la Nota Técnica
 **NT-RCV (Riesgo Cerebro Cardiovascular)**. Esta es la **Fase 1: fundación**
 (conexión a la BD existente, autenticación JWT/RBAC y frontend con login + layout).
 Los modelos **mapean tablas que YA existen**: no se crean ni se recrean tablas.
+
+> **Nombre del proyecto:** el proyecto se llamaba `sontec-rcv` y ahora se llama **SONTEC**
+> (carpeta, títulos, `package.json` y textos). La **base de datos conserva su nombre
+> `sontec_rcv`** a propósito: no se renombró para no afectar los datos ni la conexión.
+> "NT-RCV" sigue siendo el nombre de la Nota Técnica (y el prefijo de sus códigos).
 
 ## Arquitectura (3 capas desacopladas)
 ```
@@ -20,7 +25,7 @@ Respuestas estándar `{ success, data, message, code }` y errores centralizados.
 
 ## Estructura
 ```
-sontec-rcv/
+SONTEC/
 ├── backend/
 │   ├── app/
 │   │   ├── core/        config.py, security.py (bcrypt+JWT), deps.py (RBAC), responses.py
@@ -239,7 +244,7 @@ EN_CREACION ──enviar-concertacion──► REVISION_PSS ──concertar─�
 | GET | `/api/dashboard` | Resumen: totales NT, NT por estado, población asignada/pendiente, por régimen, top prestadores y NT por mes |
 
 Respuesta (`data`): `total_nt`, `nt_concertadas`, `costo_total`, `por_estado[]`,
-`poblacion{total,asignada,pendiente}`, `por_regimen[]`, `top_prestadores[]`, `nt_por_mes[]`.
+`poblacion{total,asignada,pendiente}`, `por_regimen[]`, `nt_por_mes[]`.
 
 ### Frontend
 - `/dashboard` renovado con **Recharts**:

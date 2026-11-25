@@ -1,5 +1,5 @@
 -- ============================================================================
--- SONTEC-RCV · Nueva columna ModalidadPago en base_pob_suceptible
+-- SONTEC · Nueva columna ModalidadPago en base_pob_suceptible
 -- ----------------------------------------------------------------------------
 -- Almacena la modalidad de pago del registro (Cápita o PGP). Se usa como filtro
 -- adicional en la selección de población al generar la NT.

@@ -8,15 +8,23 @@ class AdminRepository:
         self.db = db
 
     # ─────────── USUARIOS ───────────
-    def listar_usuarios(self, q: str | None) -> list[dict]:
+    def listar_usuarios(self, q: str | None, f: dict | None = None) -> list[dict]:
         cond = ["1=1"]; p: dict = {}
+        f = f or {}
         if q:
-            cond.append("(u.nombre_usuario ILIKE :q OR u.nombre ILIKE :q OR u.apellido ILIKE :q OR u.email ILIKE :q)")
-            p["q"] = f"%{q}%"
+            cond.append("(u.nombre_usuario ILIKE :q OR u.nombre ILIKE :q OR u.apellido ILIKE :q "
+                        "OR u.email ILIKE :q OR (u.nombre || ' ' || u.apellido) ILIKE :q)")
+            p["q"] = f"%{q.strip()}%"
+        if f.get("id_rol"):
+            cond.append("u.id_rol = :rol"); p["rol"] = int(f["id_rol"])
+        if f.get("tipo") in ("EPS", "IPS"):
+            cond.append("u.tipo_usuario = :tipo"); p["tipo"] = f["tipo"]
+        if f.get("activo") in ("0", "1"):
+            cond.append("u.activo = :act"); p["act"] = f["activo"] == "1"
         sql = text(f"""
             SELECT u.id, u.nombre_usuario, u.nombre, u.apellido, u.email, u.tipo_usuario,
-                   u.cargo, u.activo, u.id_rol, r.nombre AS rol_nombre,
-                   u.id_prestador, p.razon_social AS prestador
+                   u.cargo, u.telefono, u.activo, u.id_rol, r.nombre AS rol_nombre,
+                   u.ultimo_acceso, u.id_prestador, p.razon_social AS prestador
             FROM usuarios u
             JOIN roles r ON r.id = u.id_rol
             LEFT JOIN prestadores p ON p.id = u.id_prestador
@@ -54,7 +62,10 @@ class AdminRepository:
     # ─────────── ROLES / PERMISOS ───────────
     def listar_roles(self) -> list[dict]:
         return [dict(r._mapping) for r in self.db.execute(text(
-            "SELECT id, nombre, descripcion, activo FROM roles ORDER BY id"))]
+            """SELECT r.id, r.nombre, r.descripcion, r.activo,
+                      (SELECT COUNT(*) FROM usuarios u WHERE u.id_rol = r.id) AS usuarios,
+                      (SELECT COUNT(*) FROM usuarios u WHERE u.id_rol = r.id AND u.activo) AS usuarios_activos
+               FROM roles r ORDER BY r.id"""))]
 
     def rol_existe(self, nombre: str, excluir_id: int | None = None) -> bool:
         sql = "SELECT 1 FROM roles WHERE LOWER(nombre)=LOWER(:n)"
@@ -75,16 +86,24 @@ class AdminRepository:
 
     def listar_modulos(self) -> list[dict]:
         return [dict(r._mapping) for r in self.db.execute(text(
-            "SELECT id, codigo, nombre FROM modulos WHERE activo = TRUE ORDER BY id"))]
+            "SELECT id, codigo, nombre, grupo, acciones FROM modulos WHERE activo = TRUE "
+            "ORDER BY COALESCE(orden, 999), id"))]
+
+    def acciones_modulos(self) -> dict[int, set[str]]:
+        """Acciones que aplican a cada módulo: {id_modulo: {'ver','crear',...}}."""
+        return {r.id: set((r.acciones or "ver,crear,editar,eliminar").split(","))
+                for r in self.db.execute(text("SELECT id, acciones FROM modulos"))}
 
     def permisos_de_rol(self, id_rol: int) -> list[dict]:
         return [dict(r._mapping) for r in self.db.execute(text("""
             SELECT m.id AS id_modulo, m.codigo, m.nombre,
+                   COALESCE(m.grupo, 'Otros') AS grupo,
+                   COALESCE(m.acciones, 'ver,crear,editar,eliminar') AS acciones,
                    COALESCE(p.ver,FALSE) ver, COALESCE(p.crear,FALSE) crear,
                    COALESCE(p.editar,FALSE) editar, COALESCE(p.eliminar,FALSE) eliminar
             FROM modulos m
             LEFT JOIN permisos p ON p.id_modulo = m.id AND p.id_rol = :rol
-            WHERE m.activo = TRUE ORDER BY m.id"""), {"rol": id_rol})]
+            WHERE m.activo = TRUE ORDER BY COALESCE(m.orden, 999), m.id"""), {"rol": id_rol})]
 
     def set_permiso(self, id_rol: int, id_modulo: int, v: dict) -> None:
         existe = self.db.execute(text(

@@ -19,15 +19,25 @@ def get_current_claims(authorization: str = Header(default="")) -> dict:
     return claims
 
 
-def require_permiso(modulo: str, accion: str = "ver"):
+def require_permiso(modulo: str, accion: str = "ver", tambien: tuple[str, ...] = ()):
     """Fábrica de dependencia RBAC: verifica permiso del rol sobre el módulo.
 
-    Uso en una ruta de fases siguientes:
+    `tambien`: otros módulos que también habilitan la acción (basta con uno).
+    Ej.: ver el detalle de una NT se permite con nt_cv o con concertacion.
+
+    Uso:
         @router.get("/nt", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
     """
     def _dep(claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
-        id_rol = int(claims.get("rol", 0))
-        if not UsuarioRepository(db).puede(id_rol, modulo, accion):
+        repo = UsuarioRepository(db)
+        # Se usa el rol y el estado ACTUALES del usuario (no los del token): así,
+        # desactivar a un usuario o cambiarle el rol aplica de inmediato, sin
+        # esperar a que su sesión expire.
+        u = repo.por_id(int(claims.get("sub", 0) or 0))
+        if u is None:
+            raise ErrorNegocio("Usuario inactivo o inexistente. Inicie sesión nuevamente.", 401)
+        id_rol = int(u.id_rol)
+        if not any(repo.puede(id_rol, m, accion) for m in (modulo, *tambien)):
             raise ErrorNegocio(
                 f"No tiene permiso para '{accion}' en el módulo '{modulo}'.", 403
             )

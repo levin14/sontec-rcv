@@ -18,6 +18,8 @@ class CatalogoRepository:
             cond.append("patologia = :pat"); p["pat"] = f["patologia"]
         if f.get("estadio"):
             cond.append("estadio = :est"); p["est"] = f["estadio"]
+        if f.get("cups"):
+            cond.append("codigo_cups ILIKE :cups"); p["cups"] = f"%{f['cups'].strip()}%"
         if f.get("activo") in ("0", "1"):
             cond.append("activo = :act"); p["act"] = (f["activo"] == "1")
         where = " AND ".join(cond)

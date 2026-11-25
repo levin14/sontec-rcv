@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
-from app.core.deps import require_permiso
+from app.core.deps import require_permiso, get_current_claims
 from app.core.responses import ok
 from app.services.nota_items_service import NotaItemsService
 
@@ -29,6 +29,11 @@ class ServicioEditIn(BaseModel):
     tarifa: int = 0
 
 
+class TarifaCupsIn(BaseModel):
+    codigo_cups: str
+    tarifa: int
+
+
 class MedicamentoAddIn(BaseModel):
     id_catalogo: int
     poblacion: int = 0
@@ -41,7 +46,7 @@ class MedicamentoEditIn(BaseModel):
 
 
 # ═══════════════ SERVICIOS Y TECNOLOGÍAS ═══════════════
-@router.get("/{id_nt}/servicios", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
+@router.get("/{id_nt}/servicios", dependencies=[Depends(require_permiso("nt_cv", "ver", tambien=("concertacion",)))])
 def listar_servicios(id_nt: int, db: Session = Depends(get_db)):
     return ok(NotaItemsService(db).listar_servicios(id_nt), "Servicios de la NT.")
 
@@ -64,8 +69,17 @@ def eliminar_servicio(id_nt: int, id_item: int, db: Session = Depends(get_db)):
     return ok(r, "Servicio eliminado.")
 
 
+# Concertación: asignar una tarifa a TODAS las filas de la NT con el mismo CUPS.
+# (Ruta propia, fuera de /servicios/{id_item}, para no chocar con el id numérico de la fila.)
+@router.put("/{id_nt}/tarifa-cups", dependencies=[Depends(require_permiso("concertacion", "editar"))])
+def asignar_tarifa_cups(id_nt: int, body: TarifaCupsIn,
+                        claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
+    r = NotaItemsService(db).asignar_tarifa_cups(id_nt, body.codigo_cups, body.tarifa, int(claims["sub"]))
+    return ok(r, f"Tarifa asignada a {r['filas_actualizadas']} fila(s) del CUPS {r['codigo_cups']}.")
+
+
 # ═══════════════ MEDICAMENTOS ═══════════════
-@router.get("/{id_nt}/medicamentos", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
+@router.get("/{id_nt}/medicamentos", dependencies=[Depends(require_permiso("nt_cv", "ver", tambien=("concertacion",)))])
 def listar_medicamentos(id_nt: int, db: Session = Depends(get_db)):
     return ok(NotaItemsService(db).listar_medicamentos(id_nt), "Medicamentos de la NT.")
 
@@ -89,10 +103,11 @@ def eliminar_medicamento(id_nt: int, id_item: int, db: Session = Depends(get_db)
 
 
 # ═══════════════ EXCEL de población por NT ═══════════════
-@router.get("/{id_nt}/poblacion-excel", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
+@router.get("/{id_nt}/poblacion-excel", dependencies=[Depends(require_permiso("nt_cv", "ver", tambien=("concertacion",)))])
 def poblacion_excel(id_nt: int, db: Session = Depends(get_db)):
-    """Descarga un .xlsx con la población susceptible y objeto de la NT
-    (todas las columnas de base_pob_suceptible y base_pob_objeto)."""
+    """Descarga la PLANTILLA OFICIAL de Nota Técnica (Plantilla Nota Tecnica 2027 V1)
+    con las hojas BASE POBLACION SUCEPTIBLE / BASE POBLACÓN OBJETO llenas con la
+    población de la NT y la hoja NT_RCV OK intacta."""
     contenido, nombre = NotaItemsService(db).excel_poblacion(id_nt)
     return StreamingResponse(
         io.BytesIO(contenido),
@@ -102,7 +117,7 @@ def poblacion_excel(id_nt: int, db: Session = Depends(get_db)):
 
 
 # ═══════════════ VERSIONES ENVIADA / CONTRATADA ═══════════════
-@router.get("/{id_nt}/version", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
+@router.get("/{id_nt}/version", dependencies=[Depends(require_permiso("nt_cv", "ver", tambien=("concertacion",)))])
 def version_nt(id_nt: int, tipo: str = "contratada", db: Session = Depends(get_db)):
     """Devuelve la NT en la versión indicada:
        tipo='enviada' → snapshot al enviar a concertación;
@@ -112,7 +127,7 @@ def version_nt(id_nt: int, tipo: str = "contratada", db: Session = Depends(get_d
 
 
 # ═══════════════ BASE POBLACIÓN SUSCEPTIBLE ═══════════════
-@router.get("/{id_nt}/poblacion-susceptible", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
+@router.get("/{id_nt}/poblacion-susceptible", dependencies=[Depends(require_permiso("nt_cv", "ver", tambien=("concertacion",)))])
 def poblacion_susceptible(id_nt: int, patologia: str | None = None, estadio: str | None = None,
                           q: str | None = None, pagina: int = 1, por_pagina: int = 25,
                           db: Session = Depends(get_db)):
@@ -122,7 +137,7 @@ def poblacion_susceptible(id_nt: int, patologia: str | None = None, estadio: str
 
 
 # ═══════════════ BASE POBLACIÓN OBJETO ═══════════════
-@router.get("/{id_nt}/poblacion-objeto", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
+@router.get("/{id_nt}/poblacion-objeto", dependencies=[Depends(require_permiso("nt_cv", "ver", tambien=("concertacion",)))])
 def poblacion_objeto(id_nt: int, pagina: int = 1, por_pagina: int = 25, db: Session = Depends(get_db)):
     return ok(NotaItemsService(db).poblacion_objeto(id_nt, pagina, por_pagina),
               "Población objeto de la NT.")

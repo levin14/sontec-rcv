@@ -8,9 +8,11 @@ from decimal import Decimal
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.core import ciclo_nt
 from app.core.responses import ErrorNegocio
 from app.repositories.nota_items_repository import NotaItemsRepository
 from app.repositories.nota_tecnica_repository import NotaTecnicaRepository
+from app.services import auditoria_service
 
 
 def _f(v) -> float:
@@ -27,6 +29,14 @@ class NotaItemsService:
         nt = self.nts.estado_actual(id_nt)
         if not nt:
             raise ErrorNegocio(f"Nota técnica #{id_nt} no encontrada.", 404)
+        return nt
+
+    def _nt_en_proyeccion(self, id_nt: int, que: str) -> dict:
+        """Bloqueo por etapa (ciclo de vida): servicios, medicamentos y población solo se
+        modifican en ① Proyección (En proyección / Devuelta). Al pasar a Concertación, la NT
+        queda bloqueada aquí aunque se llame a la API directamente."""
+        nt = self._nt_o_404(id_nt)
+        ciclo_nt.exigir_etapa(nt, ciclo_nt.PROYECCION, que)
         return nt
 
     # ─────────────── Versiones ENVIADA / CONTRATADA ───────────────
@@ -104,7 +114,7 @@ class NotaItemsService:
         return {"items": filas, "resumen": self._resumen(id_nt)}
 
     def agregar_servicio(self, id_nt: int, id_cat: int, pob: int, tarifa: int | None) -> dict:
-        self._nt_o_404(id_nt)
+        self._nt_en_proyeccion(id_nt, "agregar servicios")
         cat = self.repo.catalogo_servicio(id_cat)
         if not cat:
             raise ErrorNegocio("El servicio del catálogo no existe o está inactivo.", 422)
@@ -114,14 +124,38 @@ class NotaItemsService:
         return self._commit_y_resumen(id_nt)
 
     def editar_servicio(self, id_nt: int, id_item: int, pob: int, tarifa: int) -> dict:
-        self._nt_o_404(id_nt)
+        self._nt_en_proyeccion(id_nt, "editar servicios")
         if not self.repo.servicio_en_nt(id_nt, id_item):
             raise ErrorNegocio("El servicio no pertenece a esta NT.", 404)
         self.repo.actualizar_servicio(id_nt, id_item, max(0, int(pob or 0)), max(0, int(tarifa or 0)))
         return self._commit_y_resumen(id_nt)
 
+    def asignar_tarifa_cups(self, id_nt: int, codigo_cups: str, tarifa: int, usuario: int) -> dict:
+        """Concertación: asigna una tarifa a todas las filas de la NT con el mismo
+        código CUPS, recalcula los costos y el resumen de la NT. Solo mientras la NT
+        está en concertación (sin contrato asignado) y solo sobre ESTA NT."""
+        nt = self._nt_o_404(id_nt)
+        # Tarifa por CUPS: solo en ② Concertación (ciclo de vida)
+        ciclo_nt.exigir_etapa(nt, ciclo_nt.CONCERTACION, "asignar tarifas por CUPS")
+        cups = (codigo_cups or "").strip()
+        if not cups:
+            raise ErrorNegocio("Indique el código CUPS.", 422)
+        if tarifa is None or int(tarifa) < 0:
+            raise ErrorNegocio("La tarifa debe ser un valor igual o mayor que cero.", 422)
+        tarifa = int(tarifa)
+        filas = self.repo.asignar_tarifa_cups(id_nt, cups, tarifa)
+        if filas == 0:
+            raise ErrorNegocio(f"El CUPS {cups} no está en los servicios de esta NT.", 404)
+        self.nts.bitacora(id_nt, usuario, "AJUSTE_REALIZADO",
+                          f"Tarifa {tarifa} asignada al CUPS {cups} ({filas} fila(s))")
+        auditoria_service.registrar(self.db, usuario, "nt_cv_servicios_nt", id_nt, "TARIFA_CUPS",
+                                    despues={"codigo_nt": nt["codigo_nt"], "codigo_cups": cups,
+                                             "tarifa": tarifa, "filas": filas})
+        resumen = self._commit_y_resumen(id_nt)
+        return {**resumen, "codigo_cups": cups, "tarifa": tarifa, "filas_actualizadas": filas}
+
     def eliminar_servicio(self, id_nt: int, id_item: int) -> dict:
-        self._nt_o_404(id_nt)
+        self._nt_en_proyeccion(id_nt, "eliminar servicios")
         if self.repo.eliminar_servicio(id_nt, id_item) == 0:
             raise ErrorNegocio("El servicio no pertenece a esta NT.", 404)
         return self._commit_y_resumen(id_nt)
@@ -135,7 +169,7 @@ class NotaItemsService:
         return {"items": filas, "resumen": self._resumen(id_nt)}
 
     def agregar_medicamento(self, id_nt: int, id_cat: int, pob: int, cu: int | None) -> dict:
-        self._nt_o_404(id_nt)
+        self._nt_en_proyeccion(id_nt, "agregar medicamentos")
         cat = self.repo.catalogo_medicamento(id_cat)
         if not cat:
             raise ErrorNegocio("El medicamento del catálogo no existe o está inactivo.", 422)
@@ -144,81 +178,116 @@ class NotaItemsService:
         return self._commit_y_resumen(id_nt)
 
     def editar_medicamento(self, id_nt: int, id_item: int, pob: int, cu: int) -> dict:
-        self._nt_o_404(id_nt)
+        self._nt_en_proyeccion(id_nt, "editar medicamentos")
         if not self.repo.medicamento_en_nt(id_nt, id_item):
             raise ErrorNegocio("El medicamento no pertenece a esta NT.", 404)
         self.repo.actualizar_medicamento(id_nt, id_item, max(0, int(pob or 0)), max(0, int(cu or 0)))
         return self._commit_y_resumen(id_nt)
 
     def eliminar_medicamento(self, id_nt: int, id_item: int) -> dict:
-        self._nt_o_404(id_nt)
+        self._nt_en_proyeccion(id_nt, "eliminar medicamentos")
         if self.repo.eliminar_medicamento(id_nt, id_item) == 0:
             raise ErrorNegocio("El medicamento no pertenece a esta NT.", 404)
         return self._commit_y_resumen(id_nt)
 
-    # ─────────────── EXCEL de población (susceptible + objeto) por NT ───────────────
+    # ─────────────── EXCEL de población: PLANTILLA OFICIAL de Nota Técnica ───────────────
     def excel_poblacion(self, id_nt: int) -> tuple[bytes, str]:
-        """Genera un Excel (.xlsx) con DOS hojas: la población susceptible y la
-        objeto asociadas a esta NT, incluyendo TODAS las columnas reales de
-        base_pob_suceptible y base_pob_objeto.
+        """Genera la PLANTILLA OFICIAL «Plantilla Nota Tecnica 2027 V1» con la
+        población de esta NT. El archivo conserva solo tres hojas:
+          · BASE POBLACION SUCEPTIBLE (24 col.) ← base_pob_suceptible, desde la fila 2
+          · BASE POBLACÓN OBJETO      (18 col.) ← base_pob_objeto, desde la fila 2
+          · NT_RCV OK (intacta; sus fórmulas se recalculan al abrir en Excel)
 
         Susceptible: registros marcados con user_asignado = código de la NT.
         Objeto: registros del prestador de la NT (cod_habilitacion)."""
-        from datetime import datetime, date
-        from decimal import Decimal
-        try:
-            from openpyxl import Workbook
-            from openpyxl.styles import Font, PatternFill
-        except ImportError:
-            raise ErrorNegocio("Falta la librería openpyxl en el backend.", 500)
+        from app.services import plantilla_nt_excel as plantilla
 
         nt = self._nt_o_404(id_nt)
         codigo = nt["codigo_nt"]
         cod_hab = nt.get("codigo_habilitacion") or ""
-        # Número de contrato asignado de la NT (puede ser None si aún no está asignado)
-        numero_contrato = self.db.execute(text(
-            "SELECT numero_contrato FROM nt_cv_datos_basicos WHERE id_nota_tecnica = :id"),
-            {"id": id_nt}).scalar()
 
-        def _val(v):
-            # openpyxl no acepta Decimal; convertir a tipos nativos
-            if isinstance(v, Decimal):
-                return float(v)
-            if isinstance(v, (datetime, date, int, float, str)) or v is None:
-                return v
-            return str(v)
+        def _texto(v):
+            # IDENTIFICACION, NIT, teléfono, código de habilitación… siempre como TEXTO
+            return None if v is None else str(v).strip()
 
-        def _hoja(ws, sql, params):
-            res = self.db.execute(text(sql), params)
-            # Se EXCLUYE la columna 'id' y se AGREGA 'numero_contrato' al final.
-            cols_src = [c for c in res.keys() if c != "id"]
-            cols = cols_src + ["numero_contrato"]
-            ws.append(cols)
-            relleno = PatternFill("solid", fgColor="E6E6E6")
-            for i, _ in enumerate(cols, start=1):
-                c = ws.cell(row=1, column=i)
-                c.font = Font(bold=True); c.fill = relleno
-                ws.column_dimensions[c.column_letter].width = 18
-            ws.freeze_panes = "A2"
-            for row in res:
-                m = row._mapping
-                ws.append([_val(m[c]) for c in cols_src] + [numero_contrato or ""])
+        def _patologia(v):
+            # La hoja NT_RCV OK cuenta "MIXTOS" (en la BD se guarda "MIXTO")
+            v = _texto(v)
+            return "MIXTOS" if v and v.upper() == "MIXTO" else v
 
-        wb = Workbook()
-        ws1 = wb.active
-        ws1.title = "POB_SUSCEPTIBLE"
-        _hoja(ws1, "SELECT * FROM base_pob_suceptible WHERE user_asignado = :c ORDER BY id",
-              {"c": codigo})
-        ws2 = wb.create_sheet("POB_OBJETO")
-        _hoja(ws2, "SELECT * FROM base_pob_objeto WHERE TRIM(cod_habilitacion) = TRIM(:c) ORDER BY id",
-              {"c": cod_hab})
+        def _estadio(v):
+            # NT_RCV OK cuenta los estadios 1, 2, 4 y 5 como NÚMERO y 3A, 3B y
+            # "SIN ESTADIO" como texto
+            v = _texto(v)
+            return int(v) if v and v.isdigit() else v
 
-        import io
-        buf = io.BytesIO(); wb.save(buf)
-        # Nombre del archivo "NT-RCV_<numero>" (código sin prefijo NT-CV- ni guiones)
-        num = (codigo or "").replace("NT-CV-", "").replace("-", "")
-        nombre = f"NT-RCV_{num}.xlsx"
-        return buf.getvalue(), nombre
+        # ── BASE POBLACION SUCEPTIBLE (A..X). EDAD y CURSO DE VIDA = valores de la BD
+        # (los mismos con que SONTEC calculó la NT). DIRECCION no existe en la tabla.
+        susceptible = [[
+            _texto(r["codigoSiris"]),      # A  CODIGO SIRIS
+            _texto(r["tipo_id"]),          # B  TIPO DOCUMENTO
+            _texto(r["identificacion"]),   # C  IDENTIFICACION (texto)
+            r["nombre_completo"],          # D  NOMBRE COMPLETO
+            _texto(r["genero"]),           # E  SEXO
+            r["fecha_nacimiento"],         # F  FECHA NACIMIENTO (fecha)
+            r["edad"],                     # G  EDAD
+            r["curso_vida"],               # H  CURSO DE VIDA
+            _texto(r["zona"]),             # I  AREA DE RESIDENCIA
+            r["desc_tipo_poblacion"],      # J  TIPO DE POBLACION
+            _texto(r["telefono"]),         # K  TELEFONO
+            _texto(r["nit_prestador"]),    # L  NIT
+            _texto(r["cod_habilitacion"]), # M  CODIGO HABILITACION (texto)
+            r["razon_social"],             # N  IPS PRIMARIA
+            r["departamento"],             # O  DEPARTAMENTO
+            r["municipio"],                # P  MUNICIPIO
+            None,                          # Q  DIRECCION (no está en base_pob_suceptible)
+            r["regimen"],                  # R  REGIMEN
+            r["estado"],                   # S  ESTADO
+            _patologia(r["patologia"]),    # T  PATOLOGIA
+            r["creatinina"],               # U  RESULTADO CREATININA
+            r["fecha_creatinina"],         # V  FECHA TOMA CREATININA (fecha)
+            r["tfg"],                      # W  TASA DE FILTRACION
+            _estadio(r["estadio_erc"]),    # X  ESTADIO
+        ] for r in self.db.execute(text(
+            "SELECT * FROM base_pob_suceptible WHERE user_asignado = :c ORDER BY id"),
+            {"c": codigo}).mappings()]
+
+        # ── BASE POBLACÓN OBJETO (A..R). El nombre se arma con sus partes si el
+        # registro no trae nombre_completo (cargas anteriores).
+        def _nombre(r):
+            return r["nombre_completo"] or " ".join(
+                x for x in (r["nombre1"], r["nombre2"], r["apellido1"], r["apellido2"]) if x) or None
+
+        objeto = [[
+            _texto(r["codigoSiris"]),      # A  CODIGO SIRIS
+            _texto(r["tipo_id"]),          # B  TIPO DOCUMENTO
+            _texto(r["identificacion"]),   # C  IDENTIFICACION (texto)
+            _nombre(r),                    # D  NOMBRE COMPLETO
+            _texto(r["genero"]),           # E  SEXO
+            r["fecha_nacimiento"],         # F  FECHA NACIMIENTO (fecha)
+            r["edad"],                     # G  EDAD
+            _texto(r["zona"]),             # H  AREA DE RESIDENCIA
+            r["tipo_poblacion"],           # I  TIPO DE POBLACION
+            _texto(r["telefono"]),         # J  TELEFONO
+            _texto(r["nit_prestador"]),    # K  NIT
+            _texto(r["cod_habilitacion"]), # L  CODIGO HABILITACION (texto)
+            r["razon_social"],             # M  IPS PRIMARIA
+            r["departamento"],             # N  DEPARTAMENTO
+            r["municipio"],                # O  MUNICIPIO
+            r["direccion"],                # P  DIRECCION
+            r["regimen"],                  # Q  REGIMEN
+            r["estado"],                   # R  ESTADO
+        ] for r in self.db.execute(text(
+            "SELECT * FROM base_pob_objeto WHERE TRIM(cod_habilitacion) = TRIM(:c) ORDER BY id"),
+            {"c": cod_hab}).mappings()]
+
+        try:
+            contenido = plantilla.generar(susceptible, objeto)
+        except FileNotFoundError as e:
+            raise ErrorNegocio(str(e), 500)
+        # Nombre del archivo = código de la NT, ej. "NT-RCV-20260001.xlsx"
+        nombre = f"{codigo or f'NT-{id_nt}'}.xlsx"
+        return contenido, nombre
 
     # ─────────────── POBLACIÓN SUSCEPTIBLE ───────────────
     def poblacion_susceptible(self, id_nt: int, f: dict, pagina: int, por_pagina: int) -> dict:

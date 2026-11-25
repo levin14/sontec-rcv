@@ -1,29 +1,16 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { listarNotas, enviarConcertacion } from '../../api/notas';
-import ModalVersionNT from '../../components/notas/ModalVersionNT';
+import ModalDevoluciones from '../../components/notas/ModalDevoluciones';
+import Regimen from '../../components/Regimen';
+import TotalFilas from '../../components/TotalFilas';
+import EstadoNT from '../../components/ciclo/EstadoNT';
+import { EDITABLE_EN, ESTADOS_CICLO, etiquetaEstado } from '../../utils/cicloNT';
 
 const fmtCOP = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
-// Etiquetas visibles de estado (el valor real que viaja al backend no cambia)
-const ESTADO_LABEL = {
-  EN_CREACION: 'CREACION', REVISION_PSS: 'CONCERTACIÓN', DEVUELTA: 'DEVUELTA',
-  CONCERTADA: 'CONCERTADA', CONTRATO_ASIGNADO: 'CONTRATO ASIGNADO',
-  ENVIADO_IPS: 'ENVIADA', EN_EVALUACION: 'EN_EVALUACION', LIQUIDADA: 'LIQUIDADA', ANULADA: 'ANULADA',
-};
-// Estados en los que la NT es EDITABLE y puede enviarse a concertación
-const EDITABLES = ['EN_CREACION', 'DEVUELTA'];
-
-// Muestra el código de la NT SIN el prefijo "NT-CV-" y sin guiones (solo visual).
-// El identificador real (n.id) y el código real (n.codigo_nt) no se modifican.
-const numCodigo = (c) => String(c || '').replace(/^NT-CV-/i, '').replace(/-/g, '');
-const ESTADOS = Object.keys(ESTADO_LABEL);
-
-const badgeRegimen = (r) => {
-  const s = (r || '').toUpperCase();
-  if (s.startsWith('S')) return <span className="badge bg-info text-dark">S</span>;
-  if (s.startsWith('C')) return <span className="badge bg-warning text-dark">C</span>;
-  return <span className="badge bg-secondary">—</span>;
-};
+// Etiquetas, etapas y estados editables vienen del ciclo de vida compartido (utils/cicloNT)
+// Estados en los que la NT es EDITABLE y puede enviarse a concertación (① Proyección)
+const EDITABLES = EDITABLE_EN.PROYECCION;
 
 // Página de listado de NT-RCV con filtros y acciones.
 export default function ListaNotas() {
@@ -33,7 +20,7 @@ export default function ListaNotas() {
   const [cargando, setCargando] = useState(false);
   const [opciones, setOpciones] = useState({ codigos: [], deptos: [], muns: [], anios: [] });
   const [msg, setMsg] = useState('');
-  const [verVersion, setVerVersion] = useState(null);   // { idNt, tipo } para el visor
+  const [verDevolucion, setVerDevolucion] = useState(null);   // NT cuyas observaciones de devolución se muestran
 
   // Envía la NT a Concertación (pide confirmación). Solo desde EN_CREACION o DEVUELTA.
   async function onEnviar(n) {
@@ -71,9 +58,12 @@ export default function ListaNotas() {
   }, []);
 
   return (
-    <div className="card p-3">
+    // card-tabla: tarjeta de alto parejo; la tabla ocupa el espacio que dejan los filtros
+    <div className="card p-3 card-tabla">
       <div className="d-flex align-items-center mb-2">
         <h5 className="fw-bold mb-0"><i className="fas fa-heart-pulse me-2 text-danger"></i>Notas Técnicas RCV</h5>
+        {/* Total de filas mostradas (la lista ya llega filtrada por año, código, depto., municipio y estado) */}
+        <TotalFilas total={notas.length} cargando={cargando} />
       </div>
 
       {msg && <div className="alert alert-warning py-2" style={{ fontSize: '.8rem' }}>{msg}</div>}
@@ -96,13 +86,13 @@ export default function ListaNotas() {
                onChange={e => setF({ ...f, codigo: e.target.value })}
                onKeyDown={e => e.key === 'Enter' && cargar()} />
         {/* Departamento */}
-        <select className="form-select form-select-sm" style={{ width: 170 }}
+        <select className="form-select form-select-sm" style={{ width: 205 }}
                 value={f.depto} onChange={e => setF({ ...f, depto: e.target.value })}>
           <option value="">Todos los departamentos</option>
           {opciones.deptos.map(d => <option key={d} value={d}>{d}</option>)}
         </select>
         {/* Municipio */}
-        <select className="form-select form-select-sm" style={{ width: 160 }}
+        <select className="form-select form-select-sm" style={{ width: 190 }}
                 value={f.mun} onChange={e => setF({ ...f, mun: e.target.value })}>
           <option value="">Todos los municipios</option>
           {opciones.muns.map(m => <option key={m} value={m}>{m}</option>)}
@@ -111,7 +101,8 @@ export default function ListaNotas() {
         <select className="form-select form-select-sm" style={{ width: 150 }}
                 value={f.estado} onChange={e => setF({ ...f, estado: e.target.value })}>
           <option value="">Todos los estados</option>
-          {ESTADOS.map(e => <option key={e} value={e}>{ESTADO_LABEL[e]}</option>)}
+          {/* Estados en el orden del ciclo de vida */}
+          {ESTADOS_CICLO.map(e => <option key={e} value={e}>{etiquetaEstado(e)}</option>)}
         </select>
         {/* Botón Filtrar (azul) */}
         <button className="btn btn-sm btn-primary" onClick={cargar} title="Filtrar">
@@ -121,44 +112,42 @@ export default function ListaNotas() {
           <i className="fas fa-plus me-1"></i>Nueva NT</button>
       </div>
 
-      <div className="tbl-scroll">
-        <table className="table table-hover s-tbl" style={{ minWidth: 980 }}>
+      {/* tabla-scroll dentro de card-tabla: ocupa el resto del alto de la tarjeta (flexible);
+          scroll vertical interno y encabezado fijo. Ancho y scroll horizontal sin cambios. */}
+      <div className="tbl-scroll tabla-scroll">
+        <table className="table table-hover s-tbl" style={{ minWidth: 1140 }}>
           <thead><tr>
             <th>Código NT</th><th>Prestador</th><th>Creada</th><th>Período</th>
-            <th>Pob. Susc.</th><th>Rég.</th><th>Modalidad</th><th>N.º Contrato</th><th>Costo Total</th><th>Estado</th><th></th>
+            <th>Pob. Susc.</th><th>Rég.</th><th>Modalidad</th><th>N.º Contrato</th>
+            <th>Fecha inicio</th><th>Fecha fin</th><th>Costo Total</th><th>Estado</th><th></th>
           </tr></thead>
           <tbody>
-            {cargando && <tr><td colSpan={11} className="text-center py-3 text-muted">Cargando…</td></tr>}
+            {cargando && <tr><td colSpan={13} className="text-center py-3 text-muted">Cargando…</td></tr>}
             {!cargando && notas.length === 0 && (
-              <tr><td colSpan={11} className="text-center py-4 text-muted">
+              <tr><td colSpan={13} className="text-center py-4 text-muted">
                 <i className="fas fa-folder-open fa-2x d-block mb-2 opacity-25"></i>Sin notas técnicas.</td></tr>
             )}
             {notas.map(n => (
               <tr key={n.id}>
-                {/* Solo visual: se oculta el prefijo NT-CV-; el código real no cambia */}
-                <td><code title={n.codigo_nt}>{numCodigo(n.codigo_nt)}</code></td>
+                <td><code>{n.codigo_nt}</code></td>
                 <td title={n.prestador} style={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{n.prestador}</td>
-                <td>{n.created_at ? String(n.created_at).substring(0, 10) : '—'}</td>
+                <td className="text-nowrap">{n.created_at ? String(n.created_at).substring(0, 10) : '—'}</td>
                 <td className="text-center">{n.periodo_meses || '—'} m</td>
                 <td className="text-center">{(n.pob_susceptible || 0).toLocaleString('es-CO')}</td>
-                <td className="text-center">{badgeRegimen(n.regimen)}</td>
+                <td className="text-center"><Regimen valor={n.regimen} /></td>
                 <td>{n.modalidad_pago || '—'}</td>
                 {/* N.º de contrato asignado; "Sin asignar" si aún no tiene */}
                 <td>{n.numero_contrato
                   ? <span className="badge bg-success-subtle text-success border border-success-subtle">{n.numero_contrato}</span>
                   : <span className="text-muted">Sin asignar</span>}</td>
+                {/* Vigencia del contrato ("—" si aún no tiene contrato) */}
+                <td className="text-nowrap">{n.fecha_inicio ? String(n.fecha_inicio).slice(0, 10) : '—'}</td>
+                <td className="text-nowrap">{n.fecha_fin ? String(n.fecha_fin).slice(0, 10) : '—'}</td>
                 <td className="text-end">{fmtCOP(n.costo_total)}</td>
-                <td><span className="badge bg-light text-dark border">{ESTADO_LABEL[n.estado] || n.estado}</span></td>
+                {/* Estado (la etapa del ciclo queda oculta; se ve al pasar el mouse) */}
+                <td className="text-nowrap"><EstadoNT estado={n.estado} /></td>
                 <td className="text-center text-nowrap">
-                  {/* Ver / Editar: si es editable abre el editor; si ya salió de creación,
-                      muestra la versión ENVIADA (solo lectura) */}
-                  <button className="btn btn-xs btn-outline-primary me-1"
-                          title={EDITABLES.includes(n.estado) ? 'Ver / Editar' : 'Ver NT enviada'}
-                          onClick={() => EDITABLES.includes(n.estado)
-                            ? navigate(`/notas/${n.id}`)
-                            : setVerVersion({ idNt: n.id, tipo: 'enviada' })}>
-                    <i className="fas fa-pen"></i>
-                  </button>
+                  {/* Se eliminó el botón «Ver / Editar» (lápiz): a pedido del usuario, no es necesario */}
                   {/* Ver NT contratada: SIEMPRE visible (con contrato o sin asignar).
                       Abre la NT en pantalla completa en modo SOLO LECTURA (?ver=1). */}
                   <button className="btn btn-xs btn-outline-success me-1"
@@ -178,6 +167,19 @@ export default function ListaNotas() {
                       <i className="fas fa-paper-plane"></i>
                     </button>
                   )}
+                  {/* Observaciones de devolución: SOLO si la NT tiene devoluciones registradas por
+                      Concertación. Resaltado (rojo relleno) si está DEVUELTA ahora; si ya se reenvió,
+                      queda en contorno para consultar el historial. El número indica cuántas tiene. */}
+                  {n.devoluciones > 0 && (
+                    <button className={`btn btn-xs ms-1 ${n.estado === 'DEVUELTA' ? 'btn-danger' : 'btn-outline-danger'}`}
+                            title={`Ver observaciones de devolución (${n.devoluciones})`
+                              + (n.devolucion_observacion ? `\nÚltima: ${n.devolucion_observacion}` : '')}
+                            aria-label={`Ver observaciones de devolución de ${n.codigo_nt}`}
+                            onClick={() => setVerDevolucion(n)}>
+                      <i className="fas fa-comment-dots"></i>
+                      {n.devoluciones > 1 && <span className="ms-1">{n.devoluciones}</span>}
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}
@@ -185,11 +187,8 @@ export default function ListaNotas() {
         </table>
       </div>
 
-      {/* Visor de versión (enviada / contratada), solo lectura */}
-      {verVersion && (
-        <ModalVersionNT idNt={verVersion.idNt} tipo={verVersion.tipo}
-                        onCerrar={() => setVerVersion(null)} />
-      )}
+      {/* Observaciones de devolución desde Concertación (solo lectura) */}
+      {verDevolucion && <ModalDevoluciones nota={verDevolucion} onCerrar={() => setVerDevolucion(null)} />}
     </div>
   );
 }

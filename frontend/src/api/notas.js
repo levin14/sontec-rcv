@@ -8,6 +8,10 @@ export const prestadoresConNT = ()      => api.get('/notas/prestadores').then(r 
 // NT de un prestador: sin año → vigentes; con año → histórico de ese año
 export const notasDePrestador = (id, anio) =>
   api.get(`/notas/prestadores/${id}/notas`, { params: anio ? { anio } : {} }).then(r => r.data);
+// Plantillas Excel de NT: listado (nombre + fecha de última modificación) y descarga
+export const listarPlantillasNT = () => api.get('/notas/plantillas').then(r => r.data);
+export const descargarPlantillaNT = (nombre) =>
+  api.get(`/notas/plantillas/${encodeURIComponent(nombre)}`, { responseType: 'blob' });
 export const previewNota   = (payload)=> api.post('/notas/preview', payload).then(r => r.data);
 // Versión de la NT: tipo='enviada' (snapshot) | 'contratada' (estado vivo con ajustes)
 export const versionNota   = (id, tipo) => api.get(`/notas/${id}/version`, { params: { tipo } }).then(r => r.data);
@@ -23,6 +27,8 @@ export const prestadorPorCod = (cod) => api.get(`/notas/prestador/${cod}`).then(
 export const getDepartamentos = ()       => api.get('/poblacion/departamentos').then(r => r.data);
 export const getMunicipios    = (d)      => api.get('/poblacion/municipios', { params: { departamento: d } }).then(r => r.data);
 export const getPrestadores   = (d, m)   => api.get('/poblacion/prestadores', { params: { departamento: d, municipio: m } }).then(r => r.data);
+// Agregados de la población susceptible para el módulo Gráficas de población
+export const getGraficasPoblacion = (params) => api.get('/poblacion/graficas', { params }).then(r => r.data);
 export const getCargas        = (cod)    => api.get('/poblacion/cargas', { params: { cod } }).then(r => r.data);
 export const getConteos       = (f)      => api.get('/poblacion/conteos', { params: f }).then(r => r.data);
 
@@ -37,9 +43,17 @@ export const listarConcertacion = (params) => api.get('/concertacion', { params 
 // Devolver NT a Notas Técnicas con observaciones
 export const devolverNota       = (id, observaciones) =>
   api.post(`/notas/${id}/devolver`, { observaciones }).then(r => r.data);
+// Ciclo de vida ② → ③: la NT contratada pasa a Evaluación NT (estado EN_EVALUACION)
+export const enviarAEvaluacion  = (id) => api.post(`/notas/${id}/enviar-evaluacion`).then(r => r.data);
+// Historial de observaciones de devolución de una NT (solo lectura, para Notas Técnicas RCV)
+export const getDevoluciones    = (id) => api.get(`/notas/${id}/devoluciones`).then(r => r.data);
+// Ajustes de Contrataciones sobre la NT en Concertación: { periodo_meses, fase_atencion }
+export const guardarAjustesConcertacion = (id, ajustes) =>
+  api.put(`/notas/${id}/ajustes-concertacion`, ajustes).then(r => r.data);
 // Asignar contrato / aprobar NT (marca userAsignado)
-export const asignarContrato    = (id, numero_contrato) =>
-  api.post(`/notas/${id}/asignar-contrato`, { numero_contrato }).then(r => r.data);
+// fecha_inicio / fecha_fin: vigencia del contrato (AAAA-MM-DD)
+export const asignarContrato    = (id, numero_contrato, fecha_inicio, fecha_fin) =>
+  api.post(`/notas/${id}/asignar-contrato`, { numero_contrato, fecha_inicio, fecha_fin }).then(r => r.data);
 export const listarIps          = ()   => api.get('/prestador/notas').then(r => r.data);
 
 // ── Consulta Población (módulo consultaUsuario) ──
@@ -50,6 +64,9 @@ export const listarServiciosNT = (id)            => api.get(`/notas/${id}/servic
 export const agregarServicioNT = (id, payload)   => api.post(`/notas/${id}/servicios`, payload).then(r => r.data);
 export const editarServicioNT  = (id, it, p)     => api.put(`/notas/${id}/servicios/${it}`, p).then(r => r.data);
 export const eliminarServicioNT= (id, it)        => api.delete(`/notas/${id}/servicios/${it}`).then(r => r.data);
+// Concertación: asigna una tarifa a TODAS las filas de la NT con ese código CUPS
+export const asignarTarifaCups = (id, codigo_cups, tarifa) =>
+  api.put(`/notas/${id}/tarifa-cups`, { codigo_cups, tarifa }).then(r => r.data);
 
 // ── Ítems de la NT: Medicamentos ──
 export const listarMedicamentosNT = (id)          => api.get(`/notas/${id}/medicamentos`).then(r => r.data);

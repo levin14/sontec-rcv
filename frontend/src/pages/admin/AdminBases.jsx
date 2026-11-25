@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
-import { listarCargas, subirCarga, validarCarga, descargarPlantilla, plantillaColumnas } from '../../api/admin';
+// (plantillaColumnas ya no se usa aquí: la lista de columnas se reemplazó por un texto informativo)
+import { listarCargas, subirCarga, validarCarga, descargarPlantilla } from '../../api/admin';
 
 export default function AdminBases() {
   const [cargas, setCargas] = useState([]);
@@ -12,15 +13,9 @@ export default function AdminBases() {
   const [modalAbierto, setModalAbierto] = useState(false);
   const [msg, setMsg] = useState('');
 
-  const [columnas, setColumnas] = useState([]);   // encabezados de la plantilla (del backend)
-
   const cargar = useCallback(() => { listarCargas().then(r => r.success && setCargas(r.data)); }, []);
   useEffect(() => { cargar(); }, [cargar]);
   useEffect(() => { setReporte(null); }, [tipo, file]);
-  // Trae los encabezados reales de la plantilla al cambiar de tipo (sincronizado con el backend)
-  useEffect(() => {
-    plantillaColumnas(tipo).then(r => r.success && setColumnas(r.data.columnas || [])).catch(() => setColumnas([]));
-  }, [tipo]);
 
   // Descarga la plantilla Excel con los encabezados del tipo seleccionado
   async function descargar() {
@@ -94,20 +89,19 @@ export default function AdminBases() {
             <i className="fas fa-upload me-1"></i>{subiendo ? 'Procesando…' : 'Cargar'}</button>
         </div>
 
-        {/* Guía: encabezados que debe tener el archivo (sincronizados con la plantilla del backend) */}
-        {columnas.length > 0 && (
-          <div className="mt-2" style={{ fontSize: '.72rem' }}>
-            <span className="text-muted">
-              <i className="fas fa-circle-info me-1"></i>
-              La plantilla incluye {columnas.length} columnas (sin <code>id</code> ni <code>id_carga</code>):
-            </span>
-            <div className="d-flex gap-1 flex-wrap mt-1">
-              {columnas.map(c => (
-                <span key={c} className="badge bg-light text-dark border">{c}</span>
-              ))}
-            </div>
-          </div>
-        )}
+        {/* Texto informativo sobre la plantilla (reemplaza la lista de columnas en badges).
+            El nombre del archivo sigue al tipo de base seleccionado: plantilla_susceptible / plantilla_objeto */}
+        <div className="mt-2 small text-muted">
+          <i className="fas fa-circle-info me-1"></i>
+          Use <strong>Descargar plantilla</strong> para obtener <code>plantilla_{tipo}.xlsx</code>, diligénciela
+          sin modificar los encabezados, valide la estructura y luego cárguela.
+          {/* Reglas propias de la población objeto (validación estricta en el backend) */}
+          {tipo === 'objeto' && (
+            <> Población objeto: hoja <strong>BASE POBLACÓN OBJETO</strong> con las 18 columnas en el orden de la
+              plantilla; fecha de nacimiento en formato <code>dd/mm/aaaa</code>; sexo F/M; área R1, R2, U1 o U2;
+              régimen S o C; el prestador (código, NIT e IPS) debe estar registrado. Si hay un solo error, no se
+              carga ningún registro.</>)}
+        </div>
 
         {/* Resultado de la validación */}
         {reporte && (
@@ -118,6 +112,12 @@ export default function AdminBases() {
             </strong>
             {reporte.requeridas_faltantes?.length > 0 && (
               <div className="mt-1">Faltan obligatorias: {reporte.requeridas_faltantes.map(c => <span key={c} className="badge bg-danger me-1">{c}</span>)}</div>)}
+            {/* Población objeto: detalle de la estructura (columna fuera de orden, faltante o sobrante) */}
+            {reporte.errores_estructura?.length > 0 && (
+              <ul className="mb-0 mt-1 ps-3">
+                {reporte.errores_estructura.map((e, i) => (
+                  <li key={i}><strong>{e.columna}</strong>{e.valor ? <> (<code>{e.valor}</code>)</> : null}: {e.motivo}</li>))}
+              </ul>)}
             <div className="mt-1">Reconocidas: {reporte.columnas_reconocidas.map(c => <span key={c} className="badge bg-success me-1">{c}</span>)}</div>
             {reporte.columnas_faltantes?.length > 0 && (
               <div className="mt-1 text-muted">Opcionales no incluidas: {reporte.columnas_faltantes.join(', ')}</div>)}

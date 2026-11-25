@@ -14,6 +14,5 @@ class DashboardService:
             "por_estado": self.repo.por_estado(),
             "poblacion": self.repo.poblacion(),
             "por_regimen": self.repo.por_regimen(),
-            "top_prestadores": self.repo.top_prestadores(),
             "nt_por_mes": self.repo.nt_por_mes(),
         }

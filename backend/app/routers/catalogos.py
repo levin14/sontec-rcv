@@ -30,15 +30,16 @@ class MedicamentoIn(BaseModel):
 
 
 # ── Listados ──
-@router.get("/servicios", dependencies=[Depends(require_permiso(MOD, "ver"))])
+# También los usa Notas Técnicas para "Agregar tecnología / medicamento" a una NT
+@router.get("/servicios", dependencies=[Depends(require_permiso(MOD, "ver", tambien=("nt_cv",)))])
 def listar_servicios(q: str | None = None, patologia: str | None = None, estadio: str | None = None,
-                     activo: str | None = None, pagina: int = 1, por_pagina: int = 25,
-                     db: Session = Depends(get_db)):
-    f = {"q": q, "patologia": patologia, "estadio": estadio, "activo": activo}
+                     cups: str | None = None, activo: str | None = None, pagina: int = 1,
+                     por_pagina: int = 25, db: Session = Depends(get_db)):
+    f = {"q": q, "patologia": patologia, "estadio": estadio, "cups": cups, "activo": activo}
     return ok(CatalogoService(db).listar("svc", f, pagina, por_pagina))
 
 
-@router.get("/medicamentos", dependencies=[Depends(require_permiso(MOD, "ver"))])
+@router.get("/medicamentos", dependencies=[Depends(require_permiso(MOD, "ver", tambien=("nt_cv",)))])
 def listar_medicamentos(q: str | None = None, via: str | None = None, activo: str | None = None,
                         pagina: int = 1, por_pagina: int = 25, db: Session = Depends(get_db)):
     f = {"q": q, "via": via, "activo": activo}

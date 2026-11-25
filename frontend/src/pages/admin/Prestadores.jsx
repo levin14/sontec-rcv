@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo } from 'react';
 import { listarPrestadores, crearPrestador, editarPrestador } from '../../api/admin';
 // Departamentos y municipios desde un JSON LOCAL del proyecto (sin consultas a internet)
 import geoData from '../../data/departamentos_municipios.json';
+import TotalFilas from '../../components/TotalFilas';
 
 // 'nivel_atencion' se elimina del formulario (ya no se solicita ni se envía).
 // 'zona' (Rural / Urbano) se incluye en el formulario.
@@ -40,16 +41,24 @@ export default function Prestadores() {
   const setDepto = (v) => setModal(m => ({ ...m, departamento: v, municipio: '' }));
 
   return (
-    <div className="card p-3">
+    // card-tabla: tarjeta de alto parejo; la tabla ocupa el espacio que deja la búsqueda
+    <div className="card p-3 card-tabla">
       <div className="d-flex align-items-center mb-2">
         {/* Texto del módulo: "Prestadores" (antes "Prestadores (PSS)") */}
         <h5 className="fw-bold mb-0"><i className="fas fa-hospital me-2 text-secondary"></i>Prestadores</h5>
         <button className="btn btn-sm btn-success ms-auto" onClick={() => { setMsg(''); setModal({ ...vacio }); }}>
           <i className="fas fa-plus me-1"></i>Nuevo Prestador</button>
       </div>
-      <input className="form-control form-control-sm mb-2" style={{ maxWidth: 300 }}
-             placeholder="🔍 Buscar por razón social, código o NIT…" value={q} onChange={e => setQ(e.target.value)} />
-      <div className="tbl-scroll">
+      {/* Barra: búsqueda a la izquierda y total de filas a la derecha (como en las demás tablas) */}
+      <div className="d-flex align-items-center gap-2 mb-2">
+        <input className="form-control form-control-sm" style={{ maxWidth: 300 }}
+               placeholder="🔍 Buscar por razón social, código o NIT…" value={q} onChange={e => setQ(e.target.value)} />
+        {/* Total de prestadores mostrados (la lista ya llega filtrada por la búsqueda) */}
+        <TotalFilas total={lista.length} />
+      </div>
+      {/* Alto FIJO (tabla-scroll): no depende del número de prestadores; scroll vertical interno y
+          encabezado fijo. Ancho y scroll horizontal sin cambios. */}
+      <div className="tbl-scroll tabla-scroll">
         <table className="table table-hover s-tbl" style={{ minWidth: 900 }}>
           <thead><tr><th>Cód. Hab.</th><th>Razón Social</th><th>NIT</th><th>Departamento</th><th>Municipio</th><th>Estado</th><th></th></tr></thead>
           <tbody>

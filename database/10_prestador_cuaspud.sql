@@ -1,5 +1,5 @@
 -- ============================================================================
--- SONTEC-RCV · Alta del prestador requerido por el archivo de población
+-- SONTEC · Alta del prestador requerido por el archivo de población
 -- ----------------------------------------------------------------------------
 -- El archivo "plantilla_susceptible (4).xlsx" usa el prestador 522240091401.
 -- La validación de cargue exige que ese CODHABILITA exista en 'prestadores'

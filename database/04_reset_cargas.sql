@@ -1,5 +1,5 @@
 -- ============================================================================
--- SONTEC-RCV · Script de limpieza para volver a cargar el Excel de población
+-- SONTEC · Script de limpieza para volver a cargar el Excel de población
 -- ----------------------------------------------------------------------------
 -- Ejecuta SOLO la opción que necesites. Cada bloque está separado y comentado.
 -- Recomendación: haz un respaldo antes (pg_dump) y ejecútalo dentro de una
@@ -39,7 +39,7 @@ UPDATE base_pob_suceptible SET user_asignado = NULL
 WHERE user_asignado IS NOT NULL AND user_asignado <> '';
 
 -- Liberar solo la población de una NT concreta (por su código):
--- UPDATE base_pob_suceptible SET user_asignado = NULL WHERE user_asignado = 'NT-CV-2026-0001';
+-- UPDATE base_pob_suceptible SET user_asignado = NULL WHERE user_asignado = 'NT-RCV-20260001';
 
 
 -- ────────────────────────────────────────────────────────────────────────────

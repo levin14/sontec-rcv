@@ -9,6 +9,7 @@ from datetime import date
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.core import ciclo_nt
 from app.core.responses import ErrorNegocio
 from app.repositories.poblacion_repository import PoblacionRepository, ESTADIO_MAP
 from app.repositories.nota_tecnica_repository import NotaTecnicaRepository
@@ -67,7 +68,8 @@ class NotaTecnicaService:
         cv = {g: {"total": 0, "dm": 0, "hta": 0, "mixtos": 0} for g in GRUPOS}
         est = {p: {"i": 0, "ii": 0, "3a": 0, "3b": 0, "iv": 0, "v": 0, "se": 0} for p in PATOLOGIAS}
         geo = {"u1": 0, "u2": 0, "r1": 0, "r2": 0}
-        tipo = {"indigena": 0, "discapacitada": 0, "afrodescendiente": 0, "no_indigena": 0}
+        # Tipo de población: solo "Comunidades indígenas" u "Otro grupo poblacional"
+        tipo = {"indigena": 0, "otro_grupo": 0}
         estudiada = 0
 
         est_key = {"1": "i", "2": "ii", "3A": "3a", "3B": "3b", "4": "iv", "5": "v"}
@@ -92,14 +94,10 @@ class NotaTecnicaService:
             if z in ("U1", "U2", "R1", "R2"):
                 geo[z.lower()] += 1
             d = (r.get("desc_tipo_poblacion") or r.get("tipo_poblacion") or "").lower()
-            if "ind" in d:
+            if "indígena" in d or "indigena" in d:
                 tipo["indigena"] += 1
-            elif "discap" in d:
-                tipo["discapacitada"] += 1
-            elif "afro" in d:
-                tipo["afrodescendiente"] += 1
             else:
-                tipo["no_indigena"] += 1
+                tipo["otro_grupo"] += 1
 
         return {
             "total": total, "femenino": fem, "masculino": masc,
@@ -148,7 +146,7 @@ class NotaTecnicaService:
                 "totales": {"total": 0, "susceptible": 0, "objeto": pob_objeto_cnt,
                             "estudiada": 0, "sin_estudio": 0},
                 "geo": {"u1": 0, "u2": 0, "r1": 0, "r2": 0},
-                "tipo": {"indigena": 0, "discapacitada": 0, "afrodescendiente": 0, "no_indigena": 0},
+                "tipo": {"indigena": 0, "otro_grupo": 0},
                 "sexo": {"femenino": 0, "masculino": 0},
                 "curso_vida": vacio_cv, "estadios": vacio_est,
                 "servicios": self._catalogo_servicios_full(),
@@ -296,6 +294,8 @@ class NotaTecnicaService:
         nt = self.nts.por_id_detalle(id_nt)
         if not nt:
             raise ErrorNegocio(f"Nota técnica #{id_nt} no encontrada.", 404)
+        # Bloqueo por etapa: la población solo se actualiza en ① Proyección (ciclo de vida)
+        ciclo_nt.exigir_etapa(nt, ciclo_nt.PROYECCION, "actualizar la población")
 
         # Mismos filtros de la NT: código de habilitación del prestador + régimen
         cod = nt.get("codigo_habilitacion")
@@ -359,28 +359,26 @@ class NotaTecnicaService:
                 (id_nota_tecnica, id_prestador, regimen, periodo_meses, modalidad_pago,
                  pob_total, pob_susceptible, pob_objeto, pob_sin_estudio, pob_estudiada,
                  pob_u1_cabecera, pob_u2_centro, pob_r1_rural, pob_r2_disperso,
-                 pob_indigena, pob_discapacitada, pob_afrodescendiente, pob_no_indigena)
+                 pob_indigena, pob_otro_grupo)
             VALUES (:id,:pss,:reg,:pm,:mod,:tot,:sus,:obj,:sin,:est,
-                    :u1,:u2,:r1,:r2,:ind,:dis,:afr,:noind)
+                    :u1,:u2,:r1,:r2,:ind,:otro)
         """), {"id": id_nt, "pss": id_pss, "reg": regimen.upper()[:20], "pm": pm, "mod": mod,
                "tot": max(agg["total"], pob_objeto), "sus": agg["total"], "obj": pob_objeto,
                "sin": agg["sin_estudio"], "est": agg["estudiada"],
                "u1": agg["geo"]["u1"], "u2": agg["geo"]["u2"], "r1": agg["geo"]["r1"], "r2": agg["geo"]["r2"],
-               "ind": agg["tipo"]["indigena"], "dis": agg["tipo"]["discapacitada"],
-               "afr": agg["tipo"]["afrodescendiente"], "noind": agg["tipo"]["no_indigena"]})
+               "ind": agg["tipo"]["indigena"], "otro": agg["tipo"]["otro_grupo"]})
 
     def _actualizar_datos_basicos(self, id_nt, agg):
         self.db.execute(text("""
             UPDATE nt_cv_datos_basicos SET
                 pob_total=:tot, pob_susceptible=:sus, pob_sin_estudio=:sin, pob_estudiada=:est,
                 pob_u1_cabecera=:u1, pob_u2_centro=:u2, pob_r1_rural=:r1, pob_r2_disperso=:r2,
-                pob_indigena=:ind, pob_discapacitada=:dis, pob_afrodescendiente=:afr, pob_no_indigena=:noind
+                pob_indigena=:ind, pob_otro_grupo=:otro
             WHERE id_nota_tecnica=:id
         """), {"id": id_nt, "tot": agg["total"], "sus": agg["total"], "sin": agg["sin_estudio"],
                "est": agg["estudiada"], "u1": agg["geo"]["u1"], "u2": agg["geo"]["u2"],
                "r1": agg["geo"]["r1"], "r2": agg["geo"]["r2"], "ind": agg["tipo"]["indigena"],
-               "dis": agg["tipo"]["discapacitada"], "afr": agg["tipo"]["afrodescendiente"],
-               "noind": agg["tipo"]["no_indigena"]})
+               "otro": agg["tipo"]["otro_grupo"]})
 
     def _insertar_curso_vida(self, id_nt, cv):
         for g in GRUPOS:
@@ -495,8 +493,10 @@ class NotaTecnicaService:
         self.db.execute(text("""
             UPDATE notas_tecnicas SET valor_total_servicios=:s, valor_total_medicamentos=:m, updated_at=NOW()
             WHERE id=:id"""), {"s": tot_svc, "m": tot_med, "id": id_nt})
+        # Valor de la NT para su período: anual × periodo_meses / 12
         self.db.execute(text(
-            "UPDATE nt_cv_datos_basicos SET valor_nota_tecnica=:v WHERE id_nota_tecnica=:id"),
+            "UPDATE nt_cv_datos_basicos SET valor_nota_tecnica = ROUND(:v * periodo_meses / 12.0) "
+            "WHERE id_nota_tecnica=:id"),
             {"v": tot_svc + tot_med, "id": id_nt})
 
 

@@ -1,6 +1,7 @@
 import api from './client';
 // Usuarios
-export const listarUsuarios = (q)      => api.get('/admin/usuarios', { params: { q } }).then(r => r.data);
+// params: { q, id_rol, tipo, activo }
+export const listarUsuarios = (params) => api.get('/admin/usuarios', { params }).then(r => r.data);
 export const crearUsuario   = (d)      => api.post('/admin/usuarios', d).then(r => r.data);
 export const editarUsuario  = (id, d)  => api.put(`/admin/usuarios/${id}`, d).then(r => r.data);
 // Roles / permisos

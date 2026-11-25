@@ -1,127 +1,684 @@
-/* Identidad visual SONTEC: colores, radius 4px inputs / 8px botones /
-   10rem submit; sin sombras ni animaciones. */
+/* ════════════════════════════════════════════════════════════════════════════
+   SONTEC · Tema visual (identidad CICLOS, "gris minimalista")
+   ----------------------------------------------------------------------------
+   Toma la identidad del sistema CICLOS y la aplica SOBRE Bootstrap 5.3, sin
+   cambiar el HTML de las pantallas:
+     · Grises neutros (zinc) + un ÚNICO color principal #5F9EA0 (fondo de los
+       botones primarios, bordes del sistema, foco, pestaña y menú activos).
+       Se define en la sección 1 (--principal) y todo lo demás lo toma de ahí.
+     · Colores de estado reservados: solo cuando significan bien / alerta /
+       grave / crítico.
+     · Radio único de 5 px en todo (solo los círculos usan 50 %).
+     · Plano: tarjetas y campos SIN sombra (solo borde); menús y modales con
+       una sombra mínima para separarse del contenido.
+     · Tipografía del sistema (system-ui / Segoe UI), etiquetas en mayúsculas
+       de 11 px y campos compactos de 30 px de alto.
+   Se conservan TODOS los nombres de clase anteriores (nb-*, nt-*, s-tbl,
+   modal-sontec, metric-*, …) para no romper ningún componente.
+   ════════════════════════════════════════════════════════════════════════════ */
+
+/* ── 1. Variables de tema ── */
 :root{
-  --bg:#F5F6F8;--bg-alt:#EDEEF1;--surface:#FFFFFF;--border:#E4E6EA;
-  --border-strong:#CDD0D6;--hover:#F0F1F4;
-  --text:#1a1d23;--text-muted:#5a5f6b;--text-soft:#8a8f9c;
-  --primary:#3d4a5c;--primary-dark:#2d3645;--accent:#b04a52;
-  --navbar-h:50px;--radius-sm:4px;--radius:8px;
+  /* ════ COLOR PRINCIPAL DEL SISTEMA: #5F9EA0 ════
+     Único lugar donde se define. Botones primarios (fondo) y bordes del sistema lo usan.
+     Contraste comprobado (WCAG):
+       · texto oscuro #18181b sobre #5F9EA0 = 5,81:1 ✔ (el blanco daría 3,05:1 ✘ → los botones llevan texto oscuro)
+       · #5F9EA0 como borde sobre blanco = 3,05:1 ✔ (mínimo 3:1 para bordes de controles)
+       · para TEXTO de acento sobre blanco (enlaces, menú y pestaña activos) se usa el tono oscuro --principal-texto (5,33:1) */
+  --principal:#5F9EA0;
+  --principal-hover:#579193;       /* botón al pasar el mouse (8 % más oscuro; texto oscuro 4,96:1) */
+  --principal-activo:#548b8d;      /* botón presionado (12 % más oscuro; texto oscuro 4,60:1) */
+  --principal-sobre:#18181b;       /* color del TEXTO encima de --principal */
+  --principal-texto:#3a7476;       /* texto de acento sobre blanco (5,33:1) */
+  --principal-suave:#f2f7f7;       /* fondos tenues (hover de filas, opción activa) */
+  --principal-claro:#e7f0f1;
+  --principal-linea:#d7e7e7;       /* líneas divisorias internas (filas de tabla, separadores) */
+  --principal-deshabilitado:#bfd8d9;
+  --principal-anillo:rgba(95,158,160,.35);   /* anillo de foco */
+
+  /* Escala «marca» (la usan todas las reglas existentes) → ahora apunta al color principal.
+     Antes era índigo (#4f46e5); así el cambio llega a todo sin tocar cada regla. */
+  --marca-50:var(--principal-suave);--marca-100:var(--principal-claro);--marca-200:var(--principal-linea);
+  --marca-300:var(--principal-deshabilitado);--marca-500:var(--principal);--marca-600:var(--principal);
+  --marca-700:var(--principal);--marca-800:var(--principal-texto);--marca-900:#2f5f61;
+  /* Superficies, tinta y líneas */
+  --superficie:#ffffff;--plano:#fafafa;
+  --tinta:#18181b;--tinta-2:#52525b;--tinta-3:#71717a;
+  /* Bordes del sistema: los marcos (tarjetas, tablas, campos, botones secundarios, menús) usan el
+     color principal; las divisiones internas (filas de tabla) un tono claro del mismo color,
+     para que las tablas largas sigan siendo fáciles de leer. */
+  --borde:var(--principal);
+  --linea:var(--principal-linea);--linea-fuerte:var(--principal);
+  /* Estados (reservados) */
+  --bueno:#0ca30c;--bueno-texto:#006300;--alerta:#fab219;--grave:#ec835a;--critico:#d03b3b;
+  /* Geometría */
+  --radio:5px;--navbar-h:64px;
+  --sombra-flotante:0 4px 12px rgba(24,24,27,.06);
+  --sombra-modal:0 8px 24px rgba(24,24,27,.08);
+  --fuente:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+
+  /* Alias de las variables anteriores de SONTEC (por si algún estilo en línea las usa) */
+  --bg:var(--plano);--bg-alt:var(--plano);--surface:var(--superficie);--border:var(--linea);
+  --border-strong:var(--linea-fuerte);--hover:var(--plano);
+  --text:var(--tinta);--text-muted:var(--tinta-2);--text-soft:var(--tinta-3);
+  --primary:var(--marca-700);--primary-dark:var(--marca-800);--accent:var(--marca-700);
+  --radius-sm:var(--radio);--radius:var(--radio);
+
+  /* Variables de Bootstrap 5.3 → tema CICLOS */
+  --bs-body-font-family:var(--fuente);--bs-body-font-size:13px;--bs-body-color:var(--tinta);
+  --bs-body-bg:var(--plano);--bs-border-color:var(--linea);
+  --bs-border-radius:var(--radio);--bs-border-radius-sm:var(--radio);--bs-border-radius-lg:var(--radio);
+  --bs-border-radius-xl:var(--radio);--bs-border-radius-xxl:var(--radio);
+  /* Color principal también para Bootstrap (clases bg-primary, text-primary, enlaces…) */
+  --bs-primary:#5F9EA0;--bs-primary-rgb:95,158,160;
+  --bs-link-color:#3a7476;--bs-link-color-rgb:58,116,118;--bs-link-hover-color:#2f5f61;--bs-link-hover-color-rgb:47,95,97;
+  --bs-secondary-color:var(--tinta-2);--bs-tertiary-color:var(--tinta-3);
+  --bs-emphasis-color:var(--tinta);--bs-emphasis-color-rgb:24,24,27;--bs-heading-color:var(--tinta);
+  --bs-focus-ring-color:var(--principal-anillo);
 }
+
+/* ── 2. Base ── */
 *{box-sizing:border-box;}
-body{font-family:'Inter','Segoe UI',system-ui,sans-serif;background:var(--bg);
-  color:var(--text);margin:0;font-size:13px;line-height:1.5;}
-a{text-decoration:none;}
-/* ── Botones globales: compactos y border-radius reducido a 4% ──
-   Se reduce el padding vertical/horizontal y el tamaño de fuente para
-   que todos los botones del sistema (listados, formularios, modales,
-   acciones) ocupen menos espacio manteniendo legibilidad. */
-button,.btn{border-radius:4%!important;}
-.btn{font-weight:500;padding:.25rem .6rem;font-size:.78rem;line-height:1.35;}
-/* btn-sm pasa a ser aún más compacto (tamaño base preferido del sistema) */
-.btn-sm,.btn-group-sm>.btn{padding:.18rem .45rem;font-size:.73rem;}
-/* btn-lg sigue disponible pero moderado */
-.btn-lg{padding:.4rem .9rem;font-size:.9rem;}
-/* El botón de submit ya no usa pastilla: respeta el 4% global */
-button[type="submit"]{border-radius:4%!important;}
-.form-control,.form-select{border-radius:var(--radius-sm)!important;
-  border:1px solid var(--border-strong);font-size:.82rem;}
-.form-control:focus,.form-select:focus{border-color:var(--primary);
-  outline:2px solid rgba(61,74,92,.25);box-shadow:none;}
-/* Navbar superior */
-.nb{height:var(--navbar-h);background:var(--surface);
-  border-bottom:1px solid var(--border);display:flex;align-items:center;
-  padding:0 16px;position:sticky;top:0;z-index:1030;}
-.nb-brand{display:flex;align-items:center;gap:8px;}
-.nb-brand-icon{width:30px;height:30px;background:var(--bg-alt);
-  border:1px solid var(--border-strong);border-radius:var(--radius-sm);
-  display:flex;align-items:center;justify-content:center;color:var(--accent);}
-.nb-brand-title{font-size:.9rem;font-weight:700;letter-spacing:1.2px;color:var(--text);}
-.nb-link{font-size:.78rem;font-weight:500;color:var(--text-muted);
-  padding:4px 10px;border-radius:var(--radius-sm);background:none;border:none;}
-.nb-link:hover{color:var(--text);background:var(--hover);}
-.nb-user{width:30px;height:30px;border-radius:50%;background:var(--bg-alt);
-  border:1px solid var(--border-strong);color:var(--text);font-weight:700;
-  display:flex;align-items:center;justify-content:center;cursor:pointer;}
-.sontec-main{padding:16px 18px;}
-.card{background:var(--surface);border:1px solid var(--border);
-  border-radius:var(--radius);box-shadow:none;}
-/* Login */
-.login-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;
-  background:var(--bg-alt);padding:24px;position:relative;}
-/* Footer discreto del login */
-.login-footer{position:absolute;bottom:14px;left:0;right:0;text-align:center;
-  font-size:.72rem;color:var(--text-soft);}
-.login-card{width:100%;max-width:400px;background:var(--surface);
-  border:1px solid var(--border);border-radius:14px;padding:36px 32px;}
-.login-brand{text-align:center;margin-bottom:24px;}
-.login-brand h1{font-size:2.2rem;font-weight:800;letter-spacing:6px;
-  color:var(--primary);margin:0;}
-.login-brand p{font-size:.78rem;color:var(--text-soft);margin:4px 0 0;}
-.btn-login{background:var(--primary);border:none;color:#fff;font-weight:600;
-  width:100%;padding:10px;border-radius:var(--radius)!important;}
-.btn-login:hover{background:var(--primary-dark);color:#fff;}
+html{-webkit-text-size-adjust:100%;}
+body{font-family:var(--fuente);background:var(--plano);color:var(--tinta);margin:0;
+  font-size:13px;line-height:1.5;-webkit-font-smoothing:antialiased;}
+/* Enlaces: tono oscuro del color principal (legible sobre blanco) */
+a{text-decoration:none;color:var(--principal-texto);}
+a:hover{color:var(--marca-900);}
+/* Foco visible con el color principal */
+:focus-visible{outline:2px solid var(--principal);outline-offset:1px;}
+/* Casillas y radios con el acento del sistema */
+input[type=checkbox],input[type=radio]{accent-color:var(--marca-700);}
+/* Números alineados en columnas */
+.tabular{font-variant-numeric:tabular-nums;}
+/* Códigos (NT, CUPS, CUM, usuario): tinta neutra en lugar del rosado de Bootstrap */
+code{color:var(--tinta);font-size:12px;font-weight:500;white-space:nowrap;}  /* el guion no parte el código */
+/* Textos de apoyo en la escala de grises de CICLOS */
+.text-muted{color:var(--tinta-3)!important;}
+.text-secondary{color:var(--tinta-2)!important;}
+.text-dark{color:var(--tinta)!important;}
+.text-success{color:var(--bueno-texto)!important;}
+.text-danger{color:var(--critico)!important;}
+.text-warning{color:#b45309!important;}
+.text-primary{color:var(--principal-texto)!important;}
 
-/* ── Fase 2: tablas, metric-cards, modal, labels ── */
-.form-label-xs{font-size:.7rem;font-weight:600;color:#4c4c4c;display:block;margin-bottom:1px;}
+/* ── 3. Botones (Button de CICLOS: primario / secundario / fantasma / peligro) ──
+   El radio "4 %" anterior se reemplaza por el radio único de 5 px. */
+button{border-radius:var(--radio);}
+.btn{--bs-btn-font-weight:500;--bs-btn-border-radius:var(--radio);
+  --bs-btn-padding-y:.375rem;--bs-btn-padding-x:.75rem;--bs-btn-font-size:13px;--bs-btn-line-height:1.35;
+  --bs-btn-box-shadow:none;--bs-btn-focus-box-shadow:0 0 0 2px var(--marca-200);
+  display:inline-flex;align-items:center;justify-content:center;gap:.35rem;
+  box-shadow:none!important;transition:background-color .15s,color .15s,border-color .15s;}
+.btn > i,.btn > svg{flex-shrink:0;}
+/* Tamaños: btn-sm = «sm» de CICLOS; btn-xs = acciones de tabla */
+.btn-sm,.btn-group-sm>.btn{--bs-btn-padding-y:.3rem;--bs-btn-padding-x:.625rem;--bs-btn-font-size:12px;}
+.btn-lg{--bs-btn-padding-y:.5rem;--bs-btn-padding-x:1rem;--bs-btn-font-size:14px;}
+.btn-xs{--bs-btn-padding-y:.125rem;--bs-btn-padding-x:.45rem;--bs-btn-font-size:11px;
+  padding:var(--bs-btn-padding-y) var(--bs-btn-padding-x);font-size:var(--bs-btn-font-size);gap:.25rem;}
+/* PRIMARIO (success y primary de Bootstrap): fondo = color principal #5F9EA0 con texto OSCURO
+   (contraste 5,81:1; el blanco no llega a 4,5:1) */
+.btn-primary,.btn-success{
+  --bs-btn-color:var(--principal-sobre);--bs-btn-bg:var(--principal);--bs-btn-border-color:var(--principal);
+  --bs-btn-hover-color:var(--principal-sobre);--bs-btn-hover-bg:var(--principal-hover);--bs-btn-hover-border-color:var(--principal-hover);
+  --bs-btn-active-color:var(--principal-sobre);--bs-btn-active-bg:var(--principal-activo);--bs-btn-active-border-color:var(--principal-activo);
+  --bs-btn-disabled-color:var(--tinta-3);--bs-btn-disabled-bg:var(--principal-deshabilitado);--bs-btn-disabled-border-color:var(--principal-deshabilitado);
+  --bs-btn-disabled-opacity:1;font-weight:600;}
+/* SECUNDARIO (blanco con borde): secondary, warning, info y light */
+.btn-secondary,.btn-warning,.btn-info,.btn-light{
+  --bs-btn-color:var(--tinta);--bs-btn-bg:#fff;--bs-btn-border-color:var(--linea-fuerte);
+  --bs-btn-hover-color:var(--tinta);--bs-btn-hover-bg:var(--plano);--bs-btn-hover-border-color:#a1a1aa;
+  --bs-btn-active-color:var(--tinta);--bs-btn-active-bg:#f4f4f5;--bs-btn-active-border-color:#a1a1aa;
+  --bs-btn-disabled-color:var(--tinta-3);--bs-btn-disabled-bg:#fff;--bs-btn-disabled-border-color:var(--linea);}
+/* PELIGRO (rojo de estado crítico) */
+.btn-danger{
+  --bs-btn-color:#fff;--bs-btn-bg:var(--critico);--bs-btn-border-color:var(--critico);
+  --bs-btn-hover-color:#fff;--bs-btn-hover-bg:#b91c1c;--bs-btn-hover-border-color:#b91c1c;
+  --bs-btn-active-color:#fff;--bs-btn-active-bg:#991b1b;--bs-btn-active-border-color:#991b1b;
+  --bs-btn-disabled-color:#fff;--bs-btn-disabled-bg:#fca5a5;--bs-btn-disabled-border-color:#fca5a5;}
+/* Contorno: todos como «secundario»; el texto conserva un matiz según su intención */
+[class*="btn-outline-"]{
+  --bs-btn-bg:#fff;--bs-btn-border-color:var(--linea-fuerte);
+  --bs-btn-hover-bg:var(--plano);--bs-btn-hover-border-color:#a1a1aa;
+  --bs-btn-active-bg:#f4f4f5;--bs-btn-active-border-color:#a1a1aa;
+  --bs-btn-disabled-bg:#fff;--bs-btn-disabled-border-color:var(--linea);--bs-btn-disabled-color:var(--tinta-3);}
+.btn-outline-secondary,.btn-outline-dark,.btn-outline-light{--bs-btn-color:var(--tinta-2);--bs-btn-hover-color:var(--tinta);--bs-btn-active-color:var(--tinta);}
+.btn-outline-primary,.btn-outline-info{--bs-btn-color:var(--principal-texto);--bs-btn-hover-color:var(--marca-900);--bs-btn-active-color:var(--marca-900);
+  --bs-btn-hover-bg:var(--principal-suave);}
+.btn-outline-success{--bs-btn-color:var(--bueno-texto);--bs-btn-hover-color:var(--bueno-texto);--bs-btn-active-color:var(--bueno-texto);}
+.btn-outline-warning{--bs-btn-color:#b45309;--bs-btn-hover-color:#92400e;--bs-btn-active-color:#92400e;}
+.btn-outline-danger{--bs-btn-color:var(--critico);--bs-btn-hover-color:#b91c1c;--bs-btn-hover-bg:#fef2f2;
+  --bs-btn-hover-border-color:#fecaca;--bs-btn-active-color:#b91c1c;--bs-btn-active-bg:#fee2e2;}
+/* FANTASMA (solo texto) */
+.btn-link{--bs-btn-color:var(--tinta-2);--bs-btn-hover-color:var(--tinta);text-decoration:none;}
+/* Grupo de botones: mismo radio en los extremos */
+.btn-group>.btn{border-radius:0;}
+.btn-group>.btn:first-child{border-top-left-radius:var(--radio);border-bottom-left-radius:var(--radio);}
+.btn-group>.btn:last-child{border-top-right-radius:var(--radio);border-bottom-right-radius:var(--radio);}
+.spinner-border{color:currentColor;}
+
+/* ── 4. Formularios («control» de CICLOS: 30 px, 13 px, borde y foco con el color principal) ── */
+.form-control,.form-select{border-radius:var(--radio)!important;border:1px solid var(--linea-fuerte);
+  background-color:#fff;color:var(--tinta);font-size:13px;line-height:1.25rem;
+  padding:.25rem .625rem;min-height:30px;box-shadow:none;
+  transition:border-color .15s,box-shadow .15s;}
+.form-select{padding-right:2rem;}
+textarea.form-control{min-height:64px;}
+.form-control::placeholder{color:var(--tinta-3);}
+.form-control:hover,.form-select:hover{border-color:#a1a1aa;}
+.form-control:focus,.form-select:focus{border-color:var(--marca-600);outline:none;
+  box-shadow:0 0 0 2px var(--marca-200);}
+.form-control:disabled,.form-select:disabled,.form-control[readonly]{background-color:var(--plano);
+  color:var(--tinta-3);cursor:not-allowed;}
+.form-control-sm,.form-select-sm{min-height:30px;font-size:13px;padding:.25rem .625rem;}
+.form-select-sm{padding-right:2rem;}
+.form-control.is-invalid,.form-select.is-invalid{border-color:var(--critico);}
+.form-control.is-invalid:focus{box-shadow:0 0 0 2px #fee2e2;}
+.invalid-feedback{color:var(--critico);font-size:12px;}
+.input-group>.form-control,.input-group>.btn{border-radius:0!important;}
+.input-group>:first-child{border-top-left-radius:var(--radio)!important;border-bottom-left-radius:var(--radio)!important;}
+.input-group>:last-child{border-top-right-radius:var(--radio)!important;border-bottom-right-radius:var(--radio)!important;}
+.form-check-input{border-color:var(--linea-fuerte);}
+.form-check-input:checked{background-color:var(--marca-700);border-color:var(--marca-700);}
+.form-check-input:focus{box-shadow:0 0 0 2px var(--marca-200);border-color:var(--marca-600);}
+/* Etiquetas de campo («etiqueta-campo» de CICLOS): 11 px, mayúsculas, semibold */
+.form-label,.form-label-xs{display:block;margin-bottom:2px;font-size:11px;font-weight:600;
+  line-height:1rem;text-transform:uppercase;letter-spacing:.025em;color:var(--tinta-2);}
+
+/* ── 5. Tarjetas («tarjeta» de CICLOS: blanca, borde, sin sombra) ── */
+.card{background:var(--superficie);border:1px solid var(--borde);border-radius:var(--radio);box-shadow:none;}
+h5.fw-bold,h6.fw-bold{font-weight:600!important;letter-spacing:-.01em;color:var(--tinta);}
+h5.fw-bold i,h6.fw-bold i{color:var(--tinta-3)!important;}
+/* Títulos de los módulos (Dashboard · Administrador, Notas Técnicas RCV, Concertación — Bandeja de
+   entrada, Evaluación NT, Usuarios y Roles…): letra más pequeña (antes 1.25rem ≈ 20px) */
+h5.fw-bold{font-size:15px;}
+
+/* ── 6. Badges (contorno fino del mismo tono, fondo suave, texto oscuro) ── */
+.badge{border-radius:var(--radio);font-weight:500;font-size:11px;line-height:1rem;
+  padding:.125rem .5rem;letter-spacing:0;box-shadow:inset 0 0 0 1px transparent;}
+.badge.bg-success,.badge.bg-success-subtle{background:#f0fdf4!important;color:var(--bueno-texto)!important;box-shadow:inset 0 0 0 1px #bbf7d0;border-color:transparent!important;}
+.badge.bg-danger,.badge.bg-danger-subtle{background:#fef2f2!important;color:#991b1b!important;box-shadow:inset 0 0 0 1px #fecaca;border-color:transparent!important;}
+.badge.bg-warning{background:#fffbeb!important;color:#92400e!important;box-shadow:inset 0 0 0 1px #fde68a;}
+.badge.bg-info{background:#f0f9ff!important;color:#075985!important;box-shadow:inset 0 0 0 1px #bae6fd;}
+.badge.bg-primary{background:var(--marca-50)!important;color:var(--marca-800)!important;box-shadow:inset 0 0 0 1px var(--marca-200);}
+.badge.bg-secondary,.badge.bg-light,.badge.bg-dark{background:#f4f4f5!important;color:#3f3f46!important;box-shadow:inset 0 0 0 1px var(--linea);border-color:transparent!important;}
+
+/* ── 7. Alertas («Alert» de CICLOS: borde + fondo suave por tono) ── */
+.alert{border-radius:var(--radio);border:1px solid;font-size:13px;}
+.alert-info{background:var(--marca-50);border-color:var(--marca-200);color:var(--marca-900);}
+.alert-success{background:#f0fdf4;border-color:#bbf7d0;color:var(--bueno-texto);}
+.alert-warning{background:#fffbeb;border-color:#fde68a;color:#78350f;}
+.alert-danger{background:#fef2f2;border-color:#fecaca;color:#991b1b;}
+.alert-light{background:var(--plano);border-color:var(--linea);color:var(--tinta-2);}
+
+/* ── 8. Pestañas («Tabs» de CICLOS: subrayado con el color principal, sin cajas) ── */
+.nav-tabs{border-bottom:1px solid var(--linea);gap:.25rem;}
+.nav-tabs .nav-link{border:none;border-bottom:2px solid transparent;border-radius:0;margin-bottom:-1px;
+  padding:.55rem 1rem;font-size:13px;font-weight:500;color:var(--tinta-2);background:none;}
+.nav-tabs .nav-link:hover{color:var(--tinta);border-bottom-color:transparent;}
+.nav-tabs .nav-link.active{color:var(--marca-800);background:none;border-bottom-color:var(--marca-700);}
+
+/* ── 9. Menús desplegables (lista compacta, blanca; ícono con el color principal al pasar) ── */
+.dropdown-menu{--bs-dropdown-min-width:15rem;border:1px solid var(--borde);border-radius:var(--radio);
+  padding:.25rem 0;margin-top:.25rem!important;box-shadow:var(--sombra-flotante);font-size:14px;}
+.dropdown-item{display:flex;align-items:center;gap:.625rem;margin:0 .25rem;width:calc(100% - .5rem);
+  padding:7px 10px;border-radius:var(--radio);color:var(--tinta-2);font-size:14px;transition:background-color .15s,color .15s;}
+.dropdown-item i,.dropdown-item svg{color:var(--tinta-3);width:16px;text-align:center;margin-right:0!important;}
+.dropdown-item:hover,.dropdown-item:focus{background:var(--plano);color:var(--tinta);}
+.dropdown-item:hover i,.dropdown-item:hover svg,.dropdown-item:focus i,.dropdown-item:focus svg{color:var(--marca-700);}
+.dropdown-item:active{background:var(--marca-50);color:var(--marca-800);}
+.dropdown-divider{margin:.25rem .75rem;border-color:var(--linea);}
+/* Los menús de la barra los controla React (sin el JS de Bootstrap): posición fija bajo el botón */
+.nb .dropdown{position:relative;}
+.nb .dropdown-menu{position:absolute;top:100%;left:0;right:auto;z-index:1040;}
+.nb .dropdown-menu-end{left:auto;right:0;}
+
+/* ── 10. Barra superior (Navbar de CICLOS: blanca, 64 px, menú de texto gris) ── */
+.nb{height:var(--navbar-h);background:var(--superficie);border-bottom:1px solid var(--borde);
+  display:flex;align-items:center;padding:0 24px;position:sticky;top:0;z-index:1030;}
+.nb-brand{display:flex;align-items:center;gap:10px;background:none;border:none;padding:0;cursor:pointer;}
+/* Logo (componente Logo.jsx): cuadro de 36 px + nombre y subtítulo */
+.logo{display:flex;align-items:center;gap:10px;}
+/* Ícono del logo (imagen PNG): tamaño fijo, sin deformarse */
+.logo-icono{width:36px;height:36px;flex-shrink:0;object-fit:contain;display:block;}
+.logo-texto{display:flex;flex-direction:column;line-height:1.15;text-align:left;}
+.logo-titulo{font-size:18px;font-weight:600;letter-spacing:-.01em;color:var(--tinta);}
+.logo-sub{font-size:11px;color:var(--tinta-3);}
+.logo-titulo.claro{color:#fff;}
+.logo-sub.claro{color:#d4d4d8;}
+/* Cuadro del logo: oscuro con el glifo blanco (el logo SVG se ajusta en la parte 3) */
+.nb-brand-icon{width:36px;height:36px;background:var(--tinta);border:none;border-radius:var(--radio);
+  display:flex;align-items:center;justify-content:center;color:#fff;}
+.nb-brand-title{font-size:18px;font-weight:600;letter-spacing:-.01em;color:var(--tinta);}
+/* Opciones del menú: botones planos de texto gris; el activo, con el color principal y subrayado */
+.nb-link{display:inline-flex;align-items:center;gap:.5rem;height:36px;padding:0 12px;
+  font-size:14px;font-weight:500;color:var(--tinta-2);background:none;border:none;
+  border-radius:var(--radio);white-space:nowrap;transition:background-color .15s,color .15s;}
+.nb-link i,.nb-link svg{color:var(--tinta-3);}
+.nb-link:hover,.nb-link[aria-expanded="true"]{color:var(--tinta);background:var(--plano);}
+/* Menú activo: texto en el tono oscuro (legible) y subrayado con el color principal */
+.nb-link.nb-link-activo{color:var(--principal-texto);box-shadow:inset 0 -2px 0 var(--principal);}
+.nb-link.nb-link-activo i,.nb-link.nb-link-activo svg{color:var(--principal-texto);}
+.nb-link.dropdown-toggle::after{border-top-color:var(--tinta-3);margin-left:.15rem;}
+.nb-user{width:32px;height:32px;border-radius:50%;background:#f4f4f5;border:1px solid var(--linea-fuerte);
+  color:var(--tinta-2);font-weight:600;font-size:13px;display:flex;align-items:center;justify-content:center;cursor:pointer;}
+.nb-user:hover{background:var(--plano);color:var(--tinta);}
+/* Menú de usuario (Navbar de CICLOS): ícono de usuario, nombre y rol, flecha */
+.nb-usuario{display:flex;align-items:center;gap:8px;padding:6px 8px;background:none;border:none;
+  border-radius:var(--radio);text-align:left;}
+.nb-usuario:hover,.nb-usuario[aria-expanded="true"]{background:var(--plano);}
+.nb-usuario-icono{font-size:26px;color:var(--tinta-3);}
+.nb-usuario-texto{display:flex;flex-direction:column;line-height:1.2;}
+.nb-usuario-nombre{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:14px;font-weight:500;color:var(--tinta);}
+.nb-usuario-rol{font-size:12px;color:var(--tinta-3);}
+.nb-usuario-flecha{font-size:11px;color:var(--tinta-3);}
+.nb-usuario-cuenta{padding:6px 16px 4px;font-size:12px;color:var(--tinta-3);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+/* Opción activa del desplegable y opción de peligro (Cerrar sesión) */
+.dropdown-item.active,.dropdown-item.active:hover{background:var(--marca-50);color:var(--marca-800);}
+.dropdown-item.active i,.dropdown-item.active svg{color:var(--marca-700);}
+.dropdown-item-peligro,.dropdown-item-peligro i{color:var(--critico)!important;}
+.dropdown-item-peligro:hover{background:#fef2f2;color:var(--critico);}
+/* Pantallas medianas: se oculta el texto del usuario y el ícono inicial de cada menú (como CICLOS) */
+@media (max-width:1279.98px){
+  .nb-usuario-texto,.logo-sub{display:none;}
+}
+@media (max-width:1439.98px){
+  .nb-link{padding:0 10px;gap:.375rem;}
+  .nb-link > i:first-child{display:none;}
+}
+/* Contenido de la página (AppLayout de CICLOS: hasta 1600 px, márgenes amplios) */
+/* Contenido de cada módulo: 24px a los lados y abajo; 2px arriba (la tarjeta queda pegada al menú) */
+.sontec-main{max-width:1600px;margin:0 auto;padding:24px;padding-top:2px;}
+
+/* ── 11. Login: dos paneles (marca SONTEC + formulario) ──
+   SONTEC = Sistema Organizacional de Nota Técnica.
+   Color del login: azul claro #ADD8E6 en el panel de marca y en el botón «Ingresar al sistema».
+   Como es un fondo claro, el texto encima es OSCURO (el blanco solo daría 1,5:1):
+     · #1e3a4c (sigla) sobre #ADD8E6 ≈ 8,5:1 · #18181b (botón) sobre #ADD8E6 ≈ 11:1 */
+:root{
+  --login-color:#ADD8E6;          /* color pedido para el panel y el botón */
+  --login-color-hover:#9acfe0;    /* botón al pasar el mouse */
+  --login-color-activo:#88c5d9;   /* botón presionado */
+  --login-color-suave:#c9e6ef;    /* extremo claro del degradado del panel */
+  --login-tinta:#1e3a4c;          /* texto oscuro (azul pizarra) sobre el azul claro */
+}
+.login-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:32px 16px;
+  /* Fondo plano con un degradado muy suave del color principal */
+  background:radial-gradient(1200px 600px at 0% 0%, var(--principal-claro), transparent 60%),
+             radial-gradient(900px 500px at 100% 100%, var(--principal-suave), transparent 60%), var(--plano);}
+.login-panel{width:100%;max-width:880px;display:grid;grid-template-columns:1.05fr 1fr;
+  background:var(--superficie);border:1px solid var(--borde);border-radius:10px;overflow:hidden;
+  box-shadow:0 12px 32px rgba(24,24,27,.08);}
+/* Panel de marca */
+/* Solo contiene la sigla y su significado: centrados verticalmente */
+/* Fondo: #ADD8E6 con un degradado suave hacia un tono más claro del mismo azul */
+.login-marca{position:relative;display:flex;flex-direction:column;justify-content:center;gap:22px;padding:36px 34px;
+  color:var(--login-tinta);background:linear-gradient(155deg,var(--login-color-suave) 0%,var(--login-color) 55%,var(--login-color-hover) 100%);
+  overflow:hidden;}
+/* Detalle decorativo: círculos tenues (blancos sobre el azul claro) */
+.login-marca::before,.login-marca::after{content:"";position:absolute;border-radius:50%;pointer-events:none;
+  border:1px solid rgba(255,255,255,.55);}
+.login-marca::before{width:340px;height:340px;right:-140px;bottom:-140px;}
+.login-marca::after{width:220px;height:220px;right:-80px;bottom:-80px;background:rgba(255,255,255,.22);}
+/* Sigla y significado CENTRADOS en el panel (horizontal y verticalmente) */
+.login-sigla{position:relative;z-index:1;text-align:center;}
+/* SONTEC: grande, espaciado amplio y una sombra muy suave para darle cuerpo sobre el degradado.
+   El margen derecho compensa el espacio extra de la última letra (letter-spacing) para que quede
+   ópticamente centrado. */
+.login-sigla-nombre{font-size:52px;font-weight:800;letter-spacing:.14em;margin:0 -.14em 0 0;line-height:1;
+  color:var(--login-tinta);text-shadow:0 2px 10px rgba(255,255,255,.45);}
+/* Línea separadora corta entre la sigla y su significado (tono oscuro, desvanecido en los extremos) */
+.login-sigla-nombre::after{content:"";display:block;width:56px;height:3px;border-radius:3px;
+  margin:18px auto 16px;background:linear-gradient(90deg,transparent,var(--login-tinta),transparent);opacity:.55;}
+/* Significado: un solo tipo de letra y grosor en toda la frase, mismo color que la sigla */
+.login-sigla-significado{font-size:15px;font-weight:600;margin:0;color:var(--login-tinta);   /* ≈ 8,5:1 sobre #ADD8E6 */
+  letter-spacing:.04em;line-height:1.5;}
+/* Panel del formulario */
+.login-card{padding:40px 38px;display:flex;flex-direction:column;justify-content:center;}
+.login-brand{margin-bottom:26px;}
+.login-brand h1{font-size:22px;font-weight:600;letter-spacing:-.01em;color:var(--tinta);margin:0;}
+.login-brand p{font-size:13px;color:var(--tinta-2);margin:6px 0 0;}
+.login-card .form-label{font-size:12.5px;font-weight:500;color:var(--tinta-2);margin-bottom:6px;}
+.login-card .form-control{height:40px;font-size:14px;}
+/* Campo con ícono a la izquierda (usuario / contraseña) */
+.login-campo{position:relative;}
+.login-campo .form-control{padding-left:2.35rem;}
+.login-campo-icono{position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--tinta-3);
+  font-size:13px;pointer-events:none;}
+.login-campo:focus-within .login-campo-icono{color:var(--principal-texto);}
+/* En pantallas angostas: paneles apilados; la marca queda compacta arriba */
+@media (max-width:767.98px){
+  .login-panel{grid-template-columns:1fr;max-width:440px;}
+  .login-marca{padding:24px 24px 22px;gap:14px;}
+  .login-sigla-nombre{font-size:36px;}
+  .login-sigla-nombre::after{margin:12px auto 10px;}
+  .login-sigla-significado{font-size:13.5px;}
+  .login-card{padding:28px 24px;}
+}
+/* Contraseña con botón de mostrar / ocultar dentro del campo */
+.login-pwd{position:relative;}
+.login-pwd .form-control{padding-right:2.5rem;}
+.login-pwd-ver{position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;border:none;
+  padding:4px;color:var(--tinta-3);line-height:1;}
+.login-pwd-ver:hover{color:var(--tinta);}
+/* Pie dentro de la tarjeta, separado por una línea */
+.login-pie{margin:20px 0 0;padding-top:16px;border-top:1px solid var(--linea);text-align:center;
+  font-size:12px;color:var(--tinta-3);}
+/* Botón «Ingresar al sistema»: azul claro #ADD8E6 con texto oscuro (≈ 11:1) */
+.btn-login{display:flex;align-items:center;justify-content:center;gap:.5rem;width:100%;height:40px;
+  background:var(--login-color);border:1px solid var(--login-color-hover);color:#18181b;font-weight:600;font-size:14px;
+  border-radius:var(--radio)!important;transition:background-color .15s ease;}
+.btn-login:hover,.btn-login:focus-visible{background:var(--login-color-hover);color:#18181b;}
+.btn-login:active{background:var(--login-color-activo)!important;color:#18181b!important;}   /* !important: vence el :active de .btn de Bootstrap */
+.btn-login:focus-visible{outline:2px solid var(--login-tinta);outline-offset:2px;}
+.btn-login:disabled{background:#d6ecf3;border-color:#d6ecf3;color:var(--tinta-3);}
+
+/* ── 12. Tablas («DataTable» de CICLOS) ── */
+/* Celdas blancas con tinta del sistema (Bootstrap usaría el fondo de la página y negro puro) */
+.table{--bs-table-bg:var(--superficie);--bs-table-color:var(--tinta);--bs-table-striped-color:var(--tinta);
+  --bs-table-hover-color:var(--tinta);--bs-table-active-color:var(--tinta);}
 .tbl-scroll{display:block;width:100%;overflow-x:auto;overflow-y:auto;max-height:460px;
-  border:1px solid #E6E6E6;border-radius:6px;}
-.s-tbl{font-size:.74rem;margin-bottom:0;width:100%;}
-.s-tbl thead th{position:sticky;top:0;background:#E6E6E6;color:#2c2c2c;padding:5px 8px;
-  font-size:.66rem;text-transform:uppercase;letter-spacing:.3px;white-space:nowrap;}
-.s-tbl tbody td{padding:4px 8px;vertical-align:middle;border-color:#E6E6E6;}
-.s-tbl tbody tr:hover{background:#EEF2F6;}
-.btn-xs{font-size:.66rem;padding:1px 6px;border-radius:4%!important;}
-.metric-card{background:#fff;border:1px solid #E6E6E6;border-radius:8px;padding:8px 14px;
-  min-width:140px;}
-.metric-val{font-size:1.35rem;font-weight:800;line-height:1;color:#2c2c2c;}
-.metric-lbl{font-size:.6rem;color:#6c757d;text-transform:uppercase;letter-spacing:.4px;margin-top:2px;}
-/* Modal propio (sin depender del JS de Bootstrap) */
-.modal-backdrop-sontec{position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:1050;
-  display:flex;align-items:flex-start;justify-content:center;padding-top:6vh;}
-.modal-sontec{background:#fff;border:1px solid #CDD0D6;border-radius:10px;width:100%;
-  max-width:760px;max-height:82vh;overflow:auto;}
-.modal-sontec-head{display:flex;align-items:center;justify-content:space-between;
-  padding:10px 14px;border-bottom:1px solid #E4E6EA;background:#f0fff4;}
-.modal-sontec-body{padding:14px;}
-.modal-sontec-foot{display:flex;gap:8px;justify-content:flex-end;padding:10px 14px;
-  border-top:1px solid #E4E6EA;background:#F5F6F8;}
+  border:1px solid var(--borde);border-radius:var(--radio);background:var(--superficie);}
+.s-tbl{font-size:12.5px;margin-bottom:0;width:100%;color:var(--tinta);
+  --bs-table-hover-bg:var(--principal-suave);--bs-table-active-bg:var(--principal-claro);--bs-table-border-color:var(--linea);}
+.s-tbl thead th{position:sticky;top:0;z-index:1;background:var(--plano);color:var(--tinta-2);
+  padding:8px 12px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.025em;
+  white-space:nowrap;border-bottom:1px solid var(--linea);}
+.s-tbl tbody td{padding:6px 12px;vertical-align:middle;border-color:var(--linea);}
+.s-tbl tbody tr:hover{background:var(--principal-suave);}
+/* Botones de acción dentro de tablas: no se encogen ni parten su texto (la tabla se desplaza si no caben) */
+.s-tbl .btn{white-space:nowrap;flex-shrink:0;}
+/* Tabla de anchos FIJOS (con <colgroup>): no cambia de forma ni de tamaño al filtrar.
+   border-collapse: separate → el encabezado fijo (sticky) pinta su fondo completo y las
+   filas que se desplazan por debajo no se transparentan (con "collapse" sí ocurría). */
+.tabla-fija{table-layout:fixed;border-collapse:separate;border-spacing:0;}
+.tabla-fija th,.tabla-fija td{overflow:hidden;white-space:nowrap;}
+.celda-corta{text-overflow:ellipsis;}
+/* Badge dentro de una columna de ancho fijo: no la deforma; si no cabe, se recorta con «…» */
+.badge-corta{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:middle;}
+/* Fila de estado vacío en tabla fija: el mensaje sí puede partirse en líneas (ocupa todas las columnas) */
+.tabla-fija td.celda-vacia{white-space:normal;overflow:visible;}   /* visible: lo exige el «sticky» del mensaje */
+/* El mensaje vacío se centra en la parte VISIBLE del contenedor con scroll (no en todo el ancho
+   de la tabla): el contenedor se declara «container» y el mensaje mide su ancho visible (cqw). */
+.tbl-scroll-fija{container-type:inline-size;}
+/* ── TABLA CON ALTO FIJO (clase reutilizable «tabla-scroll») ──
+   Se pone en el contenedor de la tabla, junto a «tbl-scroll» (que da borde, fondo y scroll horizontal):
+     <div className="tbl-scroll tabla-scroll alto-75"> <table className="table s-tbl"> … </div>
+   · El alto NO depende del número de filas: con pocas filas el área conserva su alto; con muchas,
+     las filas se desplazan DENTRO del contenedor (overflow-y:auto).
+   · El encabezado queda fijo arriba al desplazar (thead th sticky), también en tablas sin .s-tbl.
+   · El ancho y el scroll horizontal de cada tabla no cambian; la columna de acciones fija
+     (.tabla-acciones-fija) sigue funcionando.
+   · MISMO ALTO EN TODAS LAS TABLAS DEL SISTEMA: 60 % de la pantalla (--tabla-alto). Es el mayor
+     valor con el que cabe sin scroll de página el módulo con más elementos alrededor de la tabla
+     (Modificar Tecnologías: pestañas y filtros arriba, paginación abajo). Para cambiar el alto de
+     todas a la vez, se edita solo esta variable.
+   · min-height evita que quede diminuta en pantallas muy bajas.
+   · max-height:none anula el tope de 460 px de .tbl-scroll. */
+:root{--tabla-alto:60vh;}
+.tabla-scroll{height:var(--tabla-alto);min-height:280px;max-height:none;overflow:auto;}
+.tabla-scroll thead th{position:sticky;top:0;z-index:2;background:var(--plano);}
+/* «separate» evita que las filas se transparenten bajo el encabezado fijo al desplazar
+   (con «collapse» los bordes no se mueven con la celda sticky). Las tablas con bordes en todas
+   las celdas (.table-bordered) se dejan como están para no duplicar líneas. */
+.tabla-scroll > .table:not(.table-bordered){border-collapse:separate;border-spacing:0;}
+/* La columna de acciones fija queda por encima de las demás celdas del encabezado */
+.tabla-scroll .tabla-acciones-fija thead th:last-child{z-index:3;}
 
-/* Mejora de modales de administración */
-.modal-sontec.lg{max-width:860px;}
-.sec-label{font-size:.66rem;font-weight:700;text-transform:uppercase;letter-spacing:.5px;
-  color:#8a8f9c;border-bottom:1px solid #E4E6EA;padding-bottom:2px;margin:6px 0 4px;}
-
-/* ════════ Formulario Nueva NT RCV (réplica de crear.php) ════════ */
-.nt-section{background:#fff;border:1px solid #E6E6E6;border-radius:6px;margin-bottom:8px;}
-.nt-section .form-label{font-size:.72rem;font-weight:600;margin-bottom:1px;color:#4c4c4c;}
-.nt-section .form-control,.nt-section .form-select{font-size:.8rem;padding:2px 6px;}
-.nt-sh{display:flex;align-items:center;gap:6px;font-size:.74rem;font-weight:700;
-  text-transform:uppercase;letter-spacing:.3px;color:#3d4a5c;background:#f2f4f7;
-  padding:5px 10px;border-bottom:1px solid #E6E6E6;border-radius:6px 6px 0 0;}
-.nt-sb{padding:8px 10px;}
-/* Inputs bloqueados (solo lectura) */
-.nt-ro{background:#f8f9fa!important;cursor:not-allowed;}
-/* Tabla curso de vida */
-.cv-tbl,.est-tbl,.geo-tbl{font-size:.72rem;margin-bottom:0;}
-.cv-tbl th,.est-tbl th{background:#eef1f4;color:#2c2c2c;font-size:.64rem;text-transform:uppercase;
-  letter-spacing:.2px;padding:3px 6px;text-align:center;}
-.cv-tbl td,.est-tbl td{padding:3px 6px;text-align:center;vertical-align:middle;border-color:#E6E6E6;}
-.cv-tbl td.td-g{text-align:left;font-size:.7rem;}
-.cv-total-row td{font-weight:700;background:#f2f4f7;}
-.geo-tbl td{padding:3px 8px;border-color:#E6E6E6;font-size:.72rem;}
-.geo-tbl .geo-th{background:#eef1f4;font-size:.63rem;text-transform:uppercase;
-  letter-spacing:.3px;padding:3px 8px;text-align:center;color:#2c2c2c;}
-.geo-lbl{color:#5a5f6b;}
-.geo-val{text-align:right;font-weight:600;}
-/* Pestañas NT */
-.nt-tabs{border-bottom:1px solid #E6E6E6;}
-.nt-tabs .nav-link{font-size:.74rem;padding:4px 10px;color:#6c6c6c;border:none;
-  border-radius:4px 4px 0 0;}
-.nt-tabs .nav-link.active{background:#fff;color:#2c2c2c;font-weight:600;
-  border:1px solid #E6E6E6;border-bottom-color:#fff;}
-/* Barra de envío inferior */
-.sbar{display:flex;align-items:center;gap:10px;background:#fff;border:1px solid #E6E6E6;
-  border-radius:8px;padding:8px 14px;margin-top:8px;position:sticky;bottom:0;z-index:5;}
+/* ── TARJETA CON TABLA DE ALTURA FLEXIBLE (clase reutilizable «card-tabla») ──
+   Se pone en la tarjeta principal del módulo:  <div className="card p-3 card-tabla"> … </div>
+   · La tarjeta mide SIEMPRE lo mismo en todos los módulos: el alto de la pantalla menos la barra
+     del menú y los márgenes de <main> (2px arriba + 24px abajo). Así quedan parejas entre módulos.
+   · Es una columna flexible: título, pestañas, filtros y avisos toman su alto natural; la tabla
+     («tabla-scroll») OCUPA EL RESTO (flex:1), tenga 1 o 3 filas de filtros, sin hueco abajo.
+     Lo que va DEBAJO de la tabla (p. ej. la paginación) también conserva su alto.
+   · Se mantiene todo lo de «tabla-scroll»: scroll vertical interno, encabezado fijo (sticky),
+     scroll horizontal y columna de acciones fija.
+   · Fuera de una «card-tabla», «tabla-scroll» conserva su alto fijo (--tabla-alto). */
+:root{--card-tabla-alto:calc(100vh - var(--navbar-h) - 27px);}   /* 64px menú + 1px borde + 2px + 24px de <main> */
+.card-tabla{display:flex;flex-direction:column;height:var(--card-tabla-alto);min-height:440px;}
+.card-tabla > .tabla-scroll{flex:1 1 0;height:auto;min-height:180px;}
+.tbl-scroll-fija .vacio-visible{position:sticky;left:12px;width:calc(100cqw - 24px);}
+/* Tabla con la última columna (Acciones) fija a la derecha: siempre visible aunque la tabla se desplace */
+.tabla-acciones-fija th:last-child,.tabla-acciones-fija td:last-child{position:sticky;right:0;z-index:1;
+  background:var(--superficie);box-shadow:inset 1px 0 0 var(--linea);}
+.tabla-acciones-fija thead th:last-child{background:var(--plano);z-index:2;}
+.tabla-acciones-fija tbody tr:hover td:last-child{background:var(--principal-suave);}
+/* Prefijo de texto en campos (p. ej. "Enviada desde" junto a una fecha) */
+.input-group-text{background:var(--plano);border-color:var(--linea-fuerte);color:var(--tinta-2);font-size:12px;}
+.table-bordered>:not(caption)>*>*{border-color:var(--linea);}
+.table>:not(caption)>*>*{border-bottom-color:var(--linea);}
+/* Tabla con filas en una sola línea (sin saltos): el ancho sobrante se recorre
+   con la barra horizontal del contenedor .tbl-scroll */
+.s-tbl-nowrap tbody td{white-space:nowrap;}
+/* Barra de desplazamiento horizontal visible (grises zinc) */
+.tbl-scroll-x{scrollbar-width:auto;scrollbar-color:#a1a1aa #f4f4f5;}
+.tbl-scroll-x::-webkit-scrollbar{height:12px;width:10px;}
+.tbl-scroll-x::-webkit-scrollbar-track{background:#f4f4f5;border-radius:var(--radio);}
+.tbl-scroll-x::-webkit-scrollbar-thumb{background:#a1a1aa;border-radius:var(--radio);border:2px solid #f4f4f5;}
+.tbl-scroll-x::-webkit-scrollbar-thumb:hover{background:var(--tinta-3);}
 /* Inputs numéricos compactos de las tablas de servicios/medicamentos */
-.s-tbl input[type=number]{width:100%;text-align:right;font-size:.7rem;padding:1px 3px;
-  border:1px solid var(--border-strong);border-radius:4px;}
+.s-tbl input[type=number]{width:100%;text-align:right;font-size:12px;padding:2px 6px;min-height:26px;
+  border:1px solid var(--linea-fuerte);border-radius:var(--radio);background:#fff;}
+.s-tbl input[type=number]:focus{outline:none;border-color:var(--marca-600);box-shadow:0 0 0 2px var(--marca-200);}
+
+/* ── 13. Indicadores («KpiCard» de CICLOS) ── */
+.metric-card{background:var(--superficie);border:1px solid var(--borde);border-radius:var(--radio);
+  padding:12px 16px;min-width:140px;}
+.metric-val{font-size:24px;font-weight:600;line-height:1.1;letter-spacing:-.02em;color:var(--tinta);}
+.metric-lbl{font-size:12px;color:var(--tinta-2);margin-top:4px;}
+/* Variante compacta: etiqueta y valor en una sola línea (valor a la derecha) */
+.metric-card-inline{display:flex;align-items:center;gap:8px;padding:6px 12px;min-width:0;}
+.metric-card-inline .metric-lbl{margin-top:0;font-size:12px;white-space:nowrap;}
+.metric-card-inline .metric-val{font-size:17px;}
+/* Tarjeta KPI en fila (componente Kpi): etiqueta a la izquierda y valor numérico a la derecha.
+   La disposición en fila la dan las utilidades de Bootstrap en el JSX (d-flex flex-row
+   justify-content-between align-items-center); aquí solo separación, alto parejo y tamaños. */
+.kpi-fila{gap:12px;height:100%;}
+.kpi-fila .metric-lbl{margin-top:0;font-size:13px;font-weight:500;color:var(--tinta);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.kpi-fila .metric-val{text-align:right;white-space:nowrap;}
+.kpi-fila .metric-val-sm{font-size:17px;}          /* valores largos (montos en pesos) */
+/* Ícono de la tarjeta KPI: cuadro suave con el color principal */
+.kpi-icono{flex:0 0 32px;width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;
+  border-radius:var(--radio);background:var(--principal-claro);color:var(--principal-texto);font-size:14px;}
+/* Texto de ayuda bajo la etiqueta (p. ej. «40 % del total») */
+.kpi-ayuda{font-size:11px;color:var(--tinta-3);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.min-w-0{min-width:0;}
+/* En pantallas angostas (2 tarjetas por fila) se oculta el ícono y se reduce el valor
+   para que etiqueta y valor sigan cabiendo en una sola línea */
+@media (max-width:575.98px){
+  .kpi-icono{display:none;}
+  .kpi-fila{padding:10px 12px!important;gap:8px;}
+  .kpi-fila .metric-val{font-size:19px;}
+  .kpi-fila .metric-val-sm{font-size:14px;}
+}
+
+/* ── 13b. Encabezado de página y tarjetas de gráficas (Dashboard, Gráficas de población) ── */
+/* Encabezado: título y descripción a la izquierda; a la derecha, fecha o estado */
+.pag-encab{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px;}
+.pag-sub{font-size:12px;color:var(--tinta-3);margin-top:2px;}
+.pag-fecha{font-size:12px;color:var(--tinta-2);background:var(--superficie);border:1px solid var(--borde);
+  border-radius:var(--radio);padding:4px 10px;white-space:nowrap;}
+.pag-fecha i{color:var(--principal-texto);}
+/* Tarjeta de gráfica: encabezado con fondo tenue y línea divisoria; cuerpo con aire */
+.graf{overflow:hidden;}
+.graf-encab{display:flex;align-items:flex-start;gap:10px;padding:10px 14px;border-bottom:1px solid var(--linea);
+  background:var(--principal-suave);}
+.graf-titulo{font-size:13px;font-weight:600;color:var(--tinta);}
+.graf-desc{font-size:11px;color:var(--tinta-3);margin-top:1px;}
+.graf-cuerpo{padding:12px 14px;flex:1;}
+/* Leyenda en línea del encabezado (gráficas de 2 series) */
+.graf-leyenda-linea{display:flex;flex-wrap:wrap;gap:12px;margin-top:4px;font-size:11px;color:var(--tinta-2);}
+.graf-leyenda-linea span{display:inline-flex;align-items:center;gap:5px;}
+.graf-muestra{width:10px;height:10px;border-radius:2px;display:inline-block;}
+/* Aviso de gráfica sin datos */
+.graf-vacio{height:160px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;
+  color:var(--tinta-3);font-size:12px;}
+.graf-vacio i{font-size:20px;color:var(--principal-deshabilitado);}
+/* Dona: total en el centro y leyenda con cifras al lado */
+.graf-dona{display:flex;align-items:center;gap:12px;flex-wrap:wrap;}
+.graf-dona-graf{position:relative;flex:1 1 180px;min-width:180px;}
+.graf-dona-centro{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none;}
+.graf-dona-num{font-size:20px;font-weight:600;letter-spacing:-.02em;color:var(--tinta);line-height:1.1;}
+.graf-dona-lbl{font-size:11px;color:var(--tinta-3);}
+.graf-leyenda{list-style:none;margin:0;padding:0;flex:1 1 150px;display:flex;flex-direction:column;gap:8px;}
+.graf-leyenda li{display:flex;align-items:center;gap:8px;font-size:12px;padding:6px 8px;border:1px solid var(--linea);border-radius:var(--radio);}
+.graf-punto{width:10px;height:10px;border-radius:50%;flex:0 0 10px;}
+.graf-leyenda-nom{color:var(--tinta-2);flex:1;}
+.graf-leyenda-val{font-weight:600;color:var(--tinta);}
+.graf-leyenda-pct{color:var(--tinta-3);min-width:48px;text-align:right;}
+/* Selector Gráfica / Tabla del encabezado de la tarjeta */
+.graf-vista .btn{padding:2px 8px;font-size:11px;line-height:1.4;}
+/* Barra de filtros de las gráficas: etiqueta pequeña sobre cada filtro */
+.filtros-lbl{display:block;font-size:11px;font-weight:500;color:var(--tinta-2);margin-bottom:3px;}
+
+/* ── 13b-2. Ciclo de vida de la NT (① Proyección → ② Concertación → ③ Evaluación) ── */
+/* Etapa + estado compacto en tablas: círculo numerado + badge del estado */
+.estado-nt{display:inline-flex;align-items:center;gap:5px;max-width:100%;vertical-align:middle;}
+.etapa-num{flex:0 0 18px;width:18px;height:18px;border-radius:50%;display:inline-flex;align-items:center;
+  justify-content:center;font-size:10.5px;font-weight:700;color:#fff;}
+.etapa-1{background:#71717a;}                 /* Proyección */
+.etapa-2{background:#b7791f;}                 /* Concertación */
+.etapa-3{background:var(--principal-texto);}  /* Evaluación */
+.etapa-4{background:#2f5f61;}                 /* Seguimiento */
+/* Stepper del ciclo en la vista de la NT y de la evaluación */
+.ciclo-nt{list-style:none;display:flex;align-items:center;gap:0;margin:0 0 12px;padding:10px 14px;
+  background:var(--superficie);border:1px solid var(--borde);border-radius:var(--radio);}
+.ciclo-paso{display:flex;align-items:center;gap:8px;flex:1;min-width:0;color:var(--tinta-3);}
+.ciclo-paso:not(:last-child)::after{content:"";flex:1;height:2px;margin:0 12px;background:var(--linea);}
+.ciclo-paso.hecho:not(:last-child)::after{background:var(--principal);}
+.ciclo-num{flex:0 0 26px;width:26px;height:26px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;
+  font-size:12px;font-weight:700;border:2px solid var(--linea);background:var(--superficie);}
+.ciclo-txt{display:flex;flex-direction:column;line-height:1.2;white-space:nowrap;}
+.ciclo-txt strong{font-size:12.5px;font-weight:600;}
+.ciclo-txt small{font-size:11px;}
+.ciclo-paso.hecho{color:var(--tinta-2);}
+.ciclo-paso.hecho .ciclo-num{background:var(--principal);border-color:var(--principal);color:var(--principal-sobre);}
+.ciclo-paso.actual{color:var(--tinta);}
+.ciclo-paso.actual .ciclo-num{border-color:var(--principal-texto);color:var(--principal-texto);box-shadow:0 0 0 3px var(--principal-anillo);}
+.ciclo-paso.actual small{color:var(--principal-texto);font-weight:600;}
+
+/* ── 13b-3. Fijar período NT: año fijado, destacado ── */
+.periodo-actual{display:flex;align-items:center;gap:24px;flex-wrap:wrap;padding:14px 18px;
+  border:1px solid var(--borde);border-radius:var(--radio);background:var(--principal-suave);}
+.periodo-lbl{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--tinta-2);}
+.periodo-anio{font-size:40px;font-weight:700;line-height:1;color:var(--principal-texto);letter-spacing:-.01em;}
+.periodo-det{font-size:12.5px;display:flex;flex-direction:column;gap:3px;}
+
+/* ── 13c. Evaluación de Nota Técnica ── */
+/* Semáforo de cumplimiento: verde ≥ 90 %, amarillo 70–89 %, rojo < 70 % (umbrales del backend) */
+.sem{display:inline-flex;align-items:center;gap:5px;padding:1px 8px;border-radius:999px;font-size:11.5px;
+  font-weight:600;white-space:nowrap;border:1px solid transparent;font-variant-numeric:tabular-nums;}
+.sem::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;}
+.sem-verde{color:#0f6b2f;background:#eaf6ee;border-color:#bfe3cb;}
+.sem-amarillo{color:#7a5300;background:#fff6e0;border-color:#f3dc9b;}
+.sem-rojo{color:#a42b2b;background:#fdeeee;border-color:#f1c4c4;}
+.sem-na{color:var(--tinta-3);background:var(--plano);border-color:var(--linea);}
+.sem-na::before{display:none;}
+/* Evaluaciones de una NT en el listado: «chips» con trimestre, % y estado */
+.eval-chip{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border:1px solid var(--linea);
+  border-radius:var(--radio);background:var(--superficie);font-size:11.5px;color:var(--tinta);cursor:pointer;}
+.eval-chip:hover{border-color:var(--principal);background:var(--principal-suave);}
+.eval-chip .fa-lock{color:var(--tinta-3);font-size:10px;}
+/* Celdas numéricas de la tabla de resultados */
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.mes-col{background:var(--principal-suave);}
+.s-tbl thead th.mes-col{background:var(--principal-claro);}
+/* Paso del diagnóstico donde el conteo cae a cero */
+.diag-culpable td{background:#fdeeee!important;color:#a42b2b;font-weight:600;}
+
+/* ── 14. Modales («Modal» de CICLOS: fondo negro 40 %, encabezado y pie con línea) ── */
+.modal-backdrop-sontec{position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:1050;
+  display:flex;align-items:flex-start;justify-content:center;padding:6vh 16px 16px;}
+.modal-sontec{background:var(--superficie);border:none;border-radius:var(--radio);width:100%;
+  max-width:760px;max-height:88vh;overflow:auto;box-shadow:var(--sombra-modal);}
+.modal-sontec.lg{max-width:860px;}
+.modal-sontec-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;
+  padding:16px 20px;border-bottom:1px solid var(--linea);background:var(--superficie);
+  font-size:16px;color:var(--tinta);}
+.modal-sontec-head strong{font-weight:600;}
+.modal-sontec-head strong i{color:var(--tinta-3)!important;}
+.modal-sontec-body{padding:16px 20px;}
+/* Observaciones de devolución (modal de Notas Técnicas RCV): una tarjeta por devolución,
+   la más reciente resaltada con un borde izquierdo rojo de estado */
+.dev-lista{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px;}
+.dev-item{border:1px solid var(--linea);border-radius:var(--radio);padding:10px 12px;background:var(--superficie);}
+.dev-item-ultima{border-left:3px solid var(--critico);background:#fdf6f6;}
+.dev-meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--tinta-2);margin-bottom:6px;}
+.dev-texto{font-size:13px;color:var(--tinta);white-space:pre-wrap;word-break:break-word;}
+.modal-sontec-foot{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;padding:12px 20px;
+  border-top:1px solid var(--linea);background:var(--superficie);}
+/* Separador de secciones dentro de formularios */
+.sec-label{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.025em;
+  color:var(--tinta-3);border-bottom:1px solid var(--linea);padding-bottom:4px;margin:10px 0 6px;}
+
+/* ── 15. Formulario de la Nota Técnica (secciones como tarjetas de CICLOS) ── */
+.nt-section{background:var(--superficie);border:1px solid var(--borde);border-radius:var(--radio);margin-bottom:10px;}
+.nt-section .form-control,.nt-section .form-select{font-size:13px;}
+/* Encabezado de sección («CardHeader» de CICLOS) */
+.nt-sh{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:var(--tinta);
+  background:var(--superficie);padding:10px 14px;border-bottom:1px solid var(--linea);
+  border-radius:var(--radio) var(--radio) 0 0;}
+.nt-sh > i{color:var(--tinta-3);}
+.nt-sb{padding:10px 14px;}
+/* Separación entre filas de campos dentro de una sección (línea fina, sin título) */
+.nt-fila-sep{margin-top:10px;padding-top:2px;border-top:1px solid var(--linea);}
+/* Campos bloqueados (solo lectura) */
+.nt-ro{background:var(--plano)!important;color:var(--tinta-2)!important;cursor:not-allowed;}
+/* Tablas de curso de vida, estadios y distribución geográfica */
+.cv-tbl,.est-tbl,.geo-tbl{font-size:12px;margin-bottom:0;}
+.cv-tbl th,.est-tbl th{background:var(--plano);color:var(--tinta-2);font-size:11px;font-weight:600;
+  text-transform:uppercase;letter-spacing:.025em;padding:5px 8px;text-align:center;}
+.cv-tbl td,.est-tbl td{padding:4px 8px;text-align:center;vertical-align:middle;border-color:var(--linea);}
+.cv-tbl td.td-g{text-align:left;}
+.cv-total-row td{font-weight:600;background:var(--plano);}
+.geo-tbl td{padding:4px 10px;border-color:var(--linea);font-size:12px;}
+.geo-tbl .geo-th{background:var(--plano);font-size:11px;font-weight:600;text-transform:uppercase;
+  letter-spacing:.025em;padding:5px 10px;text-align:center;color:var(--tinta-2);}
+.geo-lbl{color:var(--tinta-2);}
+.geo-val{text-align:right;font-weight:600;font-variant-numeric:tabular-nums;}
+/* Pestañas de la NT: mismas pestañas subrayadas de la sección 8 */
+.nt-tabs{border-bottom:1px solid var(--linea);}
+/* Barra de envío inferior */
+.sbar{display:flex;align-items:center;gap:10px;background:var(--superficie);border:1px solid var(--borde);
+  border-radius:var(--radio);padding:10px 16px;margin-top:10px;position:sticky;bottom:0;z-index:5;}
+
+/* ── 16. Seguimiento NT: línea de tiempo del ciclo de vida ──
+   Selector de la NT arriba y su línea de tiempo debajo; la línea de tiempo llena el alto
+   de la tarjeta (card-tabla) y desplaza su propio contenido. */
+.seg-layout{display:flex;gap:10px;flex:1 1 0;min-height:0;}
+.seg-detalle{flex:1 1 0;min-width:0;overflow:auto;padding-right:2px;}
+/* Encabezado de la NT seleccionada */
+.seg-cabecera{border:1px solid var(--linea);border-radius:var(--radio);padding:10px 14px;margin-bottom:8px;background:var(--plano);}
+.seg-codigo{font-size:14px;font-weight:600;}
+/* Secciones del detalle */
+.seg-seccion{border:1px solid var(--linea);border-radius:var(--radio);padding:10px 14px;margin-bottom:8px;background:var(--superficie);}
+.seg-titulo{display:flex;align-items:center;font-size:13px;font-weight:600;color:var(--tinta);margin-bottom:8px;}
+.seg-titulo > i{color:var(--tinta-3);}
+/* Barra de avance general */
+.seg-progreso{height:6px;background:var(--linea);border-radius:3px;overflow:hidden;margin-bottom:14px;}
+.seg-progreso > span{display:block;height:100%;background:var(--principal);transition:width .3s;}
+/* Stepper horizontal de hitos (con desplazamiento propio en pantallas angostas) */
+.seg-stepper-scroll{overflow-x:auto;padding-bottom:4px;}
+.seg-stepper{list-style:none;display:grid;grid-template-columns:repeat(5,minmax(130px,1fr));margin:0;padding:0;min-width:650px;}
+.seg-hito{position:relative;text-align:center;padding:0 6px;}
+/* Línea que une cada hito con el siguiente (del centro de uno al centro del otro) */
+.seg-hito:not(:last-child)::after{content:"";position:absolute;top:15px;left:calc(50% + 18px);width:calc(100% - 36px);
+  height:3px;background:var(--linea);border-radius:2px;}
+.seg-completado:not(:last-child)::after{background:var(--principal);}
+.seg-circulo{position:relative;z-index:1;width:32px;height:32px;border-radius:50%;display:inline-flex;align-items:center;
+  justify-content:center;font-size:13px;font-weight:700;border:2px solid var(--linea);background:var(--superficie);color:var(--tinta-3);}
+.seg-completado .seg-circulo{background:var(--principal);border-color:var(--principal);color:var(--principal-sobre);}
+.seg-actual .seg-circulo{border-color:var(--principal);color:var(--principal-texto);box-shadow:0 0 0 4px var(--principal-anillo);}
+.seg-pendiente{opacity:.6;}
+.seg-hito-titulo{margin-top:6px;font-size:12.5px;font-weight:600;color:var(--tinta);line-height:1.2;}
+.seg-actual .seg-hito-titulo{color:var(--principal-texto);}
+/* Pantallas angostas: la tarjeta crece con su contenido (sin desplazamiento interno) */
+@media (max-width:991.98px){
+  .seg-card{height:auto;}                 /* el contenido apilado define el alto */
+  .seg-layout{flex-direction:column;}
+  .seg-detalle{overflow:visible;}
+}

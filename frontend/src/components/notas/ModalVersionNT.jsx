@@ -1,9 +1,8 @@
 import { useState, useEffect } from 'react';
 import { versionNota } from '../../api/notas';
+import { regimenCorto } from '../../utils/regimen';
 
 const cop = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
-// Código visual "NT-RCV 20260001" (sin prefijo NT-CV- y sin guiones). No altera el real.
-const fmtCodigo = (c) => 'NT-RCV ' + String(c || '').replace(/^NT-CV-/i, '').replace(/-/g, '');
 
 /**
  * Visor de SOLO LECTURA de una versión de la NT:
@@ -35,7 +34,7 @@ export default function ModalVersionNT({ idNt, tipo, onCerrar }) {
         <div className="modal-sontec-head" style={{ background: esEnviada ? '#eef4ff' : '#f0fff4' }}>
           <strong>
             <i className={`me-2 fas ${esEnviada ? 'fa-paper-plane' : 'fa-file-contract'}`}></i>
-            {data ? fmtCodigo(data.codigo_nt) : 'Nota Técnica'} ·{' '}
+            {data?.codigo_nt || 'Nota Técnica'} ·{' '}
             <span className={`badge ${esEnviada ? 'bg-primary' : 'bg-success'}`}>
               {esEnviada ? 'Versión enviada' : 'Versión contratada'}
             </span>
@@ -56,7 +55,7 @@ export default function ModalVersionNT({ idNt, tipo, onCerrar }) {
 
             {/* Resumen */}
             <div className="row g-2 mb-2" style={{ fontSize: '.8rem' }}>
-              {[['Régimen', data.regimen || '—'], ['Modalidad', data.modalidad_pago || '—'],
+              {[['Régimen', regimenCorto(data.regimen)], ['Modalidad', data.modalidad_pago || '—'],
                 ['Período', data.periodo_meses ? `${data.periodo_meses} m` : '—'],
                 ['N.º Contrato', data.numero_contrato || 'Sin asignar'],
                 ['Pob. susceptible', (data.pob_susceptible || 0).toLocaleString('es-CO')]].map(([l, v]) => (

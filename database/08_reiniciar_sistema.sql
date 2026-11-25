@@ -1,5 +1,5 @@
 -- ============================================================================
--- SONTEC-RCV · REINICIAR SISTEMA
+-- SONTEC · REINICIAR SISTEMA
 -- ----------------------------------------------------------------------------
 -- Elimina la información CARGADA (bases de población) y las NOTAS TÉCNICAS
 -- generadas con todas sus tablas hijas. Deja intacto lo "maestro":

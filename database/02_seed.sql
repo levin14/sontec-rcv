@@ -1,5 +1,5 @@
 -- ============================================================
--- SONTEC-RCV — Datos semilla (Fase 1)
+-- SONTEC — Datos semilla (Fase 1)
 -- Roles, módulos, permisos y un usuario administrador de prueba.
 -- Credenciales de prueba:
 --   usuario: admin    contraseña: Admin123   (hash bcrypt incluido)
@@ -50,7 +50,7 @@ INSERT INTO usuarios (id, id_rol, tipo_usuario, id_prestador, nombre_usuario,
                       nombre, apellido, email, password_hash, cargo, activo)
 VALUES
   (1, 1, 'EPS', NULL, 'admin',
-   'Administrador', 'SONTEC', 'admin@sontec.local',
+   'Administrador', '', 'admin@sontec.local',   -- sin apellido: se muestra solo "Administrador"
    '$2b$10$yab8w2hujFw5g/tVpboyVu0AUZXPkbat244aXWhurANs1sRWnHE4u',
    'Administrador del sistema', TRUE),
   (2, 3, 'IPS', 1, 'ips_demo',

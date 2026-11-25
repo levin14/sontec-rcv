@@ -47,6 +47,8 @@ class NtCvDatosBasicos(Base):
     id_prestador = Column(Integer)
     regimen = Column(String(20), default="SUBSIDIADO")
     numero_contrato = Column(String(50))
+    fecha_inicio = Column(Date)   # vigencia del contrato: inicio
+    fecha_fin = Column(Date)      # vigencia del contrato: fin
     periodo_meses = Column(SmallInteger, default=12)
     modalidad_pago = Column(String(20), default="CAPITA")
     fase_atencion = Column(String(30))
@@ -60,10 +62,9 @@ class NtCvDatosBasicos(Base):
     pob_u2_centro = Column(Integer, default=0)
     pob_r1_rural = Column(Integer, default=0)
     pob_r2_disperso = Column(Integer, default=0)
+    # Tipo de población: Comunidades indígenas / Otro grupo poblacional
     pob_indigena = Column(Integer, default=0)
-    pob_discapacitada = Column(Integer, default=0)
-    pob_afrodescendiente = Column(Integer, default=0)
-    pob_no_indigena = Column(Integer, default=0)
+    pob_otro_grupo = Column(Integer, default=0)
 
     nota = relationship("NotaTecnica", back_populates="datos_basicos")
 

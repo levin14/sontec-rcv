@@ -1,4 +1,4 @@
-# Diferencias clave: MySQL (SONTEC) → PostgreSQL (SONTEC-RCV)
+# Diferencias clave: MySQL (SONTEC PHP) → PostgreSQL (SONTEC)
 
 | Tema | MySQL original | PostgreSQL nuevo |
 |------|----------------|------------------|

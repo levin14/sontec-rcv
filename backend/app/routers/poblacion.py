@@ -10,18 +10,22 @@ from app.repositories.poblacion_repository import PoblacionRepository
 
 router = APIRouter(prefix="/api/poblacion", tags=["Población"])
 
+# Listas de filtros (departamento / municipio / prestador): las usan Notas Técnicas,
+# Consulta Población y Gráficas de población; basta con permiso en cualquiera.
+FILTROS = require_permiso("nt_cv", "ver", tambien=("consulta_poblacion", "graficas_poblacion"))
 
-@router.get("/departamentos", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
+
+@router.get("/departamentos", dependencies=[Depends(FILTROS)])
 def departamentos(db: Session = Depends(get_db)):
     return ok(PoblacionService(db).departamentos())
 
 
-@router.get("/municipios", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
+@router.get("/municipios", dependencies=[Depends(FILTROS)])
 def municipios(departamento: str | None = None, db: Session = Depends(get_db)):
     return ok(PoblacionService(db).municipios(departamento))
 
 
-@router.get("/prestadores", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
+@router.get("/prestadores", dependencies=[Depends(FILTROS)])
 def prestadores(departamento: str | None = None, municipio: str | None = None,
                 db: Session = Depends(get_db)):
     return ok(PoblacionService(db).prestadores(departamento, municipio))
@@ -42,7 +46,15 @@ def conteos(cod: str | None = None, depto: str | None = None, mun: str | None = 
     return ok(PoblacionService(db).metric_cards(f))
 
 
-@router.get("/consulta", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
+@router.get("/graficas", dependencies=[Depends(require_permiso("graficas_poblacion", "ver"))])
+def graficas(cod: str | None = None, depto: str | None = None, mun: str | None = None,
+             regimen: str | None = None, db: Session = Depends(get_db)):
+    """Agregados de la población susceptible para el módulo Gráficas de población."""
+    f = {"cod": cod, "depto": depto, "mun": mun, "regimen": regimen}
+    return ok(PoblacionRepository(db).graficas(f))
+
+
+@router.get("/consulta", dependencies=[Depends(require_permiso("consulta_poblacion", "ver"))])
 def consulta(cod: str | None = None, depto: str | None = None, mun: str | None = None,
              regimen: str | None = None, id_carga: int | None = None,
              identificacion: str | None = None, estado: str = "todos",

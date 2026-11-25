@@ -1,5 +1,5 @@
 -- ============================================================
--- SONTEC-RCV — Migración: agregar columna codigoSiris
+-- SONTEC — Migración: agregar columna codigoSiris
 -- Tabla: base_pob_suceptible
 -- Código numérico, longitud máxima 15 caracteres. Se guarda como
 -- VARCHAR(15) para conservar posibles ceros a la izquierda.

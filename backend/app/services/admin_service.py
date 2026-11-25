@@ -14,8 +14,8 @@ class AdminService:
         self.repo = AdminRepository(db)
 
     # ─────────── USUARIOS ───────────
-    def listar_usuarios(self, q=None):
-        return self.repo.listar_usuarios(q)
+    def listar_usuarios(self, q=None, f: dict | None = None):
+        return self.repo.listar_usuarios(q, f)
 
     def guardar_usuario(self, id_: int | None, d: dict, actor: int) -> dict:
         err = []
@@ -24,7 +24,8 @@ class AdminService:
         elif not re.match(r"^[a-zA-Z0-9._]+$", d["nombre_usuario"].strip()):
             err.append("El usuario solo admite letras, números, punto y guion bajo.")
         if len(d.get("nombre", "").strip()) < 2: err.append("El nombre es obligatorio.")
-        if len(d.get("apellido", "").strip()) < 2: err.append("El apellido es obligatorio.")
+        # Apellido opcional (p. ej. el usuario "admin" no tiene); si se escribe, mínimo 2 caracteres
+        if 0 < len((d.get("apellido") or "").strip()) < 2: err.append("El apellido debe tener al menos 2 caracteres.")
         if not re.match(r"[^@]+@[^@]+\.[^@]+", d.get("email", "")): err.append("Correo no válido.")
         if d.get("tipo_usuario") not in ("EPS", "IPS"): err.append("Tipo de usuario no válido.")
         if not d.get("id_rol"): err.append("Seleccione un rol.")
@@ -36,6 +37,13 @@ class AdminService:
             err.append("La contraseña debe tener al menos 8 caracteres.")
         if pwd and (not re.search(r"[A-Z]", pwd) or not re.search(r"[0-9]", pwd)):
             err.append("La contraseña debe incluir una mayúscula y un número.")
+        # Un administrador no puede bloquearse a sí mismo (desactivarse o quitarse el rol)
+        if id_ and id_ == actor:
+            actual = self.repo.usuario(id_) or {}
+            if not d.get("activo", True):
+                err.append("No puede desactivar su propio usuario.")
+            if actual.get("id_rol") and int(d.get("id_rol") or 0) != int(actual["id_rol"]):
+                err.append("No puede cambiar su propio rol.")
         if err:
             raise ErrorNegocio(" | ".join(err), 422)
 
@@ -48,8 +56,9 @@ class AdminService:
 
         payload = {
             "id_rol": int(d["id_rol"]), "tipo_usuario": d["tipo_usuario"],
-            "id_prestador": int(d["id_prestador"]) if d.get("id_prestador") else None,
-            "nombre_usuario": nu, "nombre": d["nombre"].strip(), "apellido": d["apellido"].strip(),
+            # Solo los usuarios IPS quedan vinculados a un prestador
+            "id_prestador": int(d["id_prestador"]) if d.get("id_prestador") and d["tipo_usuario"] == "IPS" else None,
+            "nombre_usuario": nu, "nombre": d["nombre"].strip(), "apellido": (d.get("apellido") or "").strip(),
             "email": email, "cargo": (d.get("cargo") or None), "telefono": (d.get("telefono") or None),
             "activo": bool(d.get("activo", True)),
             "password_hash": pwd_context.hash(pwd) if pwd else None,
@@ -81,9 +90,15 @@ class AdminService:
         return {"id": id_rol, "nombre": nombre}
 
     def guardar_permisos(self, id_rol: int, permisos: list[dict], actor: int) -> dict:
+        aplica = self.repo.acciones_modulos()
         for p in permisos:
-            self.repo.set_permiso(id_rol, int(p["id_modulo"]),
-                                  {k: bool(p.get(k)) for k in ("ver", "crear", "editar", "eliminar")})
+            permitidas = aplica.get(int(p["id_modulo"]), {"ver", "crear", "editar", "eliminar"})
+            # Solo se guardan las acciones que aplican al módulo (ej. "Descargar plantilla" solo tiene "ver")
+            v = {k: bool(p.get(k)) and k in permitidas for k in ("ver", "crear", "editar", "eliminar")}
+            # Crear / editar / eliminar implican poder ver el módulo
+            if v["crear"] or v["editar"] or v["eliminar"]:
+                v["ver"] = True
+            self.repo.set_permiso(id_rol, int(p["id_modulo"]), v)
         auditoria_service.registrar(self.db, actor, "permisos", id_rol, "UPDATE",
                                     despues={"id_rol": id_rol, "modulos": len(permisos)})
         self.db.commit()

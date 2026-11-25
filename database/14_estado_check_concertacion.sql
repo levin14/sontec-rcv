@@ -1,5 +1,5 @@
 -- ============================================================================
--- SONTEC-RCV · Actualizar el CHECK de notas_tecnicas.estado
+-- SONTEC · Actualizar el CHECK de notas_tecnicas.estado
 -- ----------------------------------------------------------------------------
 -- El flujo de Concertación agregó los estados 'DEVUELTA' y 'CONTRATO_ASIGNADO',
 -- que la restricción CHECK original no permitía (notas_tecnicas_estado_check).

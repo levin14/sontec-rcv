@@ -1,4 +1,4 @@
-"""Punto de entrada de la API FastAPI de SONTEC-RCV (Fase 1)."""
+"""Punto de entrada de la API FastAPI de SONTEC (Fase 1)."""
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
@@ -7,10 +7,11 @@ from app.core.config import settings
 from app.core.responses import fail, ErrorNegocio
 import app.models  # noqa: F401  (registra el mapeo de todos los modelos)
 from app.routers import (auth, health, poblacion, notas, nota_items,
-                          concertacion, catalogos, dashboard, admin)
+                          concertacion, catalogos, dashboard, admin, evaluacion_nt, periodo_nt,
+                          seguimiento_nt)
 
 app = FastAPI(
-    title="SONTEC-RCV API",
+    title="SONTEC API",
     description="API REST para la Nota Técnica NT-RCV (Riesgo Cerebro Cardiovascular).",
     version="1.0.0",
 )
@@ -22,6 +23,8 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    # El frontend lee el nombre del archivo descargado (p. ej. la plantilla oficial de NT)
+    expose_headers=["Content-Disposition"],
 )
 
 # ── Middleware que garantiza cabeceras CORS incluso en errores 500 ──
@@ -66,3 +69,6 @@ app.include_router(concertacion.router)
 app.include_router(catalogos.router)
 app.include_router(dashboard.router)
 app.include_router(admin.router)
+app.include_router(evaluacion_nt.router)   # Evaluación de Nota Técnica (programado vs ejecutado RIPS)
+app.include_router(periodo_nt.router)      # Fijar período NT (año del Código NT)
+app.include_router(seguimiento_nt.router)  # Seguimiento NT (línea de tiempo del ciclo de vida)

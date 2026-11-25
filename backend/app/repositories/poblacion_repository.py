@@ -40,7 +40,10 @@ class PoblacionRepository:
             cond.append(
                 "(user_asignado IS NOT NULL AND user_asignado <> '' "
                 "AND user_asignado IN (SELECT codigo_nt FROM notas_tecnicas "
-                "WHERE estado IN ('CONCERTADA','ENVIADO_IPS','EN_EVALUACION','LIQUIDADA')))"
+                # NT contratadas (ciclo de vida: Contratada, En evaluación, Evaluada) + estados anteriores.
+                # Antes faltaba CONTRATO_ASIGNADO, por eso este filtro no mostraba la población contratada.
+                "WHERE estado IN ('CONTRATO_ASIGNADO','EN_EVALUACION','EVALUADA',"
+                "'CONCERTADA','ENVIADO_IPS','LIQUIDADA')))"
             )
         else:  # pendiente (por defecto)
             cond.append("(user_asignado IS NULL OR user_asignado = '')")
@@ -103,13 +106,14 @@ class PoblacionRepository:
             text(f"SELECT COUNT(*) FROM {self.TABLA} WHERE {where}"), params).scalar() or 0)
         off = (max(1, pagina) - 1) * por_pagina
         p2 = dict(params, lim=por_pagina, off=off)
-        # Se quita codigoSiris y se agregan telefono, creatinina, fecha_creatinina,
-        # tfg (nombres reales en base_pob_suceptible, en minúsculas) y user_asignado.
+        # Se quita codigoSiris y se agregan creatinina, fecha_creatinina, tfg
+        # (nombres reales en base_pob_suceptible, en minúsculas) y user_asignado.
+        # El prestador se muestra con cod_habilitacion + razon_social.
         filas = [dict(r._mapping) for r in self.db.execute(text(f"""
             SELECT id, tipo_id, identificacion,
                    nombre_completo, genero, edad, curso_vida, departamento, municipio,
                    zona, regimen, cod_habilitacion, razon_social, patologia, estadio_erc,
-                   telefono, creatinina, fecha_creatinina, tfg, user_asignado,
+                   creatinina, fecha_creatinina, tfg, user_asignado,
                    -- Número de contrato de la NT a la que fue asignado el registro
                    -- (user_asignado guarda el código de la NT)
                    (SELECT d.numero_contrato
@@ -120,6 +124,59 @@ class PoblacionRepository:
             ORDER BY id LIMIT :lim OFFSET :off"""), p2)]
         return {"total": total, "pagina": pagina,
                 "paginas": max(1, -(-total // por_pagina)), "data": filas}
+
+    # ── Gráficas de población susceptible (módulo Gráficas de población) ──
+    def graficas(self, f: dict) -> dict:
+        """Agregados de la población susceptible con los filtros dados (sin
+        condición de estado): totales y distribuciones para las gráficas."""
+        w, params = self._where(f, "pendiente")
+        partes = w.split(" AND ", 1)          # quitar la condición de estado
+        where = partes[1] if len(partes) > 1 else "1=1"
+        asig = "(user_asignado IS NOT NULL AND user_asignado <> '')"
+        T = self.TABLA
+
+        def _q(sql: str) -> list[dict]:
+            return [dict(r._mapping) for r in self.db.execute(text(sql), params)]
+
+        def _dist(col: str, orden: str = "n DESC, k") -> list[dict]:
+            return _q(f"""SELECT COALESCE(NULLIF(TRIM({col}), ''), 'Sin dato') AS k, COUNT(*) AS n
+                          FROM {T} WHERE {where} GROUP BY 1 ORDER BY {orden}""")
+
+        tot = _q(f"""SELECT COUNT(*) AS total,
+                            COUNT(*) FILTER (WHERE {asig}) AS asignada
+                     FROM {T} WHERE {where}""")[0]
+        total, asignada = int(tot["total"] or 0), int(tot["asignada"] or 0)
+
+        # Patología: asignada vs pendiente (barra apilada)
+        por_pat = _q(f"""SELECT COALESCE(NULLIF(TRIM(patologia), ''), 'Sin dato') AS k,
+                                COUNT(*) FILTER (WHERE {asig})     AS asignada,
+                                COUNT(*) FILTER (WHERE NOT {asig}) AS pendiente
+                         FROM {T} WHERE {where} GROUP BY 1 ORDER BY COUNT(*) DESC, 1""")
+
+        # Estadio ERC en orden clínico (1, 2, 3A, 3B, 4, 5, SIN ESTADIO)
+        por_est = _q(f"""SELECT k, n FROM (
+              SELECT COALESCE(NULLIF(TRIM(estadio_erc), ''), 'Sin dato') AS k, COUNT(*) AS n
+              FROM {T} WHERE {where} GROUP BY 1) x
+            ORDER BY CASE UPPER(k) WHEN '1' THEN 1 WHEN '2' THEN 2 WHEN '3A' THEN 3
+                     WHEN '3B' THEN 4 WHEN '4' THEN 5 WHEN '5' THEN 6 ELSE 7 END, k""")
+
+        # Curso de vida ordenado por edad (de menor a mayor)
+        por_cv = _q(f"""SELECT COALESCE(NULLIF(TRIM(curso_vida), ''), 'Sin dato') AS k, COUNT(*) AS n
+                        FROM {T} WHERE {where} GROUP BY 1 ORDER BY MIN(edad) NULLS LAST, 1""")
+
+        sexo = _dist("genero")
+        for s in sexo:
+            s["k"] = {"F": "Femenino", "M": "Masculino"}.get(s["k"].upper(), s["k"])
+
+        return {
+            "totales": {"total": total, "asignada": asignada, "pendiente": total - asignada},
+            "por_patologia": por_pat,
+            "por_estadio": por_est,
+            "por_curso_vida": por_cv,
+            "por_sexo": sexo,
+            "por_regimen": _dist("regimen"),
+            "por_municipio": _dist("municipio")[:10],   # top 10
+        }
 
     # ── Catálogos de filtros (distintos valores presentes en la población) ──
     def departamentos(self) -> list[str]:

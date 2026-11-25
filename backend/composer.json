@@ -1,6 +1,6 @@
 {
   "name": "sontec/rcv-api",
-  "description": "API REST de SONTEC-RCV (Nota Técnica Riesgo Cerebro Cardiovascular)",
+  "description": "API REST de SONTEC (Nota Técnica Riesgo Cerebro Cardiovascular)",
   "type": "project",
   "require": {
     "php": ">=8.1",

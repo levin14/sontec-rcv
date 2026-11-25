@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import {
   getDepartamentos, getMunicipios, getPrestadores, getCargas, getConteos,
 } from '../../api/notas';
+import { regimenCorto } from '../../utils/regimen';
 
 /**
  * Modal "Selec. Población" — rediseño amigable e intuitivo.
@@ -99,7 +100,7 @@ export default function ModalPoblacion({ abierto, onCerrar, onAplicar }) {
   const chips = [
     f.depto && { k: 'depto', txt: f.depto },
     f.mun && { k: 'mun', txt: f.mun },
-    f.regimen && { k: 'regimen', txt: f.regimen },
+    f.regimen && { k: 'regimen', txt: `Régimen ${regimenCorto(f.regimen)}` },
     f.cod && { k: 'cod', txt: `PSS ${f.cod}${pssSel ? ' · ' + pssSel.razon_social : ''}` },
     f.id_carga && { k: 'id_carga', txt: `Carga #${f.id_carga}` },
   ].filter(Boolean);
@@ -164,16 +165,18 @@ export default function ModalPoblacion({ abierto, onCerrar, onAplicar }) {
             <i className="fas fa-filter me-1"></i>Clasificación de la población
           </div>
           <div className="row g-2 align-items-end">
-            <div className="col-md-4">
+            {/* Régimen S / C: columna angosta (2/12); el espacio liberado pasa a "Prestador (PSS)" */}
+            <div className="col-md-2">
               <label className="form-label-xs">Régimen</label>
               <select className="form-select form-select-sm" value={f.regimen}
                       onChange={e => setF({ ...f, regimen: e.target.value })}>
-                <option value="">— Todos los regímenes —</option>
-                <option value="Subsidiado">Subsidiado</option>
-                <option value="Contributivo">Contributivo</option>
+                <option value="">Todos</option>
+                {/* Se muestra S / C; el valor enviado al backend no cambia */}
+                <option value="Subsidiado">S</option>
+                <option value="Contributivo">C</option>
               </select>
             </div>
-            <div className="col-md-5">
+            <div className="col-md-7">
               <label className="form-label-xs">
                 Prestador (PSS) {cargando.pss && spinner}
               </label>

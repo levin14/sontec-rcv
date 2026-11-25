@@ -13,11 +13,12 @@ from app.services.carga_service import CargaService
 
 router = APIRouter(prefix="/api/admin", tags=["Administración"])
 MOD_U = "admin_usuarios"
+MOD_P = "admin_prestadores"
 MOD_B = "admin_bases"
 
 
 class UsuarioIn(BaseModel):
-    id_rol: int; tipo_usuario: str; nombre_usuario: str; nombre: str; apellido: str; email: str
+    id_rol: int | None = None; tipo_usuario: str; nombre_usuario: str; nombre: str; apellido: str = ""; email: str
     id_prestador: int | None = None; cargo: str | None = None; telefono: str | None = None
     activo: bool = True; password: str | None = None
 
@@ -44,8 +45,10 @@ class PermisosIn(BaseModel):
 
 # ─────────── USUARIOS ───────────
 @router.get("/usuarios", dependencies=[Depends(require_permiso(MOD_U, "ver"))])
-def usuarios(q: str | None = None, db: Session = Depends(get_db)):
-    return ok(AdminService(db).listar_usuarios(q))
+def usuarios(q: str | None = None, id_rol: int | None = None, tipo: str | None = None,
+             activo: str | None = None, db: Session = Depends(get_db)):
+    f = {"id_rol": id_rol, "tipo": tipo, "activo": activo}
+    return ok(AdminService(db).listar_usuarios(q, f))
 
 
 @router.post("/usuarios", dependencies=[Depends(require_permiso(MOD_U, "crear"))])
@@ -91,28 +94,29 @@ def guardar_permisos(id_rol: int, body: PermisosIn, claims: dict = Depends(get_c
 
 
 # ─────────── PRESTADORES ───────────
-@router.get("/prestadores", dependencies=[Depends(require_permiso(MOD_U, "ver"))])
+# El listado también lo usa Usuarios y Roles (vincular un usuario IPS a su prestador)
+@router.get("/prestadores", dependencies=[Depends(require_permiso(MOD_P, "ver", tambien=(MOD_U,)))])
 def prestadores(q: str | None = None, db: Session = Depends(get_db)):
     return ok(AdminService(db).listar_prestadores(q))
 
 
-@router.post("/prestadores", dependencies=[Depends(require_permiso(MOD_U, "crear"))])
+@router.post("/prestadores", dependencies=[Depends(require_permiso(MOD_P, "crear"))])
 def crear_prestador(body: PrestadorIn, claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
     return ok(AdminService(db).guardar_prestador(None, body.model_dump(), int(claims["sub"])), "Prestador creado.")
 
 
-@router.put("/prestadores/{id_}", dependencies=[Depends(require_permiso(MOD_U, "editar"))])
+@router.put("/prestadores/{id_}", dependencies=[Depends(require_permiso(MOD_P, "editar"))])
 def editar_prestador(id_: int, body: PrestadorIn, claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
     return ok(AdminService(db).guardar_prestador(id_, body.model_dump(), int(claims["sub"])), "Prestador actualizado.")
 
 
 # ─────────── GEO (dependiente: departamento -> municipios) ───────────
-@router.get("/geo/departamentos", dependencies=[Depends(require_permiso(MOD_U, "ver"))])
+@router.get("/geo/departamentos", dependencies=[Depends(require_permiso(MOD_P, "ver"))])
 def geo_departamentos(db: Session = Depends(get_db)):
     return ok(AdminService(db).geo_departamentos())
 
 
-@router.get("/geo/municipios", dependencies=[Depends(require_permiso(MOD_U, "ver"))])
+@router.get("/geo/municipios", dependencies=[Depends(require_permiso(MOD_P, "ver"))])
 def geo_municipios(departamento: str = "", db: Session = Depends(get_db)):
     return ok(AdminService(db).geo_municipios(departamento) if departamento else [])
 

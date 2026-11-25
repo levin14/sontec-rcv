@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { poblacionSusceptibleNT, poblacionObjetoNT } from '../../api/notas';
+import Regimen from '../Regimen';
 
 const num = (n) => Number(n || 0).toLocaleString('es-CO');
 
@@ -91,7 +92,7 @@ export default function TablaPoblacionNT({ idNt, tipo = 'sus', onConteos }) {
                 <td title={r.ips_primaria} style={{ maxWidth: 170, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.ips_primaria || '—'}</td>
                 <td>{r.departamento || '—'}</td>
                 <td>{r.municipio || '—'}</td>
-                <td>{r.regimen || '—'}</td>
+                <td className="text-center"><Regimen valor={r.regimen} /></td>
                 {esSus ? (
                   <>
                     <td>{r.patologia || '—'}</td>

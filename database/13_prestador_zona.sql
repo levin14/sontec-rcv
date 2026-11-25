@@ -1,5 +1,5 @@
 -- ============================================================================
--- SONTEC-RCV · Columna ZONA en prestadores (Rural / Urbano)
+-- SONTEC · Columna ZONA en prestadores (Rural / Urbano)
 -- ----------------------------------------------------------------------------
 -- Asegura que exista la columna 'zona' y la amplía a VARCHAR(20) para que quepa
 -- 'Urbano' (6 caracteres). No afecta los datos existentes. Ejecutar una vez.

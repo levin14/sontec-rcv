@@ -85,3 +85,7 @@ class BasePobObjeto(Base):
     regimen = Column(String(30))
     estado = Column(String(30))
     user_asignado = Column("user_asignado", String(30))
+    # Campos del archivo de carga de población objeto (migración 20_pob_objeto_carga.sql)
+    codigoSiris = Column("codigoSiris", String(15))
+    nombre_completo = Column(String(250))
+    direccion = Column(String(250))

@@ -28,6 +28,18 @@ class UsuarioRepository:
         usuario.bloqueado_hasta = None
         self.db.commit()
 
+    def permisos_de(self, id_rol: int) -> dict:
+        """Permisos efectivos del rol por código de módulo:
+        { 'nt_cv': {'ver': True, 'crear': False, ...}, ... }.
+        El rol 1 (Administrador) tiene todo en todos los módulos activos."""
+        acciones = ("ver", "crear", "editar", "eliminar")
+        modulos = self.db.execute(select(Modulo.id, Modulo.codigo).where(Modulo.activo.is_(True))).all()
+        if id_rol == 1:
+            return {m.codigo: {a: True for a in acciones} for m in modulos}
+        filas = {p.id_modulo: p for p in self.db.execute(
+            select(Permiso).where(Permiso.id_rol == id_rol)).scalars()}
+        return {m.codigo: {a: bool(getattr(filas.get(m.id), a, False)) for a in acciones} for m in modulos}
+
     def puede(self, id_rol: int, modulo_codigo: str, accion: str = "ver") -> bool:
         """Replica puede(): el rol 1 (Administrador) puede todo; el resto
         según la fila de permisos para (rol, módulo)."""

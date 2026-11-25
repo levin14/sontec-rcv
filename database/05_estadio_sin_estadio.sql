@@ -1,5 +1,5 @@
 -- ============================================================================
--- SONTEC-RCV · Cambio de 'NA' por 'SIN ESTADIO' en EstadiodeERC
+-- SONTEC · Cambio de 'NA' por 'SIN ESTADIO' en EstadiodeERC
 -- ----------------------------------------------------------------------------
 -- El Excel ahora trae 'SIN ESTADIO' (11 caracteres) en lugar de 'NA'.
 -- Este script:

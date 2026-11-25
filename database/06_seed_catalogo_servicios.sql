@@ -1,5 +1,5 @@
 -- ============================================================================
--- SONTEC-RCV · Seed del catálogo de Servicios y Tecnologías (PostgreSQL)
+-- SONTEC · Seed del catálogo de Servicios y Tecnologías (PostgreSQL)
 -- Convertido desde el dump MySQL nt_cv_catalogo_servicios.sql (541 filas).
 -- La tabla de "Servicios y Tecnologías" aparecía vacía porque este catálogo no
 -- estaba cargado en PostgreSQL. No recrea la tabla; solo inserta los datos.

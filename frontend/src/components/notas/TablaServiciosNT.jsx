@@ -2,21 +2,50 @@ import { useState, useEffect, useCallback } from 'react';
 import {
   listarServiciosNT, agregarServicioNT, editarServicioNT, eliminarServicioNT, catalogoServicios,
 } from '../../api/notas';
+import ModalAsignarTarifa from './ModalAsignarTarifa';
 
 const cop = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
+// Números con el formato del resto de la tabla (separador de miles y decimales fijos)
+const num = (n, d) => Number(n || 0).toLocaleString('es-CO', { minimumFractionDigits: d, maximumFractionDigits: d });
+
+// Columnas con ANCHO FIJO (px): la tabla conserva su forma sin importar las filas filtradas.
+// [encabezado, ancho, clase del encabezado]
+// Estadios en el orden clínico (1y2, 2, 3A, 3B, 4, 5, SIN ESTADIO); otros valores al final
+const ORDEN_ESTADIO = ['1y2', '1', '2', '3', '3A', '3B', '4', '5', 'SIN ESTADIO'];
+export const ordenarEstadios = (lista) => [...new Set(lista.filter(Boolean))].sort((a, b) => {
+  const ia = ORDEN_ESTADIO.indexOf(a), ib = ORDEN_ESTADIO.indexOf(b);
+  return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
+});
+
+const COLUMNAS = [
+  ['PAT', 64, ''], ['ESTADIO', 96, ''], ['CUPS', 82, ''], ['Servicio / Tecnología', 300, ''],
+  ['Agrupador', 220, ''], ['Frec.GPC', 110, ''], ['F.Anual', 78, 'text-end'], ['F.Mens.', 88, 'text-end'],
+  ['Pob.Esp.', 84, 'text-end'], ['Cum.An.', 86, 'text-end'], ['Cum.Me.', 90, 'text-end'],
+  ['Tarifa', 104, 'text-end'], ['Costo', 116, 'text-end'],
+];
+const ANCHO_TOTAL = COLUMNAS.reduce((a, [, w]) => a + w, 0);
+const ANCHO_ACC = 104;   // columna de acciones (cuando la tabla es editable)
 
 /**
  * Tabla "Servicios y Tecnologías" de una NT (modo edición).
  * Permite agregar (desde catálogo), editar población/tarifa y eliminar; tras
  * cada cambio informa el resumen de costos al padre (onResumen).
+ *
+ * enConcertacion (vista de Contrataciones): en lugar de "Agregar tecnología" se
+ * muestra "Asignar tarifa", que aplica una tarifa a TODAS las filas con el mismo CUPS.
  */
-export default function TablaServiciosNT({ idNt, editable = true, onResumen }) {
+export default function TablaServiciosNT({ idNt, editable = true, onResumen, enConcertacion = false }) {
   const [items, setItems] = useState([]);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState('');
   const [fPat, setFPat] = useState('');
+  const [fEst, setFEst] = useState('');     // filtro por ESTADIO
+  const [fCups, setFCups] = useState('');   // filtro por código CUPS
+  const [fGpc, setFGpc] = useState('');     // filtro por Frec.GPC
   const [fQ, setFQ] = useState('');
   const [modal, setModal] = useState(false);
+  const [tarifaCups, setTarifaCups] = useState(null);   // null | '' (elegir CUPS) | código CUPS preseleccionado
+  const [aviso, setAviso] = useState('');
 
   const cargar = useCallback(() => {
     setCargando(true); setError('');
@@ -46,11 +75,23 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen }) {
     setItems(xs => { const c = [...xs]; c[i] = { ...c[i], [campo]: Math.max(0, Number(val) || 0) }; return c; });
   }
 
-  // Filtro local de la tabla
+  // Edición fila por fila (inputs de Pob.Esp. y Tarifa): solo en la vista de Proyección.
+  // En Concertación los valores se muestran como texto; la tarifa se cambia con "Asignar tarifa".
+  const enLinea = editable && !enConcertacion;
+
+  // Opciones de los filtros: valores presentes en los servicios de la NT
+  const estadios = ordenarEstadios(items.map(s => s.estadio));
+  const frecuencias = [...new Set(items.map(s => s.frec_gpc).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
+
+  // Filtro local de la tabla (patología, estadio, CUPS, Frec.GPC y búsqueda)
   const vis = items.map((s, i) => ({ ...s, _i: i })).filter(s =>
     (!fPat || (s.patologia || '').toUpperCase() === fPat) &&
+    (!fEst || (s.estadio || '') === fEst) &&
+    (!fCups || (s.codigo_cups || '').toLowerCase().includes(fCups.trim().toLowerCase())) &&
+    (!fGpc || (s.frec_gpc || '') === fGpc) &&
     (!fQ || (s.codigo_cups || '').toLowerCase().includes(fQ.toLowerCase())
          || (s.descripcion || '').toLowerCase().includes(fQ.toLowerCase())));
+  const limpiar = () => { setFPat(''); setFEst(''); setFCups(''); setFGpc(''); setFQ(''); };
 
   return (
     <div>
@@ -59,59 +100,98 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen }) {
           <option value="">Todas las patologías</option>
           <option value="DM">DM</option><option value="HTA">HTA</option><option value="MIXTOS">MIXTOS</option>
         </select>
+        {/* Filtros por ESTADIO, CUPS y Frec.GPC (a la derecha de la patología) */}
+        <select className="form-select form-select-sm w-auto" value={fEst} onChange={e => setFEst(e.target.value)} aria-label="Estadio">
+          <option value="">Estadio: todos</option>
+          {estadios.map(e => <option key={e} value={e}>{e}</option>)}
+        </select>
+        <input className="form-control form-control-sm" placeholder="CUPS" style={{ width: 110 }}
+               value={fCups} onChange={e => setFCups(e.target.value)} aria-label="Código CUPS" />
+        <select className="form-select form-select-sm w-auto" value={fGpc} onChange={e => setFGpc(e.target.value)} aria-label="Frecuencia GPC">
+          <option value="">Frec.GPC: todas</option>
+          {frecuencias.map(g => <option key={g} value={g}>{g}</option>)}
+        </select>
         <input className="form-control form-control-sm" placeholder="🔍 CUPS o descripción…"
                style={{ maxWidth: 220 }} value={fQ} onChange={e => setFQ(e.target.value)} />
-        <button className="btn btn-xs btn-outline-secondary" onClick={() => { setFPat(''); setFQ(''); }}>Limpiar</button>
-        {editable && (
+        <button className="btn btn-xs btn-outline-secondary" onClick={limpiar}>Limpiar</button>
+        {/* Contrataciones: "Asignar tarifa" (por CUPS). Proyección: "Agregar tecnología" */}
+        {editable && enConcertacion && (
+          <button className="btn btn-xs btn-primary" onClick={() => setTarifaCups('')}
+                  title="Asignar una tarifa a todas las filas con el mismo código CUPS">
+            <i className="fas fa-tags me-1"></i>Asignar tarifa
+          </button>)}
+        {editable && !enConcertacion && (
           <button className="btn btn-xs btn-outline-info" onClick={() => setModal(true)}>
             <i className="fas fa-plus me-1"></i>Agregar tecnología
           </button>)}
         <span className="ms-auto small text-muted">{vis.length} filas</span>
       </div>
 
+      {aviso && (
+        <div className="alert alert-success py-2 d-flex align-items-center">
+          <i className="fas fa-circle-check me-2"></i>{aviso}
+          <button className="btn-close ms-auto" style={{ fontSize: '.6rem' }} onClick={() => setAviso('')} aria-label="Cerrar"></button>
+        </div>)}
       {error && <div className="alert alert-danger py-1 px-2" style={{ fontSize: '.76rem' }}>
         <i className="fas fa-circle-exclamation me-1"></i>{error}</div>}
 
-      <div className="tbl-scroll">
-        <table className="table table-bordered s-tbl" style={{ minWidth: 1120 }}>
+      {/* Tabla ESTABLE al filtrar: table-layout fijo con anchos por columna (<colgroup>) y
+          contenedor de alto fijo. Así no cambia de ancho, de alto ni "salta" según las filas visibles. */}
+      <div className="tbl-scroll" style={{ height: 460 }}>
+        <table className="table table-hover s-tbl tabla-fija mb-0" style={{ width: ANCHO_TOTAL + (editable ? ANCHO_ACC : 0) }}>
+          <colgroup>
+            {COLUMNAS.map(([, w], i) => <col key={i} style={{ width: w }} />)}
+            {editable && <col style={{ width: ANCHO_ACC }} />}
+          </colgroup>
           <thead><tr>
-            <th>PAT</th><th>ESTADIO</th><th>CUPS</th><th>Servicio / Tecnología</th><th>Agrupador</th>
-            <th>Frec.GPC</th><th>F.Anual</th><th>F.Mens.</th><th>Pob.Esp.</th><th>Cum.An.</th><th>Cum.Me.</th>
-            <th>Tarifa</th><th>Costo</th>{editable && <th>Acc.</th>}
+            {COLUMNAS.map(([t, , cls], i) => <th key={i} className={cls}>{t}</th>)}
+            {editable && <th>Acc.</th>}
           </tr></thead>
           <tbody>
             {cargando && <tr><td colSpan={editable ? 14 : 13} className="text-center py-3 text-muted">Cargando…</td></tr>}
             {!cargando && vis.length === 0 && (
               <tr><td colSpan={editable ? 14 : 13} className="text-center py-4 text-muted">
-                Sin servicios. Usa “Agregar tecnología”.</td></tr>)}
+                {items.length > 0 ? 'Ningún servicio coincide con los filtros.'
+                  : enConcertacion ? 'Sin servicios.' : 'Sin servicios. Usa “Agregar tecnología”.'}</td></tr>)}
             {vis.map(s => {
               const bc = s.patologia === 'DM' ? '#2980b9' : s.patologia === 'HTA' ? '#c0392b' : '#8e44ad';
-              const cumAn = (s.poblacion_esperada || 0) * (Number(s.frec_anual) || 0);
+              // Cumplimiento = Pob.Esp. × F.Anual (el costo de la fila lo calcula la BD: Pob.Esp. × F.Anual × Tarifa)
+              const cumAn = (Number(s.poblacion_esperada) || 0) * (Number(s.frec_anual) || 0);
               return (
                 <tr key={s.id}>
                   <td><span className="badge" style={{ background: bc }}>{s.patologia}</span></td>
                   <td><span className="badge bg-secondary" style={{ fontSize: '.65rem' }}>{s.estadio}</span></td>
                   <td><code style={{ fontSize: '.67rem' }}>{s.codigo_cups}</code></td>
-                  <td style={{ fontSize: '.67rem', minWidth: 200 }}>{s.descripcion}</td>
-                  <td style={{ fontSize: '.65rem' }}>{s.desc_agrupador || ''}</td>
+                  {/* Textos largos en una línea con "…" (el completo en el tooltip): no alteran el ancho */}
+                  <td className="celda-corta" style={{ fontSize: '.67rem' }} title={s.descripcion}>{s.descripcion}</td>
+                  <td className="celda-corta" style={{ fontSize: '.65rem' }} title={s.desc_agrupador || ''}>{s.desc_agrupador || ''}</td>
                   <td><span className="badge bg-light text-dark border" style={{ fontSize: '.64rem' }}>{s.frec_gpc || '—'}</span></td>
-                  <td className="text-center">{Number(s.frec_anual).toFixed(2)}</td>
-                  <td className="text-center">{Number(s.frec_mensual).toFixed(4)}</td>
-                  <td>{editable
+                  <td className="text-end tabular">{num(s.frec_anual, 2)}</td>
+                  <td className="text-end tabular">{num(s.frec_mensual, 4)}</td>
+                  {/* Pob.Esp.: texto en Concertación; campo editable solo en Proyección */}
+                  <td className="text-end tabular">{enLinea
                     ? <input type="number" min={0} value={s.poblacion_esperada}
                              onChange={e => setFila(s._i, 'poblacion_esperada', e.target.value)} />
-                    : s.poblacion_esperada}</td>
-                  <td className="text-center">{cumAn.toFixed(2)}</td>
-                  <td className="text-center">{(cumAn / 12).toFixed(4)}</td>
-                  <td>{editable
+                    : num(s.poblacion_esperada, 0)}</td>
+                  <td className="text-end tabular">{num(cumAn, 2)}</td>
+                  <td className="text-end tabular">{num(cumAn / 12, 4)}</td>
+                  {/* Tarifa: texto en Concertación (se cambia con "Asignar tarifa"); campo solo en Proyección */}
+                  <td className="text-end tabular">{enLinea
                     ? <input type="number" min={0} value={s.tarifa}
                              onChange={e => setFila(s._i, 'tarifa', e.target.value)} />
                     : cop(s.tarifa)}</td>
-                  <td style={{ fontWeight: 600, color: '#155724' }}>{cop(s.costo_total)}</td>
+                  <td className="text-end tabular" style={{ fontWeight: 600, color: '#155724' }}>{cop(s.costo_total)}</td>
                   {editable && (
                     <td className="text-nowrap">
-                      <button className="btn btn-xs btn-outline-success me-1" title="Guardar" onClick={() => guardarFila(s)}>
-                        <i className="fas fa-floppy-disk"></i></button>
+                      {/* Contrataciones: asignar tarifa tomando el CUPS de esta fila */}
+                      {enConcertacion && (
+                        <button className="btn btn-xs btn-outline-primary me-1" title={`Asignar tarifa a todas las filas del CUPS ${s.codigo_cups}`}
+                                onClick={() => setTarifaCups(s.codigo_cups)}>
+                          <i className="fas fa-tags"></i></button>)}
+                      {/* Guardar fila: solo donde hay campos editables (Proyección) */}
+                      {enLinea && (
+                        <button className="btn btn-xs btn-outline-success me-1" title="Guardar" onClick={() => guardarFila(s)}>
+                          <i className="fas fa-floppy-disk"></i></button>)}
                       <button className="btn btn-xs btn-outline-danger" title="Eliminar" onClick={() => borrar(s)}>
                         <i className="fas fa-trash"></i></button>
                     </td>)}
@@ -123,6 +203,12 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen }) {
 
       {modal && <ModalAgregarServicio idNt={idNt} onCerrar={() => setModal(false)}
                    onAgregado={(res) => { setModal(false); onResumen?.(res); cargar(); }} />}
+      {tarifaCups !== null && (
+        <ModalAsignarTarifa idNt={idNt} items={items} cupsInicial={tarifaCups} onCerrar={() => setTarifaCups(null)}
+          onAsignado={(r) => {
+            setTarifaCups(null); onResumen?.(r); cargar();
+            setAviso(`Tarifa ${cop(r.tarifa)} asignada a ${r.filas_actualizadas} fila(s) del CUPS ${r.codigo_cups}.`);
+          }} />)}
     </div>
   );
 }

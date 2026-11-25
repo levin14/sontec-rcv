@@ -1,5 +1,5 @@
 -- ============================================================================
--- SONTEC-RCV · Ampliar curso_vida para admitir la etiqueta larga del Ministerio
+-- SONTEC · Ampliar curso_vida para admitir la etiqueta larga del Ministerio
 -- ----------------------------------------------------------------------------
 -- El archivo de población trae curso_vida como etiqueta larga
 -- (ej. 'VEJEZ : 60 años y más'), que no cabe en VARCHAR(10) y hacía fallar el

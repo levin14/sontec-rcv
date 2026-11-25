@@ -62,6 +62,18 @@ class NotaItemsRepository:
             WHERE id = :it AND id_nota_tecnica = :id
         """), {"pob": pob, "tar": tarifa, "it": id_item, "id": id_nt})
 
+    def asignar_tarifa_cups(self, id_nt: int, codigo_cups: str, tarifa: int) -> int:
+        """Asigna la misma tarifa a TODAS las filas de servicios de ESTA NT cuyo
+        catálogo tenga el código CUPS indicado. El costo de cada fila (columna
+        generada costo_total) se recalcula solo. Devuelve cuántas filas cambió."""
+        return self.db.execute(text("""
+            UPDATE nt_cv_servicios_nt s SET tarifa = :tar
+              FROM nt_cv_catalogo_servicios c
+             WHERE c.id = s.id_catalogo
+               AND s.id_nota_tecnica = :id
+               AND TRIM(c.codigo_cups) = TRIM(:cups)
+        """), {"tar": tarifa, "id": id_nt, "cups": codigo_cups}).rowcount or 0
+
     def eliminar_servicio(self, id_nt: int, id_item: int) -> int:
         return self.db.execute(text(
             "DELETE FROM nt_cv_servicios_nt WHERE id = :it AND id_nota_tecnica = :id"),
@@ -128,8 +140,10 @@ class NotaItemsRepository:
         self.db.execute(text(
             "UPDATE notas_tecnicas SET valor_total_servicios=:s, valor_total_medicamentos=:m, "
             "updated_at=NOW() WHERE id=:id"), {"s": svc, "m": med, "id": id_nt})
+        # Valor de la NT para su período: anual × periodo_meses / 12
         self.db.execute(text(
-            "UPDATE nt_cv_datos_basicos SET valor_nota_tecnica=:v WHERE id_nota_tecnica=:id"),
+            "UPDATE nt_cv_datos_basicos SET valor_nota_tecnica = ROUND(:v * periodo_meses / 12.0) "
+            "WHERE id_nota_tecnica=:id"),
             {"v": svc + med, "id": id_nt})
         return {"valor_total_servicios": svc, "valor_total_medicamentos": med, "valor_total": svc + med}
 
@@ -195,7 +209,9 @@ class NotaItemsRepository:
         filas = [dict(r._mapping) for r in self.db.execute(text(f"""
             SELECT id, tipo_id AS tipo_documento, identificacion, genero AS sexo,
                    fecha_nacimiento, edad,
-                   TRIM(CONCAT_WS(' ', nombre1, nombre2, apellido1, apellido2)) AS nombre,
+                   -- La carga nueva guarda el nombre en nombre_completo; las anteriores, en partes
+                   COALESCE(NULLIF(TRIM(nombre_completo), ''),
+                            TRIM(CONCAT_WS(' ', nombre1, nombre2, apellido1, apellido2))) AS nombre,
                    cod_habilitacion AS codigo_habilitacion, razon_social AS ips_primaria,
                    departamento, municipio, regimen, estado
             FROM base_pob_objeto WHERE {cond}

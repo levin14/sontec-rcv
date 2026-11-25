@@ -12,8 +12,11 @@ class DashboardRepository:
 
     def totales_nt(self) -> dict:
         total = self._scalar("SELECT COUNT(*) FROM notas_tecnicas")
+        # NT que ya salieron de concertación con contrato (Contratada, En evaluación, Evaluada)
+        # más los estados anteriores. Antes faltaba CONTRATO_ASIGNADO y el indicador daba 0.
         concertadas = self._scalar(
-            "SELECT COUNT(*) FROM notas_tecnicas WHERE estado IN ('CONCERTADA','ENVIADO_IPS','EN_EVALUACION','LIQUIDADA')")
+            "SELECT COUNT(*) FROM notas_tecnicas WHERE estado IN "
+            "('CONTRATO_ASIGNADO','EN_EVALUACION','EVALUADA','CONCERTADA','ENVIADO_IPS','LIQUIDADA')")
         costo = self._scalar(
             "SELECT COALESCE(SUM(valor_total_servicios + valor_total_medicamentos),0) FROM notas_tecnicas")
         return {"total_nt": total, "nt_concertadas": concertadas, "costo_total": costo}
@@ -35,16 +38,6 @@ class DashboardRepository:
             "SELECT COALESCE(NULLIF(TRIM(regimen),''),'(sin dato)') AS reg, COUNT(*) n "
             "FROM base_pob_suceptible GROUP BY reg ORDER BY n DESC"))
         return [{"regimen": r[0], "n": int(r[1])} for r in rows]
-
-    def top_prestadores(self, limite: int = 5) -> list[dict]:
-        rows = self.db.execute(text("""
-            SELECT p.razon_social, COUNT(nt.id) AS nts,
-                   COALESCE(SUM(nt.valor_total_servicios + nt.valor_total_medicamentos),0) AS costo
-            FROM notas_tecnicas nt
-            JOIN prestadores p ON p.id = nt.id_prestador
-            GROUP BY p.razon_social ORDER BY nts DESC, costo DESC LIMIT :lim
-        """), {"lim": limite})
-        return [{"prestador": r[0], "nts": int(r[1]), "costo": int(r[2])} for r in rows]
 
     def nt_por_mes(self) -> list[dict]:
         """NT creadas por mes (últimos 6 meses)."""

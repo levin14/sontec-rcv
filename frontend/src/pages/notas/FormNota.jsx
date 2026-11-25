@@ -1,11 +1,15 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
-import { detalleNota, previewNota, generarNota, actualizarNota, enviarConcertacion,
+import { detalleNota, previewNota, generarNota, actualizarNota, enviarConcertacion, guardarAjustesConcertacion,
          getConteos, descargarPoblacionExcel } from '../../api/notas';
 import TablaPrestadores from '../../components/notas/TablaPrestadores';
-import TablaServiciosNT from '../../components/notas/TablaServiciosNT';
+import TablaServiciosNT, { ordenarEstadios } from '../../components/notas/TablaServiciosNT';
 import TablaMedicamentosNT from '../../components/notas/TablaMedicamentosNT';
 import TablaPoblacionNT from '../../components/notas/TablaPoblacionNT';
+import Regimen from '../../components/Regimen';
+import { EDITABLE_EN, etiquetaEstado } from '../../utils/cicloNT';
+import TotalFilas from '../../components/TotalFilas';
+import { regimenCorto, regimenNombre } from '../../utils/regimen';
 
 /* ════════════════════════════════════════════════════════════════════
    Nueva Nota Técnica RCV — réplica del módulo PHP crear.php
@@ -19,15 +23,9 @@ import TablaPoblacionNT from '../../components/notas/TablaPoblacionNT';
 
 const cop = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
 const num = (n) => Number(n || 0).toLocaleString('es-CO');
-// Código visual "NT-RCV 20260001" (sin prefijo NT-CV- ni guiones). No altera el real.
-const fmtCodigo = (c) => 'NT-RCV ' + String(c || '').replace(/^NT-CV-/i, '').replace(/-/g, '');
-// Etiqueta legible de estado (evita mostrar el valor crudo tipo CONTRATO_ASIGNADO)
-const ESTADO_TXT = {
-  EN_CREACION: 'En creación', REVISION_PSS: 'En concertación', DEVUELTA: 'Devuelta',
-  CONCERTADA: 'Concertada', CONTRATO_ASIGNADO: 'Contrato asignado',
-  ENVIADO_IPS: 'Enviada a IPS', EN_EVALUACION: 'En evaluación',
-  LIQUIDADA: 'Liquidada', ANULADA: 'Anulada',
-};
+// Fecha AAAA-MM-DD (vigencia del contrato); vacío si no tiene
+const fechaCorta = (s) => (s ? String(s).slice(0, 10) : '');
+// Etiquetas de estado y etapas: ciclo de vida compartido (utils/cicloNT)
 
 // Grupos de curso de vida (clave BD → etiqueta)
 const GRUPOS = [
@@ -47,12 +45,18 @@ export default function FormNota() {
   // ?ver=1 → abrir la NT en modo SOLO LECTURA (botón "Ver NT contratada")
   const [sp] = useSearchParams();
   const soloLectura = sp.get('ver') === '1';
+  // ?origen=concertacion → vista de Contrataciones (botón "Revisar" del módulo Concertación).
+  // No afecta la vista del rol de Proyección.
+  const enConcertacion = esEdicion && sp.get('origen') === 'concertacion';
+  const rutaVolver = enConcertacion ? '/concertacion' : '/notas';
 
   // ── Estado general ──
   const [nt, setNt] = useState(null);                 // detalle en edición
   const [filtros, setFiltros] = useState(null);       // prestador seleccionado (creación)
   const [conteos, setConteos] = useState(null);
   const [periodo, setPeriodo] = useState(12);
+  // Contrataciones: meses con los que se hizo el último "Calcular" (escala los totales)
+  const [mesesCalc, setMesesCalc] = useState(12);
   const [modalidad, setModalidad] = useState('Cápita');   // Cápita | PGP
   const [fase, setFase] = useState('Tratamiento');
   const [msg, setMsg] = useState('');
@@ -87,7 +91,7 @@ export default function FormNota() {
   }, []);
 
   // Filtros de la tabla de servicios
-  const [fSvc, setFSvc] = useState({ pat: '', est: '', q: '' });
+  const [fSvc, setFSvc] = useState({ pat: '', est: '', cups: '', gpc: '', q: '' });   // + filtros CUPS y Frec.GPC
   const [fMed, setFMed] = useState('');
 
   // ───────────────────── Carga en modo edición ─────────────────────
@@ -98,6 +102,8 @@ export default function FormNota() {
         const d = r.data; const db = d.datos_basicos || {};
         setNt(d);
         setPeriodo(db.periodo_meses || 12);
+        setMesesCalc(db.periodo_meses || 12);
+        setFase(db.fase_atencion || 'Tratamiento');   // fase guardada (si la hay)
         // Normaliza la modalidad guardada ('CÁPITA'/'CAPITA'/'PGP') a las opciones del selector
         setModalidad(/pgp/i.test(db.modalidad_pago || '') ? 'PGP' : 'Cápita');
         setRegimen(db.regimen || '');
@@ -131,9 +137,12 @@ export default function FormNota() {
       const resp = await descargarPoblacionExcel(id);
       const url = window.URL.createObjectURL(new Blob([resp.data]));
       const a = document.createElement('a');
-      // Nombre "NT-RCV_<numero>" (código sin prefijo NT-CV- ni guiones)
-      const num = String(nt?.codigo_nt || id).replace(/^NT-CV-/i, '').replace(/-/g, '');
-      a.href = url; a.download = `NT-RCV_${num}.xlsx`;
+      // Nombre que envía el backend = código de la NT, ej. "NT-RCV-20260001.xlsx";
+      // si no llega, el mismo formato.
+      const cd = resp.headers?.['content-disposition'] || '';
+      const delServidor = cd.match(/filename="?([^";]+)"?/)?.[1];
+      a.href = url;
+      a.download = delServidor || `${nt?.codigo_nt || `NT-${id}`}.xlsx`;
       document.body.appendChild(a); a.click(); a.remove();
       window.URL.revokeObjectURL(url);
     } catch (e) { setMsg(e.response?.data?.message || e.message); }
@@ -259,6 +268,31 @@ export default function FormNota() {
     finally { setProc(false); }
   }
 
+  // ───────────────────── Calcular (vista de Contrataciones) ─────────────────────
+  // Los costos guardados de la NT son ANUALES (12 meses): servicio = pob × frec_anual × tarifa,
+  // medicamento = pob × frec_mensual × 12 × costo. El valor a contratar para N meses es
+  // anual × N / 12 (misma fórmula que en la creación: cumMe × periodo × tarifa).
+  function onCalcular() {
+    setMesesCalc(Number(periodo) || 12);
+  }
+
+  // ───────────────────── Guardar ajustes (vista de Contrataciones) ─────────────────────
+  // Persiste período (meses a contratar) y fase de la NT actual; el backend recalcula
+  // el valor de la NT para ese período. Los servicios/medicamentos se guardan por fila.
+  async function onGuardarAjustes() {
+    setProc(true); setMsg('');
+    try {
+      const r = await guardarAjustesConcertacion(id, { periodo_meses: Number(periodo), fase_atencion: fase });
+      if (r.success) {
+        setMesesCalc(Number(periodo));        // los totales quedan calculados con lo guardado
+        window.alert(`✅ ${r.message}\nPeríodo: ${r.data.periodo_meses} mes(es) · Valor NT: ${cop(r.data.valor_nota_tecnica)}`);
+        detalleNota(id).then(x => x.success && setNt(x.data));
+      } else setMsg(r.message || 'No se pudieron guardar los ajustes.');
+    } catch (e) {
+      setMsg('No se pudieron guardar los ajustes: ' + (e.response?.data?.message || e.message));
+    } finally { setProc(false); }
+  }
+
   async function onEnviarConcertacion() {
     if (!window.confirm('¿Enviar esta NT a concertación? No podrás editar la población luego.')) return;
     setProc(true); setMsg('');
@@ -289,8 +323,10 @@ export default function FormNota() {
   const totalNT = totSvc + totMed;
 
   // En edición el total viene del resumen EN VIVO (lo actualizan las tablas de ítems)
-  const totSvcEd = Number(resumenEd?.valor_total_servicios || 0);
-  const totMedEd = Number(resumenEd?.valor_total_medicamentos || 0);
+  // En Contrataciones se escala el valor anual a los meses calculados (anual × N / 12)
+  const factorMeses = enConcertacion ? mesesCalc / 12 : 1;
+  const totSvcEd = Number(resumenEd?.valor_total_servicios || 0) * factorMeses;
+  const totMedEd = Number(resumenEd?.valor_total_medicamentos || 0) * factorMeses;
   const totSvcView = esEdicion ? totSvcEd : totSvc;
   const totMedView = esEdicion ? totMedEd : totMed;
   const totalView = totSvcView + totMedView;
@@ -299,9 +335,16 @@ export default function FormNota() {
   const svcVis = useMemo(() => svcRows.map((s, i) => ({ ...s, _i: i })).filter(s =>
     (!fSvc.pat || (s.patologia || '').toUpperCase() === fSvc.pat) &&
     (!fSvc.est || (s.estadio || '').toUpperCase() === fSvc.est.toUpperCase()) &&
+    // Filtros por CUPS y Frec.GPC
+    (!fSvc.cups || (s.codigo_cups || '').toLowerCase().includes(fSvc.cups.trim().toLowerCase())) &&
+    (!fSvc.gpc || (s.frec_gpc || '') === fSvc.gpc) &&
     (!fSvc.q || (s.codigo_cups || '').toLowerCase().includes(fSvc.q.toLowerCase()) ||
       (s.descripcion || '').toLowerCase().includes(fSvc.q.toLowerCase()))
   ), [svcRows, fSvc]);
+  // Opciones de los filtros de servicios: valores presentes en la NT
+  const svcEstadios = useMemo(() => ordenarEstadios(svcRows.map(s => s.estadio)), [svcRows]);
+  const svcFrecuencias = useMemo(() => [...new Set(svcRows.map(s => s.frec_gpc).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b, 'es')), [svcRows]);
 
   const medVis = useMemo(() => medRows.map((m, i) => ({ ...m, _i: i })).filter(m =>
     !fMed || (`${m.codigo_cum}${m.nombre}${m.principio_activo}`).toLowerCase().includes(fMed.toLowerCase())
@@ -315,11 +358,16 @@ export default function FormNota() {
     const c = [...rs]; c[i] = { ...c[i], [campo]: Math.max(0, Number(val) || 0) }; return c;
   }), []);
 
-  // La NT es editable mientras no tenga contrato: EN_CREACION, DEVUELTA (en Notas)
-  // y REVISION_PSS, CONCERTADA (ajustes en Concertación). Al asignar contrato
-  // (CONTRATO_ASIGNADO) o estados posteriores, queda SOLO LECTURA.
-  const ntEditable = !soloLectura && (!esEdicion ||
-    ['EN_CREACION', 'DEVUELTA', 'REVISION_PSS', 'CONCERTADA'].includes(nt?.estado));
+  // Bloqueo por ETAPA del ciclo de vida (el backend aplica la misma regla):
+  //   · desde Notas Técnicas RCV → editable solo en ① Proyección (En proyección / Devuelta)
+  //   · desde Concertación       → editable solo en ② Concertación (Enviada / En concertación)
+  // Al avanzar de etapa, la anterior queda en solo lectura.
+  const etapaPantalla = enConcertacion ? 'CONCERTACION' : 'PROYECCION';
+  const ntEditable = !soloLectura && (!esEdicion || EDITABLE_EN[etapaPantalla].includes(nt?.estado));
+  // Con contrato asignado (número registrado o estado de aprobación/posterior)
+  // la NT ya no se modifica: el botón "Actualizar datos" no se renderiza.
+  const tieneContrato = !!String(nt?.datos_basicos?.numero_contrato ?? '').trim() ||
+    ['CONTRATO_ASIGNADO', 'EN_EVALUACION', 'EVALUADA', 'ENVIADO_IPS', 'LIQUIDADA'].includes(nt?.estado);
 
   const cv = pob?.curso_vida || {};
   const est = pob?.estadios || {};
@@ -330,51 +378,57 @@ export default function FormNota() {
 
   return (
     <div>
+      {/* Encabezado de la NT (edición, o creación con prestador elegido). En el paso 1 de
+          "Nueva NT" el título y "Volver" van dentro de la tarjeta de prestadores. */}
+      {(esEdicion || filtros) && (
       <div className="d-flex align-items-center mb-2">
         <h5 className="fw-bold mb-0">
           <i className="fas fa-heart-pulse me-2 text-danger"></i>
-          {esEdicion ? `Editar NT · ${fmtCodigo(nt?.codigo_nt)}` : 'Nueva Nota Técnica RCV'}
-          {esEdicion && nt?.estado ? ` · ${ESTADO_TXT[nt.estado] || nt.estado}` : ''}
+          {esEdicion ? `Editar NT · ${nt?.codigo_nt || ''}` : 'Nueva Nota Técnica RCV'}
+          {esEdicion && nt?.estado ? ` · ${etiquetaEstado(nt.estado)}` : ''}
         </h5>
-        {/* Número de Contrato visible cuando la NT ya fue asignada */}
-        {esEdicion && nt?.datos_basicos?.numero_contrato && (
-          <span className="badge bg-success ms-2" style={{ fontSize: '.78rem' }} title="Número de contrato asignado">
-            <i className="fas fa-file-contract me-1"></i>Contrato: {nt.datos_basicos.numero_contrato}
-          </span>
-        )}
-        {/* Descargar Excel de población (susceptible + objeto) — en vista de NT existente */}
-        {esEdicion && (
-          <button className="btn btn-sm btn-outline-success ms-auto" onClick={onDescargarExcel} disabled={descargando}>
-            {descargando
-              ? <><span className="spinner-border spinner-border-sm me-1"></span>Generando…</>
-              : <><i className="fas fa-file-excel me-1"></i>Descargar NT-RCV (Excel)</>}
+        {/* (El número de contrato ahora se muestra en el campo "N.º Contrato" del formulario) */}
+        <div className="ms-auto d-flex align-items-center gap-2">
+          {/* Acción de cálculo de la NT (antes al final de la fila de condiciones):
+              Contrataciones → Calcular · Proyección → Actualizar datos · Nueva NT → Generar NT */}
+          {enConcertacion ? (
+            <button type="button" className="btn btn-sm btn-warning"
+                    onClick={onCalcular} title={`Calcular el valor para ${periodo} mes(es)`}>
+              <i className="fas fa-calculator me-1"></i>Calcular
+            </button>
+          ) : esEdicion ? (!tieneContrato && (
+            <button type="button" className="btn btn-sm btn-warning"
+                    onClick={onActualizar} disabled={proc || !ntEditable}
+                    title={ntEditable ? 'Actualizar datos' : 'NT en concertación: edición bloqueada'}>
+              <i className="fas fa-rotate me-1"></i>{proc ? '…' : 'Actualizar datos'}
+            </button>
+          )) : filtros && (
+            <button type="button" className="btn btn-sm btn-primary" onClick={onGenerar} disabled={proc}>
+              <i className="fas fa-bolt me-1"></i>{proc ? 'Calculando…' : 'Generar NT'}
+            </button>
+          )}
+          {/* Descargar Excel de población (susceptible + objeto) — en vista de NT existente */}
+          {esEdicion && (
+            <button className="btn btn-sm btn-outline-success" onClick={onDescargarExcel} disabled={descargando}>
+              {descargando
+                ? <><span className="spinner-border spinner-border-sm me-1"></span>Generando…</>
+                : <><i className="fas fa-file-excel me-1"></i>Descargar NT-RCV (Excel)</>}
+            </button>
+          )}
+          <button className="btn btn-sm btn-outline-secondary" onClick={() => navigate(rutaVolver)}>
+            <i className="fas fa-arrow-left me-1"></i>Volver
           </button>
-        )}
-        <button className={`btn btn-sm btn-outline-secondary ${esEdicion ? 'ms-2' : 'ms-auto'}`} onClick={() => navigate('/notas')}>
-          <i className="fas fa-arrow-left me-1"></i>Volver
-        </button>
+        </div>
       </div>
+      )}
 
       {msg && <div className="alert alert-warning py-2" style={{ fontSize: '.8rem' }}>{msg}</div>}
 
-      {/* ═══ PASO 1 (creación): metric-cards de población + tabla de prestadores ═══ */}
+      {/* ═══ PASO 1 (creación): tarjeta de prestadores con el mismo diseño del listado
+              "Notas Técnicas RCV" (título, filtros en una fila, tabla y resumen de población) ═══ */}
       {!esEdicion && !filtros && (
-        <div className="d-flex gap-2 mb-2 flex-wrap">
-          <div className="metric-card">
-            <div className="metric-val text-success">{num(conteosPob?.pendiente)}</div>
-            <div className="metric-lbl">Pendiente por asignar</div>
-          </div>
-          <div className="metric-card">
-            <div className="metric-val text-danger">{num(conteosPob?.asignada)}</div>
-            <div className="metric-lbl">Asignada</div>
-          </div>
-          <div className="metric-card">
-            <div className="metric-val" style={{ color: '#3d4a5c' }}>{num(conteosPob?.total)}</div>
-            <div className="metric-lbl">Registros</div>
-          </div>
-        </div>
+        <TablaPrestadores onCrearNT={onCrearNT} conteos={conteosPob} onVolver={() => navigate('/notas')} />
       )}
-      {!esEdicion && !filtros && <TablaPrestadores onCrearNT={onCrearNT} />}
 
       {/* ═══ FORMULARIO DE LA NT (edición, o tras elegir prestador en creación) ═══ */}
       {(esEdicion || filtros) && (
@@ -400,40 +454,64 @@ export default function FormNota() {
             </div>
           )}
 
-          <div className="row g-1 align-items-end">
-            <div className="col-md-4">
+          {/* ── Fila 1: datos del prestador (solo lectura). 5 + 2 + 2 + 3 (depto + municipio) = 12 ── */}
+          <div className="row g-2">
+            <div className="col-12 col-md-5">
               <label className="form-label">Prestador NT <span className="text-danger">*</span></label>
-              <input type="text" className="form-control nt-ro" readOnly tabIndex={-1}
+              <input type="text" className="form-control nt-ro" readOnly tabIndex={-1} title={prestador.razon_social}
                      value={prestador.razon_social} placeholder="Se completará al generar…" />
             </div>
-            <div className="col-md-2">
-              <label className="form-label">Régimen</label>
-              <input type="text" className="form-control nt-ro" readOnly tabIndex={-1}
-                     value={regimen || '— Según población —'} />
-            </div>
-            <div className="col-md-2">
+            <div className="col-6 col-md-2">
               <label className="form-label">NIT Prestador</label>
               <input type="text" className="form-control nt-ro" readOnly tabIndex={-1} value={prestador.nit} />
             </div>
-            <div className="col-md-2">
+            <div className="col-6 col-md-2">
               <label className="form-label">Código Habilitación</label>
               <input type="text" className="form-control nt-ro" readOnly tabIndex={-1} value={prestador.codigo_habilitacion} />
             </div>
-            <div className="col-md-2">
-              <label className="form-label">Departamento</label>
-              <input type="text" className="form-control nt-ro" readOnly tabIndex={-1} value={prestador.departamento} />
+            {/* Departamento y municipio comparten 3/12 (textos cortos; el completo va en el tooltip) */}
+            <div className="col-12 col-md-3">
+              <div className="row g-2">
+                <div className="col-6">
+                  <label className="form-label">Departamento</label>
+                  <input type="text" className="form-control nt-ro" readOnly tabIndex={-1}
+                         value={prestador.departamento} title={prestador.departamento} />
+                </div>
+                <div className="col-6">
+                  <label className="form-label">Municipio</label>
+                  <input type="text" className="form-control nt-ro" readOnly tabIndex={-1}
+                         value={prestador.municipio} title={prestador.municipio} />
+                </div>
+              </div>
             </div>
-            <div className="col-md-2">
-              <label className="form-label">Municipio</label>
-              <input type="text" className="form-control nt-ro" readOnly tabIndex={-1} value={prestador.municipio} />
+          </div>
+
+          {/* ── Fila 2: condiciones de la NT y del contrato, alineadas con las columnas de la fila 1:
+                 Régimen + Período + Modalidad = 5 (bajo "Prestador NT") · Fase = 2 (bajo "NIT") ·
+                 N.º contrato = 2 (bajo "Código") · Fecha inicio + Fecha fin = 3 (bajo depto + municipio) ── */}
+          <div className="row g-2 align-items-end nt-fila-sep">
+            {/* Régimen abreviado S / C (columna angosta) */}
+            <div className="col-3 col-md-1">
+              <label className="form-label">Régimen</label>
+              <input type="text" className="form-control nt-ro text-center" readOnly tabIndex={-1}
+                     value={regimen ? regimenCorto(regimen) : '—'}
+                     title={regimen ? regimenNombre(regimen) : 'Según población'} />
             </div>
-            <div className="col-md-1">
+            <div className="col-3 col-md-1">
               <label className="form-label">Período (m)</label>
-              <input type="number" min={1} max={12} className="form-control" value={periodo}
-                     disabled={esEdicion}
-                     onChange={e => setPeriodo(Math.min(12, Math.max(1, Number(e.target.value) || 1)))} />
+              {enConcertacion ? (
+                // Contrataciones: número de meses a contratar (1 a 12)
+                <select className="form-select" value={periodo} title="Meses a contratar"
+                        onChange={e => setPeriodo(Number(e.target.value))}>
+                  {Array.from({ length: 12 }, (_, i) => i + 1).map(m => <option key={m} value={m}>{m}</option>)}
+                </select>
+              ) : (
+                <input type="number" min={1} max={12} className="form-control" value={periodo}
+                       disabled={esEdicion}
+                       onChange={e => setPeriodo(Math.min(12, Math.max(1, Number(e.target.value) || 1)))} />
+              )}
             </div>
-            <div className="col-md-2">
+            <div className="col-6 col-md-3">
               <label className="form-label">Modalidad Pago</label>
               {/* Solo Cápita y PGP. Además filtra la población por ModalidadPago. */}
               <select className="form-select" value={modalidad} disabled={esEdicion}
@@ -442,27 +520,34 @@ export default function FormNota() {
                 <option value="PGP">PGP</option>
               </select>
             </div>
-            <div className="col-md-2">
+            <div className="col-6 col-md-2">
               <label className="form-label">Fase Atención</label>
-              <select className="form-select" value={fase} onChange={e => setFase(e.target.value)}>
+              {/* Bloqueado en la vista de Contrataciones */}
+              <select className="form-select" value={fase} onChange={e => setFase(e.target.value)}
+                      disabled={enConcertacion}>
                 <option>Tratamiento</option><option>Promoción</option><option>Prevención</option>
                 <option>Diagnóstico</option><option>Rehabilitación</option>
               </select>
             </div>
-            <div className="col-md-auto">
-              <label className="form-label d-block">&nbsp;</label>
-              {esEdicion ? (
-                <button type="button" className="btn btn-warning fw-bold" style={{ borderRadius: 8 }}
-                        onClick={onActualizar} disabled={proc || !ntEditable}
-                        title={ntEditable ? 'Actualizar datos' : 'NT en concertación: edición bloqueada'}>
-                  <i className="fas fa-rotate me-1"></i>{proc ? '…' : 'Actualizar datos'}
-                </button>
-              ) : (
-                <button type="button" className="btn btn-info fw-bold" style={{ borderRadius: 8 }}
-                        onClick={onGenerar} disabled={proc}>
-                  <i className="fas fa-bolt me-1"></i>{proc ? 'Calculando…' : 'Generar NT'}
-                </button>
-              )}
+            {/* Datos del contrato (solo lectura): se registran al asignar el contrato en Concertación */}
+            <div className="col-6 col-md-2">
+              <label className="form-label">N.º Contrato</label>
+              <input type="text" className="form-control nt-ro" readOnly tabIndex={-1}
+                     value={nt?.datos_basicos?.numero_contrato || ''} placeholder="Sin asignar" />
+            </div>
+            <div className="col-12 col-md-3">
+              <div className="row g-2">
+                <div className="col-6">
+                  <label className="form-label">Fecha inicio</label>
+                  <input type="text" className="form-control nt-ro" readOnly tabIndex={-1}
+                         value={fechaCorta(nt?.datos_basicos?.fecha_inicio)} placeholder="—" />
+                </div>
+                <div className="col-6">
+                  <label className="form-label">Fecha fin</label>
+                  <input type="text" className="form-control nt-ro" readOnly tabIndex={-1}
+                         value={fechaCorta(nt?.datos_basicos?.fecha_fin)} placeholder="—" />
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -508,14 +593,15 @@ export default function FormNota() {
                     <th colSpan={2} className="geo-th">Tipo de Población</th>
                   </tr></thead>
                   <tbody>
+                    {/* Tipo de población: solo Indígena y Otro grupo poblacional (celdas 3-4 vacías) */}
                     <tr><td className="geo-lbl">U1 – Cabecera</td><td className="geo-val">{geo.u1 || 0}</td>
                         <td className="geo-lbl">Indígena</td><td className="geo-val">{tipo.indigena || 0}</td></tr>
                     <tr><td className="geo-lbl">U2 – Centro</td><td className="geo-val">{geo.u2 || 0}</td>
-                        <td className="geo-lbl">Discapacitada</td><td className="geo-val">{tipo.discapacitada || 0}</td></tr>
+                        <td className="geo-lbl">Otro grupo poblacional</td><td className="geo-val">{tipo.otro_grupo || 0}</td></tr>
                     <tr><td className="geo-lbl">R1 – Resto Rural</td><td className="geo-val">{geo.r1 || 0}</td>
-                        <td className="geo-lbl">Afrodescendiente</td><td className="geo-val">{tipo.afrodescendiente || 0}</td></tr>
+                        <td colSpan={2}></td></tr>
                     <tr><td className="geo-lbl">R2 – Disperso</td><td className="geo-val">{geo.r2 || 0}</td>
-                        <td className="geo-lbl">No Indígena</td><td className="geo-val">{tipo.no_indigena || 0}</td></tr>
+                        <td colSpan={2}></td></tr>
                   </tbody>
                 </table>
                 <table className="table table-bordered geo-tbl mb-0" style={{ borderTop: '2px solid #3d4a5c' }}>
@@ -553,6 +639,10 @@ export default function FormNota() {
                   <span style={{ fontSize: '.78rem', color: '#6c757d' }}>TOTAL NT</span>
                   <span className="fw-bold" style={{ fontSize: '1.3rem', color: '#198754' }}>{cop(totalView)}</span>
                 </div>
+                {enConcertacion && (
+                  <span className="text-muted" style={{ fontSize: '.7rem' }}>
+                    <i className="fas fa-calendar-days me-1"></i>Calculado para {mesesCalc} {mesesCalc === 1 ? 'mes' : 'meses'}
+                  </span>)}
               </div>
             </div>
           </div>
@@ -601,10 +691,12 @@ export default function FormNota() {
           <div className="px-3 pb-3">
             {/* Se mantienen montadas con display:none para no perder datos al cambiar de pestaña */}
             <div style={{ display: tab === 'svc' ? 'block' : 'none' }}>
-              <TablaServiciosNT idNt={nt.id} editable={ntEditable} onResumen={onResumenEd} />
+              {/* En la vista de Contrataciones la tabla muestra "Asignar tarifa" en lugar de "Agregar tecnología" */}
+              <TablaServiciosNT idNt={nt.id} editable={ntEditable} onResumen={onResumenEd} enConcertacion={enConcertacion} />
             </div>
             <div style={{ display: tab === 'med' ? 'block' : 'none' }}>
-              <TablaMedicamentosNT idNt={nt.id} editable={ntEditable} onResumen={onResumenEd} />
+              {/* Medicamentos: se editan solo en ① Proyección; en Concertación quedan en solo lectura */}
+              <TablaMedicamentosNT idNt={nt.id} editable={ntEditable && !enConcertacion} onResumen={onResumenEd} />
             </div>
             <div style={{ display: tab === 'sus' ? 'block' : 'none' }}>
               <TablaPoblacionNT idNt={nt.id} tipo="sus" onConteos={onConteosSus} />
@@ -638,12 +730,25 @@ export default function FormNota() {
                 <select className="form-select form-select-sm w-auto" value={fSvc.pat} onChange={e => setFSvc({ ...fSvc, pat: e.target.value })}>
                   <option value="">Todas las patologías</option><option value="DM">DM</option><option value="HTA">HTA</option><option value="MIXTOS">MIXTOS</option>
                 </select>
+                {/* Filtros por ESTADIO, CUPS y Frec.GPC (a la derecha de la patología) */}
+                <select className="form-select form-select-sm w-auto" value={fSvc.est} onChange={e => setFSvc({ ...fSvc, est: e.target.value })} aria-label="Estadio">
+                  <option value="">Estadio: todos</option>
+                  {svcEstadios.map(e => <option key={e} value={e}>{e}</option>)}
+                </select>
+                <input type="text" className="form-control form-control-sm" placeholder="CUPS" style={{ width: 110 }}
+                       value={fSvc.cups || ''} onChange={e => setFSvc({ ...fSvc, cups: e.target.value })} aria-label="Código CUPS" />
+                <select className="form-select form-select-sm w-auto" value={fSvc.gpc || ''} onChange={e => setFSvc({ ...fSvc, gpc: e.target.value })} aria-label="Frecuencia GPC">
+                  <option value="">Frec.GPC: todas</option>
+                  {svcFrecuencias.map(g => <option key={g} value={g}>{g}</option>)}
+                </select>
                 <input type="text" className="form-control form-control-sm" placeholder="🔍 CUPS o descripción…"
                        style={{ maxWidth: 220 }} value={fSvc.q} onChange={e => setFSvc({ ...fSvc, q: e.target.value })} />
-                <button className="btn btn-xs btn-outline-secondary" onClick={() => setFSvc({ pat: '', est: '', q: '' })}>Limpiar</button>
-                <span className="ms-auto small text-muted">{svcVis.length} filas</span>
+                <button className="btn btn-xs btn-outline-secondary" onClick={() => setFSvc({ pat: '', est: '', cups: '', gpc: '', q: '' })}>Limpiar</button>
+                {/* Total de filas mostradas (con los filtros de patología y búsqueda aplicados) */}
+                <TotalFilas total={svcVis.length} />
               </div>
-              <div className="tbl-scroll">
+              {/* Alto FIJO (tabla-scroll, el mismo en todas las tablas): igual con pocas o muchas filas; scroll interno y encabezado fijo */}
+              <div className="tbl-scroll tabla-scroll">
                 <table className="table table-bordered s-tbl" style={{ minWidth: 1080 }}>
                   <thead><tr>
                     <th>PAT</th><th>ESTADIO</th><th>CUPS</th><th>Servicio / Tecnología</th><th>Agrupador</th>
@@ -680,9 +785,11 @@ export default function FormNota() {
                 <input type="text" className="form-control form-control-sm" placeholder="🔍 CUM, nombre, principio activo…"
                        style={{ maxWidth: 280 }} value={fMed} onChange={e => setFMed(e.target.value)} />
                 <button className="btn btn-xs btn-outline-secondary" onClick={() => setFMed('')}>Limpiar</button>
-                <span className="ms-auto small text-muted">{medVis.length} filas</span>
+                {/* Total de filas mostradas (con la búsqueda aplicada) */}
+                <TotalFilas total={medVis.length} />
               </div>
-              <div className="tbl-scroll">
+              {/* Alto FIJO (tabla-scroll, el mismo en todas las tablas): mismo alto que la pestaña de servicios */}
+              <div className="tbl-scroll tabla-scroll">
                 <table className="table table-bordered s-tbl" style={{ minWidth: 985 }}>
                   <thead><tr>
                     <th>Cód. CUM</th><th>Nombre</th><th>Principio Activo</th><th>Concentración</th><th>Vía</th>
@@ -711,8 +818,11 @@ export default function FormNota() {
             </>)}
 
             {/* TAB POBLACIÓN SUSCEPTIBLE */}
-            {tab === 'sus' && (
-              <div className="tbl-scroll mt-2">
+            {/* Alto FIJO (tabla-scroll, el mismo en todas las tablas): mismo alto que las demás pestañas */}
+            {tab === 'sus' && (<>
+              {/* Barra con el total de filas (misma ubicación que en las pestañas de servicios y medicamentos) */}
+              <div className="d-flex py-2 align-items-center"><TotalFilas total={pobSus.length} /></div>
+              <div className="tbl-scroll tabla-scroll">
                 <table className="table table-hover s-tbl mb-0" style={{ minWidth: 1080 }}>
                   <thead><tr>
                     <th>Tipo</th><th>Identificación</th><th>Sexo</th><th>Fec. Nacimiento</th><th>Cód. Hab.</th>
@@ -725,17 +835,20 @@ export default function FormNota() {
                       : pobSus.map((r, i) => (<tr key={i}>
                         <td>{r.tipo}</td><td>{r.identificacion}</td><td>{r.sexo}</td><td>{r.fecha_nacimiento}</td>
                         <td>{r.codigo_habilitacion}</td><td>{r.ips_primaria}</td><td>{r.departamento}</td>
-                        <td>{r.municipio}</td><td>{r.regimen}</td><td>{r.patologia}</td>
+                        <td>{r.municipio}</td><td className="text-center"><Regimen valor={r.regimen} /></td><td>{r.patologia}</td>
                         <td>{r.resultado_creatinina}</td><td>{r.fecha_creatinina}</td><td>{r.tfg}</td><td>{r.estadio}</td>
                       </tr>))}
                   </tbody>
                 </table>
               </div>
-            )}
+            </>)}
 
             {/* TAB POBLACIÓN OBJETO */}
-            {tab === 'obj' && (
-              <div className="tbl-scroll mt-2">
+            {/* Alto FIJO (tabla-scroll, el mismo en todas las tablas): mismo alto que las demás pestañas */}
+            {tab === 'obj' && (<>
+              {/* Barra con el total de filas (misma ubicación que en las demás pestañas) */}
+              <div className="d-flex py-2 align-items-center"><TotalFilas total={pobObj.length} /></div>
+              <div className="tbl-scroll tabla-scroll">
                 <table className="table table-hover s-tbl mb-0" style={{ minWidth: 780 }}>
                   <thead><tr>
                     <th>Tipo</th><th>Identificación</th><th>Sexo</th><th>Fec. Nacimiento</th><th>Cód. Hab.</th>
@@ -747,12 +860,12 @@ export default function FormNota() {
                       : pobObj.map((r, i) => (<tr key={i}>
                         <td>{r.tipo}</td><td>{r.identificacion}</td><td>{r.sexo}</td><td>{String(r.fecha_nacimiento || '')}</td>
                         <td>{r.codigo_habilitacion}</td><td>{r.ips_primaria}</td><td>{r.departamento}</td>
-                        <td>{r.municipio}</td><td>{r.regimen}</td><td>{r.estado}</td>
+                        <td>{r.municipio}</td><td className="text-center"><Regimen valor={r.regimen} /></td><td>{r.estado}</td>
                       </tr>))}
                   </tbody>
                 </table>
               </div>
-            )}
+            </>)}
           </div>
         </div>
       )}
@@ -760,14 +873,25 @@ export default function FormNota() {
       {/* ═══ BARRA SUBMIT ═══ */}
       <div className="sbar">
         <div className="text-dark small">
-          <i className="fas fa-calculator me-1"></i>Valor NT: <strong className="text-danger">{cop(totalView)}</strong>
+          <i className="fas fa-calculator me-1"></i>Valor NT{enConcertacion ? ` (${mesesCalc} ${mesesCalc === 1 ? 'mes' : 'meses'})` : ''}:{' '}
+          <strong className="text-danger">{cop(totalView)}</strong>
         </div>
         <div className="ms-auto d-flex gap-2">
-          <button className="btn btn-sm btn-outline-secondary" onClick={() => navigate('/notas')}>
+          <button className="btn btn-sm btn-outline-secondary" onClick={() => navigate(rutaVolver)}>
             <i className="fas fa-xmark me-1"></i>Cancelar
           </button>
+          {/* Contrataciones: guardar los ajustes de la NT (solo mientras está pendiente, sin contrato) */}
+          {/* Sin estilo en línea: el radio y el color #5F9EA0 vienen del tema (sontec.css) */}
+          {enConcertacion && ntEditable && (
+            <button className="btn btn-sm btn-success fw-bold"
+                    onClick={onGuardarAjustes} disabled={proc} title="Guardar período y fase de la NT">
+              {proc ? <><span className="spinner-border spinner-border-sm me-1"></span>Guardando…</>
+                    : <><i className="fas fa-floppy-disk me-1"></i>Guardar ajustes</>}
+            </button>
+          )}
           {esEdicion ? (
-            !soloLectura && ['EN_CREACION', 'DEVUELTA'].includes(nt?.estado) && (
+            // "Enviar a concertación" es del rol de Proyección: no se muestra en la vista de Contrataciones
+            !soloLectura && !enConcertacion && ['EN_CREACION', 'DEVUELTA'].includes(nt?.estado) && (
               <button className="btn btn-success flex-fill fw-bold" onClick={onEnviarConcertacion} disabled={proc}>
                 <i className="fas fa-paper-plane me-1"></i>Enviar a concertación
               </button>
@@ -808,8 +932,7 @@ function construirPobDesdeDetalle(d) {
     totales: { total: db.pob_total, susceptible: db.pob_susceptible, objeto: db.pob_objeto,
       estudiada: db.pob_estudiada, sin_estudio: db.pob_sin_estudio },
     geo: { u1: db.pob_u1_cabecera, u2: db.pob_u2_centro, r1: db.pob_r1_rural, r2: db.pob_r2_disperso },
-    tipo: { indigena: db.pob_indigena, discapacitada: db.pob_discapacitada,
-      afrodescendiente: db.pob_afrodescendiente, no_indigena: db.pob_no_indigena },
+    tipo: { indigena: db.pob_indigena, otro_grupo: db.pob_otro_grupo },
     sexo: { femenino: db.pob_femenino || 0, masculino: db.pob_masculino || 0 },
     curso_vida: cv, estadios: est,
   };

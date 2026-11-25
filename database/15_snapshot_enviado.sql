@@ -1,5 +1,5 @@
 -- ============================================================================
--- SONTEC-RCV · Versión ENVIADA de la NT (snapshot al enviar a concertación)
+-- SONTEC · Versión ENVIADA de la NT (snapshot al enviar a concertación)
 -- ----------------------------------------------------------------------------
 -- Guarda una copia (JSON) de la NT tal como se envió a concertación, para poder
 -- consultarla aunque luego se le hagan AJUSTES en concertación (versión

@@ -1,0 +1,290 @@
+import { useState, useEffect } from 'react';
+import {
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LabelList,
+} from 'recharts';
+import { getDepartamentos, getMunicipios, getPrestadores, getGraficasPoblacion } from '../../api/notas';
+import { regimenCorto } from '../../utils/regimen';
+import Kpi from '../../components/Kpi';
+
+/* ── Colores de las gráficas tomados del tema (sontec.css), igual que en el Dashboard:
+      color principal #5F9EA0 para la serie y la población asignada; rojo de estado para la pendiente ── */
+const C = {
+  serie: '#5F9EA0',       // serie única (conteos)
+  asignada: '#5F9EA0',    // categórica 1
+  pendiente: '#d03b3b',   // categórica 2 (mismo rojo de «Pob. pendiente»)
+  grid: '#e7f0f1', eje: '#d7e7e7', muted: '#71717a',
+  tinta: '#18181b', tinta2: '#52525b', superficie: '#ffffff',
+};
+const nf = (n) => Number(n || 0).toLocaleString('es-CO');
+const pct = (a, t) => (t ? ((a / t) * 100).toFixed(1).replace('.', ',') + '%' : '—');
+const ejeTick = { fontSize: 11, fill: C.muted };
+const cursorBarra = { fill: 'rgba(95,158,160,.08)' };
+
+// Tooltip con tinta de texto (nunca el color de la serie) y muestra del color al lado
+function TooltipPob({ active, payload, label }) {
+  if (!active || !payload?.length) return null;
+  const total = payload.reduce((s, p) => s + (Number(p.value) || 0), 0);
+  return (
+    <div style={{ background: C.superficie, border: `1px solid ${C.serie}`, borderRadius: 5,
+                  padding: '6px 10px', fontSize: 12, boxShadow: '0 4px 12px rgba(24,24,27,.06)' }}>
+      <div style={{ color: C.tinta, fontWeight: 600, marginBottom: 2 }}>{label}</div>
+      {payload.map(p => (
+        <div key={p.dataKey} style={{ color: C.tinta2, display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span style={{ width: 8, height: 8, borderRadius: 2, background: p.color || p.fill, display: 'inline-block' }}></span>
+          {p.name}: <strong style={{ color: C.tinta }}>{nf(p.value)}</strong>
+        </div>
+      ))}
+      {payload.length > 1 && <div style={{ color: C.tinta2, marginTop: 2 }}>Total: <strong style={{ color: C.tinta }}>{nf(total)}</strong></div>}
+    </div>
+  );
+}
+
+// Tarjeta de gráfica (mismo estilo que el Dashboard): encabezado con título, subtítulo, leyenda
+// y selector Gráfica / Tabla (vista accesible de los datos); cuerpo con la gráfica o la tabla.
+function TarjetaGrafica({ titulo, subtitulo, filas, columnas, children, alto = 240, leyenda }) {
+  const [tabla, setTabla] = useState(false);
+  const vacio = !filas || filas.length === 0;
+  return (
+    <div className="card graf h-100">
+      <div className="graf-encab">
+        <div className="min-w-0">
+          <div className="graf-titulo">{titulo}</div>
+          {subtitulo && <div className="graf-desc">{subtitulo}</div>}
+          {/* Leyenda (para 2+ series): muestra de color + texto en tinta */}
+          {leyenda && !vacio && (
+            <div className="graf-leyenda-linea">
+              {leyenda.map(l => (
+                <span key={l.t}><span className="graf-muestra" style={{ background: l.c }}></span>{l.t}</span>))}
+            </div>
+          )}
+        </div>
+        {!vacio && (
+          <div className="btn-group btn-group-sm ms-auto graf-vista">
+            <button className={`btn ${!tabla ? 'btn-secondary' : 'btn-outline-secondary'}`} onClick={() => setTabla(false)} title="Ver gráfica">
+              <i className="fas fa-chart-column"></i></button>
+            <button className={`btn ${tabla ? 'btn-secondary' : 'btn-outline-secondary'}`} onClick={() => setTabla(true)} title="Ver tabla">
+              <i className="fas fa-table"></i></button>
+          </div>
+        )}
+      </div>
+      <div className="graf-cuerpo">
+        {vacio ? <div className="graf-vacio"><i className="fas fa-chart-simple"></i>Sin datos para mostrar</div>
+          : tabla ? (
+            <div className="tbl-scroll" style={{ maxHeight: alto }}>
+              <table className="table s-tbl mb-0">
+                <thead><tr>{columnas.map(c => <th key={c.k} className={c.num ? 'text-end' : ''}>{c.t}</th>)}</tr></thead>
+                <tbody>{filas.map((f, i) => (
+                  <tr key={i}>{columnas.map(c => (
+                    <td key={c.k} className={c.num ? 'text-end' : ''} style={c.num ? { fontVariantNumeric: 'tabular-nums' } : undefined}>
+                      {c.num ? nf(f[c.k]) : f[c.k]}</td>))}</tr>))}
+                </tbody>
+              </table>
+            </div>
+          ) : <ResponsiveContainer width="100%" height={alto}>{children}</ResponsiveContainer>}
+      </div>
+    </div>
+  );
+}
+
+// Columnas verticales de una sola serie (valor en la punta).
+// «...tam» reenvía al BarChart el ancho/alto que inyecta ResponsiveContainer; sin eso la
+// gráfica no tenía tamaño y quedaba en blanco.
+function Columnas({ data, nombre = 'Personas', ...tam }) {
+  return (
+    <BarChart {...tam} data={data} margin={{ top: 18, right: 8, left: 0, bottom: 0 }}>
+      <CartesianGrid vertical={false} stroke={C.grid} />
+      <XAxis dataKey="k" tick={{ ...ejeTick, fill: C.tinta2 }} tickLine={false} axisLine={{ stroke: C.eje }} interval={0} />
+      <YAxis tick={ejeTick} tickLine={false} axisLine={false} allowDecimals={false} width={36} />
+      <Tooltip content={<TooltipPob />} cursor={cursorBarra} />
+      <Bar dataKey="n" name={nombre} fill={C.serie} maxBarSize={32} radius={[4, 4, 0, 0]}>
+        <LabelList dataKey="n" position="top" formatter={nf} style={{ fontSize: 11, fill: C.tinta, fontWeight: 600 }} />
+      </Bar>
+    </BarChart>
+  );
+}
+
+// Barras horizontales de una sola serie (para etiquetas largas); «...tam» igual que en Columnas
+function Barras({ data, nombre = 'Personas', anchoEtiqueta = 140, ...tam }) {
+  return (
+    <BarChart {...tam} data={data} layout="vertical" margin={{ top: 0, right: 40, left: 0, bottom: 0 }}>
+      <CartesianGrid horizontal={false} stroke={C.grid} />
+      <XAxis type="number" tick={ejeTick} tickLine={false} axisLine={false} allowDecimals={false} />
+      <YAxis type="category" dataKey="k" tick={{ ...ejeTick, fontSize: 12, fill: C.tinta2 }} tickLine={false}
+             axisLine={{ stroke: C.eje }} width={anchoEtiqueta} interval={0} />
+      <Tooltip content={<TooltipPob />} cursor={cursorBarra} />
+      <Bar dataKey="n" name={nombre} fill={C.serie} maxBarSize={20} radius={[0, 4, 4, 0]}>
+        <LabelList dataKey="n" position="right" formatter={nf} style={{ fontSize: 11, fill: C.tinta, fontWeight: 600 }} />
+      </Bar>
+    </BarChart>
+  );
+}
+
+const colsN = (t) => [{ k: 'k', t }, { k: 'n', t: 'Personas', num: true }];
+
+// Módulo Gráficas de población: distribución de la población susceptible.
+export default function GraficasPoblacion() {
+  const [deptos, setDeptos] = useState([]);
+  const [muns, setMuns] = useState([]);
+  const [prestadores, setPrestadores] = useState([]);
+  const [f, setF] = useState({ depto: '', mun: '', cod: '', regimen: '' });
+  const [d, setD] = useState(null);
+  const [cargando, setCargando] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => { getDepartamentos().then(r => r.success && setDeptos(r.data)); }, []);
+  useEffect(() => { if (f.depto) getMunicipios(f.depto).then(r => r.success && setMuns(r.data)); else setMuns([]); }, [f.depto]);
+  useEffect(() => { getPrestadores(f.depto, f.mun).then(r => r.success && setPrestadores(r.data)); }, [f.depto, f.mun]);
+
+  // Recalcula las gráficas al cambiar cualquier filtro
+  useEffect(() => {
+    const params = {};
+    Object.entries(f).forEach(([k, v]) => { if (v) params[k] = v; });
+    setCargando(true); setError('');
+    getGraficasPoblacion(params)
+      .then(r => r.success ? setD(r.data) : setError(r.message))
+      .catch(e => setError(e.response?.data?.message || e.message))
+      .finally(() => setCargando(false));
+  }, [f]);
+
+  const t = d?.totales || { total: 0, asignada: 0, pendiente: 0 };
+  // Régimen abreviado (S / C) para la gráfica y su tabla
+  const regimenAbreviado = (d?.por_regimen || []).map(x => ({ ...x, k: regimenCorto(x.k) }));
+  const hayFiltros = Object.values(f).some(Boolean);
+
+  return (
+    <div>
+      {/* Encabezado de la página (mismo estilo que el Dashboard) */}
+      <div className="pag-encab">
+        <div>
+          <h5 className="fw-bold mb-0"><i className="fas fa-chart-column me-2 text-secondary"></i>Gráficas de población</h5>
+          <div className="pag-sub">Distribución de la población susceptible por patología, estadio, curso de vida, sexo, régimen y municipio</div>
+        </div>
+        {cargando && <div className="pag-fecha"><i className="fas fa-spinner fa-spin me-1"></i>Actualizando…</div>}
+      </div>
+
+      {/* Filtros en una sola fila, con su etiqueta encima */}
+      <div className="card p-3 mb-3">
+        <div className="row g-2 align-items-end">
+          <div className="col-12 col-sm-6 col-lg">
+            <label className="filtros-lbl">Departamento</label>
+            <select className="form-select form-select-sm" value={f.depto}
+                onChange={e => setF({ ...f, depto: e.target.value, mun: '', cod: '' })}>
+              <option value="">Todos</option>
+              {deptos.map(x => <option key={x} value={x}>{x}</option>)}
+            </select>
+          </div>
+          <div className="col-12 col-sm-6 col-lg">
+            <label className="filtros-lbl">Municipio</label>
+            <select className="form-select form-select-sm" value={f.mun}
+                onChange={e => setF({ ...f, mun: e.target.value, cod: '' })}>
+              <option value="">Todos</option>
+              {muns.map(x => <option key={x} value={x}>{x}</option>)}
+            </select>
+          </div>
+          <div className="col-12 col-sm-8 col-lg">
+            <label className="filtros-lbl">Prestador</label>
+            <select className="form-select form-select-sm" value={f.cod}
+                onChange={e => setF({ ...f, cod: e.target.value })}>
+              <option value="">Todos</option>
+              {prestadores.map(p => <option key={p.cod_habilitacion} value={p.cod_habilitacion}>{p.cod_habilitacion} - {p.razon_social}</option>)}
+            </select>
+          </div>
+          {/* Régimen S / C: solo el ancho necesario (el resto de filtros se reparte el espacio) */}
+          <div className="col-auto">
+            <label className="filtros-lbl">Régimen</label>
+            <select className="form-select form-select-sm" style={{ width: 120 }} value={f.regimen}
+                onChange={e => setF({ ...f, regimen: e.target.value })}>
+              <option value="">Todos</option>
+              {/* Se muestra S / C; el valor enviado al backend no cambia */}
+              <option value="Subsidiado">S</option><option value="Contributivo">C</option>
+            </select>
+          </div>
+          {hayFiltros && (
+            <div className="col-auto"><button className="btn btn-sm btn-outline-secondary"
+                onClick={() => setF({ depto: '', mun: '', cod: '', regimen: '' })}>
+              <i className="fas fa-eraser me-1"></i>Limpiar</button></div>
+          )}
+        </div>
+      </div>
+
+      {error && <div className="alert alert-warning py-2" style={{ fontSize: '.8rem' }}>{error}</div>}
+
+      {d && (<>
+        {/* Indicadores: etiqueta a la izquierda y valor a la derecha (componente Kpi, igual que el Dashboard) */}
+        <div className="row g-2 mb-3">
+          <div className="col-6 col-md-3">
+            <Kpi icono="fa-users" etiqueta="Población susceptible" valor={nf(t.total)} ayuda="Registros en la base" />
+          </div>
+          <div className="col-6 col-md-3">
+            <Kpi icono="fa-user-check" etiqueta="Asignada a NT" valor={nf(t.asignada)} claseValor="text-success"
+                 ayuda="Con prestador asignado" />
+          </div>
+          <div className="col-6 col-md-3">
+            <Kpi icono="fa-user-clock" etiqueta="Pendiente por asignar" valor={nf(t.pendiente)} claseValor="text-danger"
+                 ayuda="Sin prestador asignado" />
+          </div>
+          <div className="col-6 col-md-3">
+            <Kpi icono="fa-percent" etiqueta="Porcentaje asignado" valor={pct(t.asignada, t.total)}
+                 ayuda="Asignada / susceptible" />
+          </div>
+        </div>
+
+        <div className="row g-3">
+          {/* Patología: asignada vs pendiente (apilada, 2 series → leyenda) */}
+          <div className="col-md-6">
+            <TarjetaGrafica titulo="Por patología" subtitulo="Asignada vs pendiente por asignar"
+              leyenda={[{ t: 'Asignada', c: C.asignada }, { t: 'Pendiente', c: C.pendiente }]}
+              filas={d.por_patologia}
+              columnas={[{ k: 'k', t: 'Patología' }, { k: 'asignada', t: 'Asignada', num: true }, { k: 'pendiente', t: 'Pendiente', num: true }]}>
+              <BarChart data={d.por_patologia} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                <CartesianGrid vertical={false} stroke={C.grid} />
+                <XAxis dataKey="k" tick={{ ...ejeTick, fill: C.tinta2 }} tickLine={false} axisLine={{ stroke: C.eje }} />
+                <YAxis tick={ejeTick} tickLine={false} axisLine={false} allowDecimals={false} width={36} />
+                <Tooltip content={<TooltipPob />} cursor={cursorBarra} />
+                <Bar dataKey="asignada" name="Asignada" stackId="p" fill={C.asignada} maxBarSize={32}
+                     stroke={C.superficie} strokeWidth={2} />
+                <Bar dataKey="pendiente" name="Pendiente" stackId="p" fill={C.pendiente} maxBarSize={32}
+                     stroke={C.superficie} strokeWidth={2} radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </TarjetaGrafica>
+          </div>
+
+          <div className="col-md-6">
+            <TarjetaGrafica titulo="Por estadio ERC" subtitulo="Enfermedad renal crónica"
+              filas={d.por_estadio} columnas={colsN('Estadio')}>
+              <Columnas data={d.por_estadio} />
+            </TarjetaGrafica>
+          </div>
+
+          <div className="col-md-6">
+            <TarjetaGrafica titulo="Por curso de vida" subtitulo="Grupos de edad" filas={d.por_curso_vida} columnas={colsN('Curso de vida')} alto={200}>
+              <Barras data={d.por_curso_vida} anchoEtiqueta={150} />
+            </TarjetaGrafica>
+          </div>
+
+          <div className="col-md-3">
+            <TarjetaGrafica titulo="Por sexo" subtitulo="Femenino y masculino"filas={d.por_sexo} columnas={colsN('Sexo')} alto={200}>
+              <Columnas data={d.por_sexo} />
+            </TarjetaGrafica>
+          </div>
+
+          <div className="col-md-3">
+            {/* Régimen abreviado S / C (igual que en las tablas); el nombre completo va en el subtítulo */}
+            <TarjetaGrafica titulo="Por régimen" subtitulo="S = Subsidiado · C = Contributivo"
+              filas={regimenAbreviado} columnas={colsN('Régimen')} alto={200}>
+              <Columnas data={regimenAbreviado} />
+            </TarjetaGrafica>
+          </div>
+
+          <div className="col-12">
+            <TarjetaGrafica titulo="Por municipio" subtitulo="Los 10 con más población susceptible"
+              filas={d.por_municipio} columnas={colsN('Municipio')}
+              alto={Math.max(120, (d.por_municipio?.length || 0) * 34 + 30)}>
+              <Barras data={d.por_municipio} anchoEtiqueta={160} />
+            </TarjetaGrafica>
+          </div>
+        </div>
+      </>)}
+    </div>
+  );
+}

@@ -1,5 +1,6 @@
 """Endpoints de la Nota Técnica NT-RCV (listado, detalle, generar, actualizar)."""
 from fastapi import APIRouter, Depends
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
@@ -8,6 +9,7 @@ from app.core.responses import ok
 from app.repositories.nota_tecnica_repository import NotaTecnicaRepository
 from app.repositories.poblacion_repository import PoblacionRepository
 from app.services.nota_tecnica_service import NotaTecnicaService
+from app.services.plantilla_nt_service import listar_plantillas, ruta_plantilla, tipo_mime
 from app.schemas.nota_tecnica import GenerarIn, ActualizarIn, PreviewIn
 
 router = APIRouter(prefix="/api/notas", tags=["Notas Técnicas"])
@@ -43,12 +45,34 @@ def notas_de_prestador(id_prestador: int, anio: int | None = None, db: Session =
     return ok(data, "Notas técnicas del prestador.")
 
 
-@router.get("/{id_nt}", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
+# Deben declararse ANTES de "/{id_nt}" para que "plantillas" no se tome como id.
+@router.get("/plantillas", dependencies=[Depends(require_permiso("plantillas_nt", "ver"))])
+def listar_plantillas_nt():
+    """Plantillas Excel de NT disponibles, con su fecha de última modificación."""
+    return ok(listar_plantillas(), "Plantillas de nota técnica.")
+
+
+@router.get("/plantillas/{nombre}", dependencies=[Depends(require_permiso("plantillas_nt", "ver"))])
+def descargar_plantilla_nt(nombre: str):
+    """Descarga una plantilla Excel de NT por su nombre de archivo."""
+    ruta = ruta_plantilla(nombre)
+    return FileResponse(ruta, filename=ruta.name, media_type=tipo_mime(ruta))
+
+
+# Ver una NT: también lo puede hacer quien tiene Concertación (botón "Revisar" de su bandeja)
+@router.get("/{id_nt}", dependencies=[Depends(require_permiso("nt_cv", "ver", tambien=("concertacion",)))])
 def detalle(id_nt: int, db: Session = Depends(get_db)):
     nt = NotaTecnicaRepository(db).por_id_detalle(id_nt)
     if not nt:
         return ok(None, "NT no encontrada.", 404)
     return ok(nt, "Detalle de NT.")
+
+
+# Observaciones de las devoluciones hechas desde Concertación (solo lectura, para Notas Técnicas RCV)
+@router.get("/{id_nt}/devoluciones", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
+def devoluciones(id_nt: int, db: Session = Depends(get_db)):
+    """Historial de devoluciones de la NT: observaciones, usuario y fecha (la más reciente primero)."""
+    return ok(NotaTecnicaRepository(db).devoluciones(id_nt), "Observaciones de devolución.")
 
 
 @router.get("/prestador/{cod}", dependencies=[Depends(require_permiso("nt_cv", "ver"))])

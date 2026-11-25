@@ -4,6 +4,7 @@ Lee el Excel con openpyxl, mapea los encabezados a las columnas reales y
 inserta las filas creando un registro en base_cargas. No recrea tablas.
 """
 import io
+import re
 import unicodedata
 from datetime import datetime, date
 
@@ -12,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.responses import ErrorNegocio
 from app.repositories.admin_repository import AdminRepository
-from app.services import auditoria_service
+from app.services import auditoria_service, geo_catalogo
 
 
 def _norm(h: str) -> str:
@@ -165,6 +166,47 @@ ETIQUETA_BASENT = {
 }
 
 
+# ═══════════════════ POBLACIÓN OBJETO: estructura ESTRICTA de 18 columnas ═══════════════════
+# Hoja esperada del Excel (se escribe tal cual la usa el archivo fuente, "POBLACÓN" sin I).
+# También se acepta "BASE POBLACIÓN OBJETO" y, si el libro tiene una sola hoja, esa hoja.
+OBJ_HOJA = "BASE POBLACÓN OBJETO"
+# (encabezado EXACTO del archivo, columna REAL en base_pob_objeto), en el orden obligatorio
+OBJ_COLUMNAS = [
+    ("CODIGO SIRIS", "codigoSiris"),
+    ("TIPO DOCUMENTO", "tipo_id"),
+    ("IDENTIFICACION", "identificacion"),
+    ("nombre_completo", "nombre_completo"),
+    ("SEXO", "genero"),
+    ("FECHA NACIMIENTO", "fecha_nacimiento"),
+    ("EDAD", "edad"),
+    ("AREA DE RESIDENCIA", "zona"),
+    ("TIPO DE POBLACION", "tipo_poblacion"),
+    ("TELEFONO", "telefono"),
+    ("NIT", "nit_prestador"),
+    ("CODIGO HABILITACION", "cod_habilitacion"),
+    ("IPS PRIMARIA", "razon_social"),
+    ("DEPARTAMENTO", "departamento"),
+    ("MUNICIPIO", "municipio"),
+    ("DIRECCION", "direccion"),
+    ("REGIMEN", "regimen"),
+    ("ESTADO", "estado"),
+]
+OBJ_ENCABEZADOS = [e for e, _ in OBJ_COLUMNAS]
+OBJ_ETIQUETA = {c: e for e, c in OBJ_COLUMNAS}          # columna real → encabezado (para el reporte)
+OBJ_OPCIONALES = {"telefono", "direccion"}             # las demás 16 son obligatorias
+# Longitud máxima de cada columna de texto en base_pob_objeto (evita errores al insertar)
+OBJ_MAXLEN = {"codigoSiris": 15, "tipo_id": 5, "identificacion": 25, "nombre_completo": 250,
+              "zona": 5, "tipo_poblacion": 120, "telefono": 30, "nit_prestador": 20,
+              "cod_habilitacion": 25, "razon_social": 250, "departamento": 100, "municipio": 100,
+              "direccion": 250, "estado": 30}
+# Listas cerradas: coincidencia EXACTA (con trim; respeta mayúsculas y tildes)
+OBJ_SEXO = {"F", "M"}
+OBJ_AREA = {"R1", "R2", "U1", "U2"}
+OBJ_TIPO_POBLACION = {"Comunidades indígenas", "Otro grupo poblacional"}
+OBJ_REGIMEN = {"S": "Subsidiado", "C": "Contributivo"}   # el archivo trae S/C; se guarda el nombre completo
+OBJ_FECHA_RE = re.compile(r"(\d{2})/(\d{2})/(\d{4})")    # dd/mm/aaaa
+
+
 class CargaService:
     def __init__(self, db: Session):
         self.db = db
@@ -175,6 +217,9 @@ class CargaService:
         sin las columnas autogeneradas/control (id, id_carga, etc.)."""
         if tipo not in PLANTILLA_HEADERS:
             raise ErrorNegocio("Tipo de base no válido (susceptible | objeto).", 422)
+        # Población objeto: los 18 encabezados exactos del archivo (estructura estricta)
+        if tipo == "objeto":
+            return list(OBJ_ENCABEZADOS)
         return list(PLANTILLA_HEADERS[tipo])
 
     def plantilla_bytes(self, tipo: str) -> bytes:
@@ -187,8 +232,9 @@ class CargaService:
         from openpyxl.styles import Font, PatternFill
         wb = Workbook()
         ws = wb.active
-        ws.title = "POB_" + ("SUSCEPTIBLE" if tipo == "susceptible" else "OBJETO")
-        encabezados = PLANTILLA_HEADERS[tipo]
+        # Población objeto: hoja y 18 encabezados exactos que exige la validación
+        ws.title = "POB_SUSCEPTIBLE" if tipo == "susceptible" else OBJ_HOJA
+        encabezados = PLANTILLA_HEADERS[tipo] if tipo == "susceptible" else OBJ_ENCABEZADOS
         ws.append(encabezados)
         # Estilo del encabezado (gris + negrita) y ancho de columnas
         relleno = PatternFill("solid", fgColor="E6E6E6")
@@ -222,6 +268,9 @@ class CargaService:
             from openpyxl import load_workbook  # noqa: F401
         except ImportError:
             raise ErrorNegocio("Falta la librería openpyxl en el backend.", 500)
+        # Población objeto: estructura estricta (18 columnas en orden) + validación de datos completa
+        if tipo == "objeto":
+            return self._analizar_objeto(contenido)
 
         alias = ALIAS_SUS if tipo == "susceptible" else ALIAS_OBJ
         encabezados = self._leer_encabezados(contenido)
@@ -500,8 +549,9 @@ class CargaService:
                         "La razón social no coincide con el prestador registrado.")
         return errores
 
-    def _clasificar_existentes(self, datos: list, src_idx: dict):
-        """Compara cada fila contra lo YA cargado en base_pob_suceptible.
+    def _clasificar_existentes(self, datos: list, src_idx: dict, tabla: str = "base_pob_suceptible"):
+        """Compara cada fila contra lo YA cargado en la tabla de población indicada
+        (base_pob_suceptible por defecto; base_pob_objeto para la carga de población objeto).
 
         Reglas (en este orden):
           1) Duplicado EXACTO: coincide identificación + departamento + municipio +
@@ -522,10 +572,13 @@ class CargaService:
         idents = sorted({self._txt(raw("identificacion", f)) for f in datos
                          if self._txt(raw("identificacion", f))})
         existentes: dict[str, list] = {}
+        # Solo se permiten las dos tablas de población (el nombre va en el SQL)
+        if tabla not in ("base_pob_suceptible", "base_pob_objeto"):
+            raise ValueError(f"Tabla no permitida: {tabla}")
         if idents:
-            sql = text("""
+            sql = text(f"""
                 SELECT identificacion, departamento, municipio, cod_habilitacion, razon_social
-                FROM base_pob_suceptible WHERE identificacion IN :lst
+                FROM {tabla} WHERE identificacion IN :lst
             """).bindparams(bindparam("lst", expanding=True))
             for r in self.db.execute(sql, {"lst": idents}):
                 m = r._mapping
@@ -578,6 +631,9 @@ class CargaService:
             from openpyxl import load_workbook
         except ImportError:
             raise ErrorNegocio("Falta la librería openpyxl en el backend.", 500)
+        # Población objeto: flujo propio con validación estricta (la de susceptible no cambia)
+        if tipo == "objeto":
+            return self._cargar_objeto(nombre_archivo, contenido, actor)
 
         wb = load_workbook(io.BytesIO(contenido), read_only=True, data_only=True)
         ws = wb.active
@@ -704,6 +760,320 @@ class CargaService:
                 "omitidos_duplicado": len(duplicados), "cambios_ips": len(cambios_ips),
                 "con_error_insercion": err,
             },
+        }
+
+    # ═══════════════════════ POBLACIÓN OBJETO (validación estricta) ═══════════════════════
+    @staticmethod
+    def _t(val) -> str:
+        """Texto limpio de una celda (trim, sin '.0' de enteros) en forma Unicode NFC, para que
+        «indígenas» escrito con tilde compuesta o combinada se compare igual."""
+        return unicodedata.normalize("NFC", CargaService._txt(val))
+
+    def _leer_hoja_objeto(self, contenido: bytes) -> tuple:
+        """Abre la hoja de población objeto. Devuelve (encabezados_crudos, filas_de_datos, error).
+        Busca la hoja «BASE POBLACÓN OBJETO» (o «BASE POBLACIÓN OBJETO»); si el libro tiene una
+        sola hoja, usa esa. Las filas totalmente vacías se descartan."""
+        from openpyxl import load_workbook
+        try:
+            wb = load_workbook(io.BytesIO(contenido), read_only=True, data_only=True)
+        except Exception:
+            raise ErrorNegocio("No se pudo leer el archivo: debe ser un Excel .xlsx válido.", 422)
+        objetivo = {_norm(OBJ_HOJA), _norm("BASE POBLACIÓN OBJETO")}
+        hoja = next((n for n in wb.sheetnames if _norm(n) in objetivo), None)
+        if hoja is None:
+            if len(wb.sheetnames) == 1:
+                hoja = wb.sheetnames[0]
+            else:
+                return [], [], (f'No se encontró la hoja "{OBJ_HOJA}". Hojas del archivo: '
+                                + ", ".join(wb.sheetnames) + ".")
+        filas = wb[hoja].iter_rows(values_only=True)
+        try:
+            encabezados = list(next(filas))
+        except StopIteration:
+            return [], [], "El archivo está vacío (no tiene encabezados ni datos)."
+        datos = [f for f in filas if not (f is None or all(v is None or str(v).strip() == "" for v in f))]
+        return encabezados, datos, None
+
+    @staticmethod
+    def _estructura_objeto(encabezados: list) -> list[dict]:
+        """Verifica que el archivo tenga EXACTAMENTE las 18 columnas, en orden y con los
+        encabezados correctos (comparación sin distinguir mayúsculas, tildes ni espacios extra).
+        Devuelve errores con el mismo formato del reporte (fila 1 = encabezados)."""
+        enc = ["" if c is None else str(c).strip() for c in encabezados]
+        while enc and not enc[-1]:          # celdas vacías al final de la fila no cuentan
+            enc.pop()
+        hallados = [_norm(e) for e in enc]
+        errores = []
+
+        def err(columna, valor, motivo):
+            errores.append({"fila": 1, "columna": columna, "valor": valor, "motivo": motivo})
+
+        for i, esperado in enumerate(OBJ_ENCABEZADOS):
+            pos = i + 1
+            if i < len(enc) and hallados[i] == _norm(esperado):
+                continue
+            if _norm(esperado) in hallados:     # está, pero en otra posición
+                j = hallados.index(_norm(esperado)) + 1
+                err(esperado, enc[j - 1], f"Orden incorrecto: «{esperado}» está en la columna {j}; "
+                                          f"debe ir en la columna {pos}.")
+            else:
+                err(esperado, enc[i] if i < len(enc) else "",
+                    f"Falta la columna «{esperado}» (debe ir en la columna {pos}).")
+        esperadas_norm = {_norm(e) for e in OBJ_ENCABEZADOS}
+        for j, (e, h) in enumerate(zip(enc, hallados), start=1):
+            if e and h not in esperadas_norm:
+                err(f"Columna {j}", e, f"Columna no permitida: el archivo debe tener exactamente "
+                                       f"{len(OBJ_ENCABEZADOS)} columnas.")
+        return errores
+
+    @staticmethod
+    def _fecha_objeto(val):
+        """FECHA NACIMIENTO → (date | None, motivo_error | None).
+        Formato dd/mm/aaaa (texto). Si Excel la entrega como fecha real, también se acepta."""
+        if isinstance(val, datetime):
+            return val.date(), None
+        if isinstance(val, date):
+            return val, None
+        s = str(val).strip()
+        m = OBJ_FECHA_RE.fullmatch(s)
+        if not m:
+            return None, "Formato de fecha inválido (use dd/mm/aaaa, ej. 05/09/1980)."
+        try:
+            f = date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+        except ValueError:
+            return None, "La fecha no existe en el calendario (revise día y mes)."
+        if f > date.today():
+            return None, "La fecha de nacimiento no puede ser posterior a hoy."
+        return f, None
+
+    @staticmethod
+    def _entero(val):
+        """EDAD / números enteros: acepta 45, 45.0 o '45'. Devuelve int o None si no es entero."""
+        if isinstance(val, bool):
+            return None
+        if isinstance(val, int):
+            return val
+        if isinstance(val, float):
+            return int(val) if val.is_integer() else None
+        s = str(val).strip()
+        return int(s) if re.fullmatch(r"\d+", s) else None
+
+    @staticmethod
+    def _nit_base(nit: str) -> str:
+        """NIT comparable: solo dígitos y sin dígito de verificación ('814006607-1' → '814006607')."""
+        return re.sub(r"\D", "", (nit or "").split("-")[0])
+
+    @staticmethod
+    def _razon_comparable(r: str) -> str:
+        """Razón social comparable: sin mayúsculas ni espacios repetidos (las tildes sí cuentan)."""
+        return " ".join(unicodedata.normalize("NFC", r or "").casefold().split())
+
+    def _validar_objeto(self, datos: list) -> tuple[list[dict], list[dict]]:
+        """Valida TODAS las filas (no se detiene en el primer error). Devuelve
+        (errores, registros_convertidos). Las filas de datos empiezan en la fila 2 del Excel.
+        Criterio de prestador: el CODIGO HABILITACION debe existir en 'prestadores' (activos) y
+        su NIT y su razón social deben coincidir con los del archivo."""
+        errores, registros = [], []
+        lk = self._prestadores_lookup()
+
+        for pos, fila in enumerate(datos):
+            nfila = pos + 2
+            crudo = {col: (fila[i] if i < len(fila) else None) for i, (_, col) in enumerate(OBJ_COLUMNAS)}
+            t = {col: self._t(v) for col, v in crudo.items()}
+            errores_fila = []
+
+            def err(col, valor, motivo):
+                errores_fila.append({"fila": nfila, "columna": OBJ_ETIQUETA.get(col, col),
+                                     "valor": "" if valor is None else str(valor), "motivo": motivo})
+
+            # 1) Obligatorios no vacíos (las 16 columnas que no son TELEFONO ni DIRECCION)
+            vacios = {col for _, col in OBJ_COLUMNAS if col not in OBJ_OPCIONALES and not t[col]}
+            for col in [c for _, c in OBJ_COLUMNAS if c in vacios]:
+                err(col, "", "Campo obligatorio vacío.")
+
+            # 2) Longitud máxima según la columna de la tabla
+            for col, mx in OBJ_MAXLEN.items():
+                if t[col] and len(t[col]) > mx:
+                    err(col, t[col], f"Supera la longitud máxima de la columna ({mx} caracteres).")
+
+            # 3) Numéricos: CODIGO SIRIS (solo dígitos) y EDAD (entero 0–120)
+            if t["codigoSiris"] and not t["codigoSiris"].isdigit():
+                err("codigoSiris", t["codigoSiris"], "Debe ser numérico (solo dígitos).")
+            edad = None
+            if t["edad"]:
+                edad = self._entero(crudo["edad"])
+                if edad is None:
+                    err("edad", t["edad"], "Debe ser un número entero.")
+                elif not 0 <= edad <= 120:
+                    err("edad", t["edad"], "Edad fuera de rango (0 a 120).")
+                    edad = None
+
+            # IDENTIFICACION: texto alfanumérico (letras y números, sin espacios ni símbolos)
+            if t["identificacion"] and not t["identificacion"].isalnum():
+                err("identificacion", t["identificacion"],
+                    "Solo se permiten letras y números (sin espacios, puntos ni guiones).")
+
+            # 4) Fecha de nacimiento dd/mm/aaaa, fecha real
+            fnac = None
+            if t["fecha_nacimiento"]:
+                fnac, motivo = self._fecha_objeto(crudo["fecha_nacimiento"])
+                if motivo:
+                    err("fecha_nacimiento", t["fecha_nacimiento"], motivo)
+
+            # 5) Listas cerradas (coincidencia exacta con trim; respeta mayúsculas y tildes)
+            if t["genero"] and t["genero"] not in OBJ_SEXO:
+                err("genero", t["genero"], "Valor no permitido (solo F o M).")
+            if t["zona"] and t["zona"] not in OBJ_AREA:
+                err("zona", t["zona"], "Valor no permitido (solo R1, R2, U1 o U2).")
+            if t["tipo_poblacion"] and t["tipo_poblacion"] not in OBJ_TIPO_POBLACION:
+                err("tipo_poblacion", t["tipo_poblacion"],
+                    'Valor no permitido (solo "Comunidades indígenas" u "Otro grupo poblacional").')
+            if t["regimen"] and t["regimen"] not in OBJ_REGIMEN:
+                err("regimen", t["regimen"], "Valor no permitido (solo S o C).")
+
+            # 6) Prestador registrado: código de habilitación + NIT + razón social
+            cod = t["cod_habilitacion"]
+            if cod:
+                p = lk.get(cod)
+                if not p:
+                    err("cod_habilitacion", cod,
+                        "Prestador no registrado: el código de habilitación no existe en la tabla de prestadores.")
+                else:
+                    if t["nit_prestador"] and self._nit_base(t["nit_prestador"]) != self._nit_base(p["nit"]):
+                        err("nit_prestador", t["nit_prestador"],
+                            f"Prestador no registrado: el NIT no corresponde al código {cod} (registrado: {p['nit']}).")
+                    if t["razon_social"] and self._razon_comparable(t["razon_social"]) != self._razon_comparable(p["razon"]):
+                        err("razon_social", t["razon_social"],
+                            f"Prestador no registrado: la IPS no corresponde al código {cod} (registrada: {p['razon']}).")
+
+            # 7) Departamento y municipio según el catálogo oficial (geo_colombia.json)
+            dep, mun = t["departamento"], t["municipio"]
+            if dep:
+                if not geo_catalogo.existe_departamento(dep):
+                    err("departamento", dep, "El departamento no existe en el catálogo de departamentos.")
+                elif mun and not geo_catalogo.municipio_valido(dep, mun):
+                    err("municipio", mun, f"El municipio no existe o no pertenece al departamento «{dep}».")
+
+            errores.extend(errores_fila)
+            if not errores_fila:
+                # Registro listo para insertar (nombres REALES de las columnas de base_pob_objeto)
+                registros.append({
+                    "codigoSiris": t["codigoSiris"], "tipo_id": t["tipo_id"],
+                    "identificacion": t["identificacion"], "nombre_completo": t["nombre_completo"],
+                    "genero": t["genero"], "fecha_nacimiento": fnac, "edad": edad,
+                    "zona": t["zona"], "tipo_poblacion": t["tipo_poblacion"],
+                    "telefono": t["telefono"] or None,
+                    "nit_prestador": t["nit_prestador"], "cod_habilitacion": cod,
+                    "razon_social": t["razon_social"], "departamento": dep, "municipio": mun,
+                    "direccion": t["direccion"] or None,
+                    "regimen": OBJ_REGIMEN[t["regimen"]],      # S/C → Subsidiado/Contributivo
+                    "estado": t["estado"],
+                })
+        return errores, registros
+
+    def _analizar_objeto(self, contenido: bytes) -> dict:
+        """«Validar estructura» de población objeto: revisa la estructura y TODAS las filas
+        SIN insertar. Devuelve el mismo formato que usa el frontend para susceptible."""
+        encabezados, datos, error_hoja = self._leer_hoja_objeto(contenido)
+        if error_hoja:
+            return {"valido": False, "columnas_detectadas": [], "columnas_reconocidas": [],
+                    "columnas_no_reconocidas": [], "columnas_faltantes": [], "requeridas_faltantes": [],
+                    "errores_estructura": [{"fila": 1, "columna": "Hoja", "valor": "", "motivo": error_hoja}],
+                    "advertencias": [], "mensaje": error_hoja}
+        estructura = self._estructura_objeto(encabezados)
+        enc_norm = {_norm(str(c)) for c in encabezados if c is not None}
+        reconocidas = [e for e in OBJ_ENCABEZADOS if _norm(e) in enc_norm]
+        faltantes = [e for e in OBJ_ENCABEZADOS if _norm(e) not in enc_norm]
+        advertencias = []
+        if not estructura:
+            if not datos:
+                advertencias.append("El archivo no tiene filas de datos (solo encabezados).")
+            else:
+                errores, _ = self._validar_objeto(datos)
+                if errores:
+                    filas_mal = len({e["fila"] for e in errores})
+                    advertencias.append(f"{len(errores)} error(es) de datos en {filas_mal} de {len(datos)} fila(s). "
+                                        "Al pulsar «Cargar» verá el detalle (fila, columna, valor y motivo) "
+                                        "y no se cargará nada hasta corregirlos.")
+                else:
+                    advertencias.append(f"Las {len(datos)} fila(s) cumplen todas las validaciones.")
+        valido = not estructura
+        return {
+            "valido": valido,
+            "columnas_detectadas": [str(c).strip() for c in encabezados if c is not None and str(c).strip()],
+            "columnas_reconocidas": reconocidas,
+            "columnas_no_reconocidas": [],
+            "columnas_faltantes": [],                    # en objeto no hay opcionales de estructura
+            "requeridas_faltantes": faltantes,
+            "errores_estructura": estructura,
+            "advertencias": advertencias,
+            "mensaje": ("Estructura válida." if valido
+                        else f"La estructura no coincide con las {len(OBJ_ENCABEZADOS)} columnas esperadas."),
+        }
+
+    def _cargar_objeto(self, nombre_archivo: str, contenido: bytes, actor: int) -> dict:
+        """Carga de POBLACIÓN OBJETO, todo o nada:
+          1) Estructura exacta (18 columnas en orden) y archivo con datos.
+          2) Validación de TODAS las filas; si hay al menos un error, no se inserta nada.
+          3) Duplicados exactos (identificación + depto + municipio + cód. habilitación, contra la
+             base y dentro del archivo) → se omiten; misma identificación con otro código de
+             habilitación → se carga e informa como cambio de IPS (misma regla que susceptible).
+          4) Inserción en una sola transacción con un nuevo id_carga; si algo falla, se revierte todo."""
+        def rechazo(errores, total=0):
+            return {"cargado": False, "total_filas": total, "total_errores": len(errores),
+                    "errores": errores, "duplicados": [], "cambios_ips": []}
+
+        encabezados, datos, error_hoja = self._leer_hoja_objeto(contenido)
+        if error_hoja:
+            return rechazo([{"fila": 1, "columna": "Hoja", "valor": "", "motivo": error_hoja}])
+        estructura = self._estructura_objeto(encabezados)
+        if estructura:
+            return rechazo(estructura)
+        if not datos:
+            return rechazo([{"fila": 2, "columna": "Archivo", "valor": "",
+                             "motivo": "El archivo no contiene filas de datos (solo encabezados)."}])
+
+        errores, registros = self._validar_objeto(datos)
+        if errores:
+            return rechazo(errores, len(datos))
+
+        # Duplicados / cambios de IPS contra base_pob_objeto (reutiliza la regla de susceptible)
+        src_idx = {col: i for i, (_, col) in enumerate(OBJ_COLUMNAS)}
+        datos_txt = [[self._t(v) for v in f] for f in datos]
+        duplicados, cambios_ips, omitir = self._clasificar_existentes(datos_txt, src_idx, "base_pob_objeto")
+
+        id_carga = self.repo.crear_carga("POB_OBJETO", nombre_archivo, actor)
+        a_insertar = [dict(r, id_carga=id_carga) for pos, r in enumerate(registros) if pos not in omitir]
+        if a_insertar:
+            cols = list(a_insertar[0].keys())
+            # Identificadores entre comillas: "codigoSiris" tiene mayúsculas
+            lista_cols = ", ".join('"' + c + '"' for c in cols)
+            valores = ", ".join(":" + c for c in cols)
+            sql = text(f"INSERT INTO base_pob_objeto ({lista_cols}) VALUES ({valores})")
+            try:
+                self.db.execute(sql, a_insertar)           # una sola sentencia para todas las filas
+            except Exception as ex:
+                self.db.rollback()                         # todo o nada: no queda ninguna fila ni la carga
+                motivo = str(getattr(ex, "orig", ex)).splitlines()[0][:300]
+                return rechazo([{"fila": "-", "columna": "Base de datos", "valor": "",
+                                 "motivo": f"No se pudo insertar; no se cargó ningún registro. Detalle: {motivo}"}],
+                               len(datos))
+
+        total, cargados = len(datos), len(a_insertar)
+        self.repo.cerrar_carga(id_carga, total, cargados, 0)
+        auditoria_service.registrar(self.db, actor, "base_pob_objeto", id_carga, "CARGA_EXCEL",
+                                    despues={"archivo": nombre_archivo, "total": total, "ok": cargados,
+                                             "error": 0, "duplicados": len(duplicados),
+                                             "cambios_ips": len(cambios_ips)})
+        self.db.commit()
+        return {
+            "cargado": True, "id_carga": id_carga,
+            "total_filas": total, "filas_ok": cargados, "filas_error": 0,
+            "omitidos_duplicado": len(duplicados), "total_cambios_ips": len(cambios_ips),
+            "errores": [], "duplicados": duplicados, "cambios_ips": cambios_ips,
+            "error_insercion_ejemplo": None,
+            "resumen": {"total": total, "cargados": cargados, "omitidos_duplicado": len(duplicados),
+                        "cambios_ips": len(cambios_ips), "con_error_insercion": 0},
         }
 
     @staticmethod

@@ -7,6 +7,12 @@ class LoginIn(BaseModel):
     password: str
 
 
+class CambiarPasswordIn(BaseModel):
+    """Cambio de contraseña del propio usuario (menú de usuario)."""
+    actual: str
+    nueva: str
+
+
 class UsuarioOut(BaseModel):
     id: int
     nombre_usuario: str
