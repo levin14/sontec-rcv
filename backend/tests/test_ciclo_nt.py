@@ -74,6 +74,15 @@ def test_generar_dos_veces_misma_poblacion_falla(client, h_admin, poblacion_pgp)
     assert _generar(client, h_admin).status_code == 422, "la 2.ª NT no debería poder usar la misma población"
 
 
+def test_generar_con_telefono_largo(client, db, h_admin):
+    """Un teléfono de 21 caracteres no rompe «Generar NT» (foto de la NT ampliada en la migración 0002)."""
+    p = prestador(db, COD)
+    h = cs.PLANTILLA_HEADERS["susceptible"]
+    fila = fila_susceptible(p, identificacion="QATEL", telefono="3122725752 3207267191")
+    assert_estandar(subir_carga(client, h_admin, "susceptible", excel(h, [[fila.get(c) for c in h]])), 200)
+    assert_estandar(_generar(client, h_admin), 200)
+
+
 @pytest.mark.xfail(strict=True, reason="MEJORA: un período fuera de 1–12 se corrige en silencio en vez de rechazarse")
 def test_generar_periodo_fuera_de_rango_422(client, h_admin, poblacion_pgp):
     assert _generar(client, h_admin, periodo=24).status_code == 422

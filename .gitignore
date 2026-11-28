@@ -27,3 +27,7 @@ backend/app/data/plantillas_nt/[0-9]*.xlsx
 # Logs
 *.log
 logs/
+
+# Respaldos de la base de datos (pg_dump): contienen datos personales, nunca al repositorio
+respaldos/
+*.dump

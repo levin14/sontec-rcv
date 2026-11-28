@@ -76,9 +76,8 @@ def test_prestador_tildes_y_minusculas_aceptadas(client, h_admin):
     assert j["data"]
 
 
-@pytest.mark.xfail(strict=True, reason="BUG: prestadores.zona es VARCHAR(5) en la BD (la migración 13 que la "
-                                       "amplía a 20 no se aplicó): «Urbano» da error 500")
 def test_prestador_zona_urbano(client, h_admin):
+    """«Urbano» (6 letras) cabe en prestadores.zona (corregido en la migración Alembic 0002)."""
     assert_estandar(client.post("/api/admin/prestadores", headers=h_admin, json=_pss(zona="Urbano")), 200)
 
 
