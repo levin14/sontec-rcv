@@ -1,88 +1,83 @@
-"""Catálogo de departamentos y municipios de Colombia (datos de apoyo DANE/DIVIPOLA).
+"""Catálogo ÚNICO de departamentos y municipios de SONTEC (fuente de verdad).
 
-Se usa como fuente oficial para los selectores dependientes del formulario de
-prestadores (y para validar la coherencia departamento↔municipio). Los datos se
-cargan una sola vez desde app/data/geo_colombia.json; no requiere tabla en BD.
+Datos: app/data/departamentos_municipios.json (sin consultas a internet). Lo consumen:
+  · el frontend (todos los selectores y filtros), vía GET /api/catalogos/geo
+  · la validación al guardar prestadores (admin_service)
+  · la validación de Carga de Bases de Población: susceptible y objeto (carga_service)
+  · los filtros por departamento/municipio en SQL (sql_norm)
+
+NORMALIZACIÓN (la misma en todos lados): sin tildes ni diéresis (también Ñ → N), sin
+espacios sobrantes y en MAYÚSCULAS. Así «Túquerres», «TUQUERRES» y « tuquerres » coinciden.
+El catálogo guarda los municipios ya SIN TILDE y el departamento tal como lo usa el sistema
+(p. ej. «NARIÑO»); la normalización solo se aplica para COMPARAR.
 """
 import json
+import re
 import unicodedata
 from functools import lru_cache
 from pathlib import Path
 
-_RUTA = Path(__file__).resolve().parent.parent / "data" / "geo_colombia.json"
+_RUTA = Path(__file__).resolve().parent.parent / "data" / "departamentos_municipios.json"
 
-# ── Departamentos que NO se muestran en los selectores ──
-# Se mantienen en el JSON (no se borran); solo se ocultan de la lista.
-# Escribe el nombre EXACTO tal como aparece en geo_colombia.json (con tildes).
-# Deja el conjunto vacío {} o set() para mostrarlos todos.
-DEPARTAMENTOS_OCULTOS = {"Amazonas", "Vaupés", "Vichada", "Guainía"}
+# Caracteres que quita la normalización en SQL (equivalente a norm() en Python)
+_SQL_CON_TILDE, _SQL_SIN_TILDE = "ÁÉÍÓÚÜÑáéíóúüñ", "AEIOUUNaeiouun"
 
 
-def _norm(s: str) -> str:
-    """Normaliza para comparar: minúsculas, sin acentos ni espacios extremos."""
-    s = (s or "").strip().lower()
-    return "".join(c for c in unicodedata.normalize("NFD", s) if unicodedata.category(c) != "Mn")
+def norm(s: str | None) -> str:
+    """Normaliza para comparar: sin tildes (Ñ → N), espacios simples y en MAYÚSCULAS."""
+    s = unicodedata.normalize("NFD", (s or "").strip())
+    s = "".join(c for c in s if unicodedata.category(c) != "Mn")
+    return re.sub(r"\s+", " ", s).upper()
+
+
+def sql_norm(expr: str) -> str:
+    """Misma normalización en PostgreSQL, para filtrar columnas de departamento/municipio:
+    UPPER(TRANSLATE(TRIM(expr), 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))."""
+    return f"UPPER(TRANSLATE(TRIM({expr}), '{_SQL_CON_TILDE}', '{_SQL_SIN_TILDE}'))"
 
 
 @lru_cache(maxsize=1)
-def _catalogo() -> list[dict]:
+def _datos() -> list[dict]:
+    """Departamentos del archivo, en orden alfabético y con municipios ordenados."""
     try:
         with open(_RUTA, encoding="utf-8") as fh:
-            return json.load(fh)
+            deps = json.load(fh).get("departamentos", [])
     except Exception:
-        return []
+        deps = []
+    return sorted(({"nombre": d["nombre"].strip(), "municipios": sorted(m.strip() for m in d.get("municipios", []))}
+                   for d in deps if d.get("nombre")), key=lambda d: norm(d["nombre"]))
 
 
 @lru_cache(maxsize=1)
 def _indice() -> dict:
-    """Mapa normalizado depto → (nombre_oficial, {municipio_norm: municipio_oficial})."""
-    idx = {}
-    for d in _catalogo():
-        dep = d.get("departamento", "")
-        muns = {_norm(m): m for m in d.get("ciudades", [])}
-        idx[_norm(dep)] = (dep, muns)
-    return idx
+    """{departamento_norm: (nombre, {municipio_norm: municipio})}"""
+    return {norm(d["nombre"]): (d["nombre"], {norm(m): m for m in d["municipios"]}) for d in _datos()}
 
 
-# Conjunto normalizado de ocultos (para comparar sin importar acentos/mayúsculas)
-_OCULTOS_NORM = {_norm(x) for x in DEPARTAMENTOS_OCULTOS}
+def catalogo() -> dict:
+    """Catálogo completo para el frontend: {departamentos: [{nombre, municipios: [...]}]}."""
+    return {"departamentos": _datos()}
 
 
 def departamentos() -> list[str]:
-    """Lista de departamentos (nombre oficial), ordenada, SIN los ocultos."""
-    return sorted(
-        d.get("departamento", "") for d in _catalogo()
-        if _norm(d.get("departamento", "")) not in _OCULTOS_NORM
-    )
+    return [d["nombre"] for d in _datos()]
 
 
 def municipios(departamento: str) -> list[str]:
-    """Municipios del departamento indicado (comparación sin acentos/mayúsculas).
-    Si el departamento está oculto, no devuelve municipios."""
-    if _norm(departamento) in _OCULTOS_NORM:
-        return []
-    entry = _indice().get(_norm(departamento))
-    return sorted(entry[1].values()) if entry else []
+    """Municipios del departamento (comparación normalizada); [] si no existe."""
+    entry = _indice().get(norm(departamento))
+    return list(entry[1].values()) if entry else []
 
 
-def pertenece(departamento: str, municipio: str) -> bool:
-    """True si el municipio pertenece al departamento (según el catálogo).
-    Un departamento oculto se considera no válido para guardar."""
-    if _norm(departamento) in _OCULTOS_NORM:
-        return False
-    entry = _indice().get(_norm(departamento))
-    if not entry:
-        return False
-    return _norm(municipio) in entry[1]
-
-
-# ── Validadores que IGNORAN la lista de ocultos (para guardar prestadores) ──
-# Comparan contra TODO el catálogo, sin acentos ni mayúsculas, de modo que un
-# departamento válido (ej. AMAZONAS) no se rechace por estar oculto en selectores.
 def existe_departamento(departamento: str) -> bool:
-    return _norm(departamento) in _indice()
+    return norm(departamento) in _indice()
 
 
 def municipio_valido(departamento: str, municipio: str) -> bool:
-    entry = _indice().get(_norm(departamento))
-    return bool(entry) and _norm(municipio) in entry[1]
+    """True si el municipio existe en el catálogo y PERTENECE al departamento indicado."""
+    entry = _indice().get(norm(departamento))
+    return bool(entry) and norm(municipio) in entry[1]
+
+
+# Alias conservado (antes se usaba con este nombre)
+pertenece = municipio_valido

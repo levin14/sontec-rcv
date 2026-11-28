@@ -6,6 +6,9 @@ Así la lógica de filtrado vive en un solo lugar.
 """
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from app.services.geo_catalogo import sql_norm
+
+from app.core.anio_nt import anio_valido, sql_anio_codigo
 
 
 # Mapeo estadio de catálogo -> estadios reales en base_pob_suceptible.estadio_erc.
@@ -40,10 +43,10 @@ class PoblacionRepository:
             cond.append(
                 "(user_asignado IS NOT NULL AND user_asignado <> '' "
                 "AND user_asignado IN (SELECT codigo_nt FROM notas_tecnicas "
-                # NT contratadas (ciclo de vida: Contratada, En evaluación, Evaluada) + estados anteriores.
-                # Antes faltaba CONTRATO_ASIGNADO, por eso este filtro no mostraba la población contratada.
-                "WHERE estado IN ('CONTRATO_ASIGNADO','EN_EVALUACION','EVALUADA',"
-                "'CONCERTADA','ENVIADO_IPS','LIQUIDADA')))"
+                # NT con contrato (ciclo de vida: Concertada, En evaluación, Evaluada) + flujo anterior.
+                # «Contratada» (CONTRATO_ASIGNADO) se unificó con CONCERTADA (migración 26).
+                "WHERE estado IN ('CONCERTADA','EN_EVALUACION','EVALUADA',"
+                "'ENVIADO_IPS','LIQUIDADA')))"
             )
         else:  # pendiente (por defecto)
             cond.append("(user_asignado IS NULL OR user_asignado = '')")
@@ -52,9 +55,10 @@ class PoblacionRepository:
         if f.get("cod"):
             cond.append("TRIM(cod_habilitacion) = TRIM(:cod)"); params["cod"] = f["cod"]
         if f.get("depto"):
-            cond.append("LOWER(TRIM(departamento)) = LOWER(TRIM(:depto))"); params["depto"] = f["depto"]
+            # Departamento / municipio: comparación normalizada (catálogo único, geo_catalogo)
+            cond.append(f"{sql_norm('departamento')} = {sql_norm(':depto')}"); params["depto"] = f["depto"]
         if f.get("mun"):
-            cond.append("LOWER(TRIM(municipio)) = LOWER(TRIM(:mun))"); params["mun"] = f["mun"]
+            cond.append(f"{sql_norm('municipio')} = {sql_norm(':mun')}"); params["mun"] = f["mun"]
         if f.get("id_carga"):
             cond.append("id_carga = :id_carga"); params["id_carga"] = int(f["id_carga"])
         if f.get("regimen"):
@@ -64,6 +68,14 @@ class PoblacionRepository:
             cond.append('LOWER(TRIM("ModalidadPago")) = LOWER(TRIM(:modp))'); params["modp"] = f["modalidad_pago"]
         if f.get("identificacion"):
             cond.append("identificacion ILIKE :ident"); params["ident"] = f"%{f['identificacion']}%"
+        # Filtro por AÑO (solo Consulta Población lo envía): año de la NT a la que está asignado
+        # el registro (user_asignado guarda el código NT-RCV-AAAA…). La población SIN asignar
+        # (pendiente) no pertenece a ningún año: se muestra siempre, porque puede asignarse a
+        # una NT de cualquier año. (Sin " AND " en esta condición: consultar() parte el WHERE por ahí.)
+        if anio_valido(f.get("anio")):
+            cond.append(f"(user_asignado IS NULL OR user_asignado = '' "
+                        f"OR {sql_anio_codigo('user_asignado')} = :anio)")
+            params["anio"] = anio_valido(f["anio"])
 
         return " AND ".join(cond), params
 
@@ -187,7 +199,7 @@ class PoblacionRepository:
     def municipios(self, depto: str | None) -> list[str]:
         if depto:
             sql = text(f"SELECT DISTINCT municipio FROM {self.TABLA} "
-                       f"WHERE LOWER(TRIM(departamento)) = LOWER(TRIM(:d)) "
+                       f"WHERE {sql_norm('departamento')} = {sql_norm(':d')} "
                        f"AND municipio IS NOT NULL ORDER BY municipio")
             return [r[0] for r in self.db.execute(sql, {"d": depto})]
         sql = text(f"SELECT DISTINCT municipio FROM {self.TABLA} WHERE municipio IS NOT NULL ORDER BY municipio")
@@ -197,9 +209,9 @@ class PoblacionRepository:
         cond = ["cod_habilitacion IS NOT NULL", "cod_habilitacion <> ''"]
         params: dict = {}
         if depto:
-            cond.append("LOWER(TRIM(departamento)) = LOWER(TRIM(:d))"); params["d"] = depto
+            cond.append(f"{sql_norm('departamento')} = {sql_norm(':d')}"); params["d"] = depto
         if mun:
-            cond.append("LOWER(TRIM(municipio)) = LOWER(TRIM(:m))"); params["m"] = mun
+            cond.append(f"{sql_norm('municipio')} = {sql_norm(':m')}"); params["m"] = mun
         sql = text(
             f"SELECT cod_habilitacion, MAX(razon_social) AS razon_social, "
             f"MAX(nit_prestador) AS nit, MAX(departamento) AS departamento, "

@@ -11,7 +11,9 @@ export const editarRol      = (id, d)  => api.put(`/admin/roles/${id}`, d).then(
 export const permisosRol    = (id)     => api.get(`/admin/roles/${id}/permisos`).then(r => r.data);
 export const guardarPermisos= (id, permisos) => api.put(`/admin/roles/${id}/permisos`, { permisos }).then(r => r.data);
 // Prestadores
-export const listarPrestadores = (q)     => api.get('/admin/prestadores', { params: { q } }).then(r => r.data);
+// q: búsqueda (razón social, código o NIT); depto / mun: filtros opcionales por ubicación del prestador
+export const listarPrestadores = (q, depto, mun) =>
+  api.get('/admin/prestadores', { params: { q, depto: depto || undefined, mun: mun || undefined } }).then(r => r.data);
 export const crearPrestador    = (d)     => api.post('/admin/prestadores', d).then(r => r.data);
 export const editarPrestador   = (id, d) => api.put(`/admin/prestadores/${id}`, d).then(r => r.data);
 // Geo (departamento -> municipios dependientes)

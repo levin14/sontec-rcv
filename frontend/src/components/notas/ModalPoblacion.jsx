@@ -1,8 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
-import {
-  getDepartamentos, getMunicipios, getPrestadores, getCargas, getConteos,
-} from '../../api/notas';
+import { getPrestadores, getCargas, getConteos } from '../../api/notas';
 import { regimenCorto } from '../../utils/regimen';
+// Departamentos y municipios: catálogo único del sistema (antes: valores distintos de la población)
+import useGeo from '../../hooks/useGeo';
 
 /**
  * Modal "Selec. Población" — rediseño amigable e intuitivo.
@@ -24,8 +24,6 @@ import { regimenCorto } from '../../utils/regimen';
 const ESTADO_INICIAL = { depto: '', mun: '', cod: '', regimen: '', id_carga: '', identificacion: '' };
 
 export default function ModalPoblacion({ abierto, onCerrar, onAplicar }) {
-  const [deptos, setDeptos] = useState([]);
-  const [muns, setMuns] = useState([]);
   const [prestadores, setPrestadores] = useState([]);
   const [cargas, setCargas] = useState([]);
   const [f, setF] = useState(ESTADO_INICIAL);
@@ -35,19 +33,9 @@ export default function ModalPoblacion({ abierto, onCerrar, onAplicar }) {
   const [cargando, setCargando] = useState({ mun: false, pss: false, cargas: false, conteos: false });
   const setLoad = (k, v) => setCargando(prev => ({ ...prev, [k]: v }));
 
-  // Departamentos al abrir
-  useEffect(() => {
-    if (abierto) getDepartamentos().then(r => r.success && setDeptos(r.data));
-  }, [abierto]);
-
-  // Municipios dependientes del departamento
-  useEffect(() => {
-    if (!f.depto) { setMuns([]); return; }
-    setLoad('mun', true);
-    getMunicipios(f.depto)
-      .then(r => r.success && setMuns(r.data))
-      .finally(() => setLoad('mun', false));
-  }, [f.depto]);
+  // Departamentos y municipios (dependientes) del catálogo único: no requieren consulta adicional
+  const { departamentos: deptos, municipiosDe } = useGeo();
+  const muns = municipiosDe(f.depto);
 
   // Prestadores dependientes de depto/municipio
   useEffect(() => {

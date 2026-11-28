@@ -50,17 +50,21 @@ export default function Layout() {
   const MENU = [
     { titulo: 'Dashboard', icono: 'fa-gauge-high', items: [
       { modulo: 'dashboard', ruta: '/dashboard', accion: ir('/dashboard') }] },
-    // Título del menú: «Generar NT» (etapa ① del ciclo); las opciones internas conservan sus nombres
-    { titulo: 'Generar NT', icono: 'fa-heart-pulse', items: [
+    // Título del menú: «Generar» (etapa ① del ciclo); las opciones internas conservan sus nombres
+    { titulo: 'Generar', icono: 'fa-heart-pulse', items: [
       { modulo: 'nt_cv', ruta: '/notas', texto: 'Notas Técnicas RCV', icono: 'fa-heart-pulse', accion: ir('/notas') },
       { modulo: 'plantillas_nt', texto: 'Descargar plantilla', icono: 'fa-file-excel', accion: () => setVerPlantillas(true) }] },
     { titulo: 'Concertación', icono: 'fa-handshake', items: [
       { modulo: 'concertacion', ruta: '/concertacion', accion: ir('/concertacion') }] },
-    // Evaluación NT (Evaluación de Nota Técnica): a la derecha de Concertación (módulo evaluacion_nt)
-    { titulo: 'Evaluación NT', icono: 'fa-clipboard-list', items: [
-      { modulo: 'evaluacion_nt', ruta: '/evaluacion', accion: ir('/evaluacion') }] },
-    // Seguimiento NT: a la derecha de Evaluación NT (módulo seguimiento_nt)
-    { titulo: 'Seguimiento NT', icono: 'fa-chart-line', items: [
+    // Evaluación (título del menú): a la derecha de Concertación (etapa ③). Desplegable con DOS submódulos, cada uno
+    // con su permiso (se muestran solo los que el rol puede ver; el servidor valida lo mismo):
+    //   · Evaluación NT → realizar la evaluación (evaluacion_nt: rol Evaluación + Administrador)
+    //   · NT Evaluadas  → consulta en solo lectura (nt_evaluadas: rol Supervisión + Administrador)
+    { titulo: 'Evaluación', icono: 'fa-clipboard-list', items: [
+      { modulo: 'evaluacion_nt', ruta: '/evaluacion', texto: 'Evaluación NT', icono: 'fa-clipboard-check', accion: ir('/evaluacion') },
+      { modulo: 'nt_evaluadas', ruta: '/evaluacion/evaluadas', texto: 'NT Evaluadas', icono: 'fa-clipboard-list', accion: ir('/evaluacion/evaluadas') }] },
+    // Seguimiento (título del menú): a la derecha de Evaluación (módulo seguimiento_nt)
+    { titulo: 'Seguimiento', icono: 'fa-chart-line', items: [
       { modulo: 'seguimiento_nt', ruta: '/seguimiento', accion: ir('/seguimiento') }] },
     // Título corto del menú (las opciones internas conservan sus nombres)
     { titulo: 'Población', icono: 'fa-users', items: [

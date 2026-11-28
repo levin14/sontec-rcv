@@ -39,8 +39,13 @@ class EvaluacionService:
         self.repo = EvaluacionRepository(db)
 
     # ── Listado ──
-    def notas(self) -> list[dict]:
-        notas = self.repo.notas_evaluables()
+    def notas(self, anio: int | None = None, estado: str | None = None,
+              depto: str | None = None, mun: str | None = None) -> list[dict]:
+        """Submódulo «Evaluación NT» (realizar la evaluación): SOLO las NT pendientes de evaluar
+        («En evaluación»). Las ya «Evaluadas» se consultan en el submódulo «NT Evaluadas».
+        anio: año de la NT (código NT); None = todos los años."""
+        estado = ciclo_nt.estado_filtro(estado, "evaluacion") or "EN_EVALUACION"
+        notas = self.repo.notas_evaluables(anio, estado, depto, mun)   # depto/mun: del prestador
         for n in notas:
             for e in n["evaluaciones"]:
                 e["semaforo"] = semaforo(e["cumplimiento"])
@@ -120,6 +125,23 @@ class EvaluacionService:
         res["lectura"] = {"hoja": rips["hoja"], "registros_archivo": len(rips["registros"]),
                           "registros_prestador": len(registros), "columnas": rips["columnas"]}
         return res
+
+    # ── Separación de submódulos (se valida en el SERVIDOR, no solo en la interfaz) ──
+    def exigir_submodulo(self, id_eval: int, submodulo: str) -> dict:
+        """Cada evaluación pertenece a UN submódulo según el estado de su NT:
+          · 'evaluar'   (Evaluación NT): NT aún «En evaluación» → se evalúa ahí.
+          · 'evaluadas' (NT Evaluadas):  NT ya «Evaluada» → solo se consulta ahí.
+        Así quien evalúa no consulta las evaluadas y quien consulta no entra a evaluar."""
+        ev = self.repo.evaluacion(id_eval)
+        if not ev:
+            raise ErrorNegocio("Evaluación no encontrada.", 404)
+        evaluada = ev["estado_nt"] == "EVALUADA"
+        if submodulo == "evaluar" and evaluada:
+            raise ErrorNegocio(f"La NT {ev['codigo_nt']} ya está «Evaluada»: su evaluación se consulta en "
+                               "«NT Evaluadas».", 403)
+        if submodulo == "evaluadas" and not evaluada:
+            raise ErrorNegocio(f"La NT {ev['codigo_nt']} aún no está «Evaluada»: no aparece en «NT Evaluadas».", 404)
+        return ev
 
     # ── Consulta ──
     def obtener(self, id_eval: int) -> dict:

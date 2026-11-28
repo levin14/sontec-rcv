@@ -1,6 +1,9 @@
 """Acceso a datos de la Nota Técnica NT-RCV y sus tablas hijas."""
 from sqlalchemy import text, select
 from sqlalchemy.orm import Session
+from app.services.geo_catalogo import sql_norm
+
+from app.core.anio_nt import anio_valido, sql_anio_codigo
 
 
 class NotaTecnicaRepository:
@@ -15,15 +18,17 @@ class NotaTecnicaRepository:
         if f.get("estado"):
             cond.append("nt.estado = :est"); params["est"] = f["estado"]
         if f.get("depto"):
-            cond.append("LOWER(TRIM(p.departamento)) = LOWER(TRIM(:dep))"); params["dep"] = f["depto"]
+            # Departamento / municipio: comparación normalizada (catálogo único, geo_catalogo)
+            cond.append(f"{sql_norm('p.departamento')} = {sql_norm(':dep')}"); params["dep"] = f["depto"]
         if f.get("mun"):
-            cond.append("LOWER(TRIM(p.municipio)) = LOWER(TRIM(:mun))"); params["mun"] = f["mun"]
-        # Filtro por año (según la fecha de creación de la NT)
-        if f.get("anio"):
-            cond.append("EXTRACT(YEAR FROM nt.created_at)::int = :anio"); params["anio"] = int(f["anio"])
+            cond.append(f"{sql_norm('p.municipio')} = {sql_norm(':mun')}"); params["mun"] = f["mun"]
+        # Filtro por año: el del CÓDIGO de la NT (NT-RCV-2027… → 2027), no la fecha de creación
+        if anio_valido(f.get("anio")):
+            cond.append(f"{sql_anio_codigo()} = :anio"); params["anio"] = anio_valido(f["anio"])
         sql = text(f"""
             SELECT nt.id, nt.codigo_nt, nt.estado, nt.created_at,
                    p.razon_social AS prestador, p.departamento, p.municipio,
+                   p.codigo_habilitacion,                  -- se muestra bajo el nombre del prestador
                    db.regimen, db.periodo_meses, db.modalidad_pago, db.numero_contrato,
                    db.fecha_inicio, db.fecha_fin,          -- vigencia del contrato
                    db.pob_susceptible,
@@ -193,12 +198,25 @@ class NotaTecnicaRepository:
         return [dict(r._mapping) for r in self.db.execute(sql, params)]
 
     def bandeja_concertacion(self, estados: list[str], desde: str | None = None,
-                             hasta: str | None = None, codigo: str | None = None) -> list[dict]:
+                             hasta: str | None = None, codigo: str | None = None,
+                             anio: int | None = None, depto: str | None = None,
+                             mun: str | None = None) -> list[dict]:
         """Bandeja de concertación: NT en los estados indicados, con los datos
         relevantes para la lista tipo inbox. Filtros opcionales: rango de fecha de
-        envío (updated_at) y código de NT (coincidencia parcial, sin mayúsculas)."""
+        envío (updated_at), código de NT (coincidencia parcial, sin mayúsculas),
+        año de la NT (el de su código: NT-RCV-2027… → 2027) y departamento /
+        municipio del PRESTADOR de la NT."""
         cond = ["nt.estado = ANY(:estados)"]
         params: dict = {"estados": estados}
+        if anio_valido(anio):
+            cond.append(f"{sql_anio_codigo()} = :anio"); params["anio"] = anio_valido(anio)
+
+        # Departamento y municipio: valores del catálogo único (p. ej. «NARIÑO», «PUERTO ASIS»);
+        # se comparan normalizados (sin tildes, espacios ni mayúsculas) con lo guardado en prestadores.
+        if depto and depto.strip():
+            cond.append(f"{sql_norm('p.departamento')} = {sql_norm(':depto')}"); params["depto"] = depto
+        if mun and mun.strip():
+            cond.append(f"{sql_norm('p.municipio')} = {sql_norm(':mun')}"); params["mun"] = mun
         if desde:
             cond.append("nt.updated_at::date >= :desde"); params["desde"] = desde
         if hasta:
@@ -242,10 +260,20 @@ class NotaTecnicaRepository:
 
     def prestadores_con_conteo(self) -> list[dict]:
         """Todos los prestadores (todas sus columnas) + número de NT-RCV creadas
-        para cada uno (relación notas_tecnicas.id_prestador)."""
-        sql = text("""
+        para cada uno (relación notas_tecnicas.id_prestador) + modalidades de pago de su
+        población susceptible (para el filtro «Modalidad Pago» de Nueva NT).
+        modalidades: lista con 'Cápita' y/o 'PGP' según la columna "ModalidadPago" de
+        base_pob_suceptible (comparación sin tildes ni mayúsculas); vacía si no tiene."""
+        capita = sql_norm('s."ModalidadPago"')
+        sql = text(f"""
             SELECT p.*,
-                   (SELECT COUNT(*) FROM notas_tecnicas nt WHERE nt.id_prestador = p.id) AS total_nt
+                   (SELECT COUNT(*) FROM notas_tecnicas nt WHERE nt.id_prestador = p.id) AS total_nt,
+                   COALESCE((
+                       SELECT ARRAY_AGG(DISTINCT CASE WHEN {capita} = 'CAPITA' THEN 'Cápita' ELSE 'PGP' END)
+                       FROM base_pob_suceptible s
+                       WHERE TRIM(s.cod_habilitacion) = TRIM(p.codigo_habilitacion)
+                         AND {capita} IN ('CAPITA', 'PGP')
+                   ), ARRAY[]::text[]) AS modalidades
             FROM prestadores p
             ORDER BY p.razon_social
         """)

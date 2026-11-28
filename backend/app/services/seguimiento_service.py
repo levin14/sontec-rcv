@@ -13,7 +13,8 @@ Ambas fuentes registran casi todas las transiciones; los eventos repetidos (mism
 destino con pocos segundos de diferencia) se unen en uno solo.
 
 Hitos de la barra de avance (en el orden del ciclo de ciclo_nt.py):
-  Creada → Enviada a concertación → Contrato asignado → En evaluación → Evaluada
+  Creada → Concertación → Concertada → En evaluación → Evaluada
+(«Concertada» = contrato asignado; el antiguo CONTRATO_ASIGNADO del historial se lee como CONCERTADA.)
 Si Concertación DEVUELVE la NT, vuelve a Proyección: los hitos posteriores a «Creada»
 quedan pendientes otra vez y se completan de nuevo cuando la NT se reenvía.
 """
@@ -23,31 +24,35 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
 from app.core import ciclo_nt
+from app.core.anio_nt import anio_valido, sql_anio_codigo
 from app.core.responses import ErrorNegocio
 
 # ── Hitos de la barra de avance ──
 HITOS = [
     {"clave": "CREADA", "titulo": "Creada", "modulo": "Nueva Nota Técnica RCV"},
-    {"clave": "ENVIADA", "titulo": "Enviada a concertación", "modulo": "Concertación"},
-    {"clave": "CONTRATO", "titulo": "Contrato asignado", "modulo": "Concertación"},
+    # Títulos = etiquetas de la fuente única (ciclo_nt.ESTADOS)
+    {"clave": "ENVIADA", "titulo": ciclo_nt.etiqueta("REVISION_PSS"), "modulo": "Concertación"},
+    {"clave": "CONCERTADA", "titulo": ciclo_nt.etiqueta("CONCERTADA"), "modulo": "Concertación"},
     {"clave": "EVALUACION", "titulo": "En evaluación", "modulo": "Evaluación NT"},
     {"clave": "EVALUADA", "titulo": "Evaluada", "modulo": "Evaluación NT"},
 ]
 # Estado de la NT → índice del hito al que corresponde
-HITO_DE_ESTADO = {"EN_CREACION": 0, "DEVUELTA": 0, "REVISION_PSS": 1, "CONCERTADA": 1,
-                  "CONTRATO_ASIGNADO": 2, "EN_EVALUACION": 3, "EVALUADA": 4}
+HITO_DE_ESTADO = {"EN_CREACION": 0, "DEVUELTA": 0, "REVISION_PSS": 1, "CONCERTADA": 2,
+                  "EN_EVALUACION": 3, "EVALUADA": 4}
+# Valores de estado que solo quedan en el HISTORIAL (antes de la unificación) → estado actual
+_ESTADO_HISTORICO = {"CONTRATO_ASIGNADO": "CONCERTADA"}
 
 # Bitácora de Concertación: tipo_accion → estado al que pasa la NT
-# (AJUSTE_REALIZADO no cambia el estado: no es un hito)
+# (AJUSTE_REALIZADO no cambia el estado: no es un hito). «CONTRATO_ASIGNADO» es la acción
+# de asignar el contrato → la NT queda CONCERTADA; «CONCERTADA» es la acción anterior equivalente.
 _BITACORA = {"ENVIO_REVISION": "REVISION_PSS", "DEVOLUCION": "DEVUELTA", "CONCERTADA": "CONCERTADA",
-             "CONTRATO_ASIGNADO": "CONTRATO_ASIGNADO", "ENVIO_EVALUACION": "EN_EVALUACION"}
-# Acciones de auditoría que son transiciones del ciclo
-_ACCIONES_CICLO = tuple(t[2] for t in ciclo_nt.TRANSICIONES.values())
+             "CONTRATO_ASIGNADO": "CONCERTADA", "ENVIO_EVALUACION": "EN_EVALUACION"}
+# Acciones de auditoría que son transiciones del ciclo (+ CONCERTAR, ya eliminada, por el historial)
+_ACCIONES_CICLO = tuple(t[2] for t in ciclo_nt.TRANSICIONES.values()) + ("CONCERTAR",)
 # Nombre del evento en el historial, según el estado al que pasa la NT
-_EVENTO = {"EN_CREACION": "NT creada", "REVISION_PSS": "Enviada a concertación",
-           "DEVUELTA": "Devuelta a proyección", "CONCERTADA": "Concertada",
-           "CONTRATO_ASIGNADO": "Contrato asignado", "EN_EVALUACION": "Enviada a evaluación",
-           "EVALUADA": "Evaluación finalizada"}
+_EVENTO = {"EN_CREACION": "NT creada", "REVISION_PSS": ciclo_nt.etiqueta("REVISION_PSS"),
+           "DEVUELTA": "Devuelta a proyección", "CONCERTADA": ciclo_nt.etiqueta("CONCERTADA"),
+           "EN_EVALUACION": "Enviada a evaluación", "EVALUADA": "Evaluación finalizada"}
 _UNIR_SEGUNDOS = 5     # dos registros del mismo cambio con ≤ 5 s de diferencia = un solo evento
 
 
@@ -61,8 +66,12 @@ class SeguimientoService:
         self.db = db
 
     # ─────────────── lectura de datos ───────────────
-    def _notas(self, id_nt: int | None = None) -> list[dict]:
+    def _notas(self, id_nt: int | None = None, anio: int | None = None) -> list[dict]:
         filtro = "WHERE nt.id = :id" if id_nt else "WHERE nt.estado IN :estados"
+        params: dict = {}
+        # Año de la NT = el de su código (NT-RCV-2027… → 2027); sin año = todos
+        if not id_nt and anio_valido(anio):
+            filtro += f" AND {sql_anio_codigo()} = :anio"; params["anio"] = anio_valido(anio)
         sql = text(f"""
             SELECT nt.id, nt.codigo_nt, nt.estado, nt.created_at, nt.created_by,
                    p.razon_social AS prestador, p.codigo_habilitacion, p.departamento, p.municipio,
@@ -75,7 +84,7 @@ class SeguimientoService:
         if id_nt:
             return [dict(r._mapping) for r in self.db.execute(sql, {"id": id_nt})]
         sql = sql.bindparams(bindparam("estados", expanding=True))
-        return [dict(r._mapping) for r in self.db.execute(sql, {"estados": list(HITO_DE_ESTADO)})]
+        return [dict(r._mapping) for r in self.db.execute(sql, {"estados": list(HITO_DE_ESTADO), **params})]
 
     def _eventos(self, notas: list[dict]) -> dict[int, list[dict]]:
         """Eventos (cambios de estado) de cada NT, unidos de la bitácora y la auditoría."""
@@ -99,9 +108,11 @@ class SeguimientoService:
         """).bindparams(bindparam("ids", expanding=True), bindparam("acciones", expanding=True))
         creada = {n["id"]: n["created_at"] for n in notas}
         for r in self.db.execute(auditoria, {"ids": ids, "acciones": list(_ACCIONES_CICLO)}).mappings():
+            # Estado del historial anterior a la unificación (CONTRATO_ASIGNADO) → CONCERTADA
+            estado = _ESTADO_HISTORICO.get(r["estado"], r["estado"])
             # Se ignoran registros anteriores a la creación (ids reutilizados de NT borradas)
-            if r["estado"] in HITO_DE_ESTADO and r["fecha"] >= creada[r["id_nt"]] - timedelta(seconds=1):
-                crudos[r["id_nt"]].append({"fecha": r["fecha"], "estado": r["estado"],
+            if estado in HITO_DE_ESTADO and r["fecha"] >= creada[r["id_nt"]] - timedelta(seconds=1):
+                crudos[r["id_nt"]].append({"fecha": r["fecha"], "estado": estado,
                                            "usuario": r["id_usuario"], "comentario": None})
 
         salida = {}
@@ -145,9 +156,6 @@ class SeguimientoService:
                 continue
             if e["estado"] == "REVISION_PSS":
                 envios += 1
-            if e["estado"] == "CONCERTADA" and idx in alcanzado:
-                alcanzado[idx]["concertada"] = e["fecha"]     # sub-estado dentro del mismo hito
-                continue
             alcanzado[idx] = {"evento": e}
 
         terminado = nt["estado"] == "EVALUADA"
@@ -178,7 +186,6 @@ class SeguimientoService:
                 "usuario": nombres.get(ev["usuario"]) if ev else None,
                 "comentario": ev["comentario"] if ev else None,
                 "dias": dias,
-                "concertada": alcanzado.get(i, {}).get("concertada"),
                 # Envíos a concertación (si hubo devoluciones se reenvía más de una vez)
                 "intentos": envios if h["clave"] == "ENVIADA" and envios > 1 else None,
                 "primera_fecha": primer_envio if h["clave"] == "ENVIADA" and envios > 1 else None,
@@ -229,9 +236,10 @@ class SeguimientoService:
         }
 
     # ─────────────── API del servicio ───────────────
-    def listar(self) -> list[dict]:
-        """NT del ciclo con su resumen: hito actual, avance y días (para el listado)."""
-        notas = self._notas()
+    def listar(self, anio: int | None = None) -> list[dict]:
+        """NT del ciclo con su resumen: hito actual, avance y días (para el listado).
+        anio (opcional): año de la NT según su código; sin anio = todos los años."""
+        notas = self._notas(anio=anio)
         eventos = self._eventos(notas)
         nombres = self._usuarios({e["usuario"] for l in eventos.values() for e in l} | {n["created_by"] for n in notas})
         ahora = datetime.now()

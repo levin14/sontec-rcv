@@ -4,8 +4,12 @@ import { listarNotas, enviarConcertacion } from '../../api/notas';
 import ModalDevoluciones from '../../components/notas/ModalDevoluciones';
 import Regimen from '../../components/Regimen';
 import TotalFilas from '../../components/TotalFilas';
+import FiltroAnio, { ANIO_INICIAL } from '../../components/FiltroAnio';
+import FiltroGeo from '../../components/FiltroGeo';
+import CeldaPrestador from '../../components/CeldaPrestador';
 import EstadoNT from '../../components/ciclo/EstadoNT';
-import { EDITABLE_EN, ESTADOS_CICLO, etiquetaEstado } from '../../utils/cicloNT';
+import FiltroEstadoNT from '../../components/ciclo/FiltroEstadoNT';
+import { EDITABLE_EN } from '../../utils/cicloNT';
 
 const fmtCOP = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
 // Etiquetas, etapas y estados editables vienen del ciclo de vida compartido (utils/cicloNT)
@@ -16,9 +20,9 @@ const EDITABLES = EDITABLE_EN.PROYECCION;
 export default function ListaNotas() {
   const navigate = useNavigate();
   const [notas, setNotas] = useState([]);
-  const [f, setF] = useState({ codigo: '', estado: '', depto: '', mun: '', anio: '' });
+  // Año por defecto: 2027 (año del código NT); '' = «Todos»
+  const [f, setF] = useState({ codigo: '', estado: '', depto: '', mun: '', anio: ANIO_INICIAL });
   const [cargando, setCargando] = useState(false);
-  const [opciones, setOpciones] = useState({ codigos: [], deptos: [], muns: [], anios: [] });
   const [msg, setMsg] = useState('');
   const [verDevolucion, setVerDevolucion] = useState(null);   // NT cuyas observaciones de devolución se muestran
 
@@ -29,7 +33,7 @@ export default function ListaNotas() {
     setMsg('');
     try {
       const r = await enviarConcertacion(n.id);
-      if (r.success) { alert(`✅ NT ${n.codigo_nt} enviada a concertación.`); cargar(); }
+      if (r.success) { alert(`✅ NT ${n.codigo_nt} enviada a Concertación.`); cargar(); }
       else setMsg(r.message);
     } catch (e) { setMsg(e.response?.data?.message || e.message); }
   }
@@ -40,22 +44,8 @@ export default function ListaNotas() {
     listarNotas(params).then(r => r.success && setNotas(r.data)).finally(() => setCargando(false));
   }, [f]);
   useEffect(() => { cargar(); }, [f.anio]); // carga inicial y al cambiar el año
-  // Opciones de los filtros tipo <select>, tomadas de la lista completa (sin filtrar)
-  useEffect(() => {
-    listarNotas({}).then(r => {
-      if (!r.success) return;
-      const uniq = (arr) => [...new Set(arr.filter(Boolean))].sort();
-      // Años disponibles tomados de la fecha de creación de las NT (desc)
-      const anios = [...new Set(r.data.map(n => n.created_at ? String(n.created_at).slice(0, 4) : null).filter(Boolean))]
-        .sort((a, b) => b.localeCompare(a));
-      setOpciones({
-        codigos: uniq(r.data.map(n => n.codigo_nt)),
-        deptos: uniq(r.data.map(n => n.departamento)),
-        muns: uniq(r.data.map(n => n.municipio)),
-        anios,
-      });
-    });
-  }, []);
+  // (Las opciones de los filtros ya no salen de los datos: años fijos 2027–2035 en FiltroAnio y
+  //  departamento/municipio del catálogo único en FiltroGeo)
 
   return (
     // card-tabla: tarjeta de alto parejo; la tabla ocupa el espacio que dejan los filtros
@@ -73,37 +63,18 @@ export default function ListaNotas() {
           elementos se envuelven a la siguiente línea con flex-wrap sin desbordarse.
           Orden: [Año] [Buscar código] [Departamento] [Municipio] [Estado] [Filtrar] [Nueva NT] */}
       <div className="d-flex flex-wrap align-items-center gap-2 mb-2">
-        {/* Filtro por año */}
-        <select className="form-select form-select-sm" style={{ width: 110 }}
-                value={f.anio} onChange={e => setF({ ...f, anio: e.target.value })}>
-          <option value="">Año: todos</option>
-          {opciones.anios.map(a => <option key={a} value={a}>{a}</option>)}
-        </select>
+        {/* Filtro por año (2027–2035 + Todos; por defecto 2027): al cambiarlo se recarga la lista */}
+        <FiltroAnio valor={f.anio} onChange={a => setF({ ...f, anio: a })} />
         {/* Búsqueda por código de NT (ancho fijo; NO usa flex-grow para no ocupar toda la fila) */}
         <input type="text" className="form-control form-control-sm" style={{ width: 200 }}
                value={f.codigo}
                placeholder="🔍 Buscar código de NT…"
                onChange={e => setF({ ...f, codigo: e.target.value })}
                onKeyDown={e => e.key === 'Enter' && cargar()} />
-        {/* Departamento */}
-        <select className="form-select form-select-sm" style={{ width: 205 }}
-                value={f.depto} onChange={e => setF({ ...f, depto: e.target.value })}>
-          <option value="">Todos los departamentos</option>
-          {opciones.deptos.map(d => <option key={d} value={d}>{d}</option>)}
-        </select>
-        {/* Municipio */}
-        <select className="form-select form-select-sm" style={{ width: 190 }}
-                value={f.mun} onChange={e => setF({ ...f, mun: e.target.value })}>
-          <option value="">Todos los municipios</option>
-          {opciones.muns.map(m => <option key={m} value={m}>{m}</option>)}
-        </select>
-        {/* Estado */}
-        <select className="form-select form-select-sm" style={{ width: 150 }}
-                value={f.estado} onChange={e => setF({ ...f, estado: e.target.value })}>
-          <option value="">Todos los estados</option>
-          {/* Estados en el orden del ciclo de vida */}
-          {ESTADOS_CICLO.map(e => <option key={e} value={e}>{etiquetaEstado(e)}</option>)}
-        </select>
+        {/* Departamento + Municipio (dependiente) del catálogo único del sistema */}
+        <FiltroGeo depto={f.depto} mun={f.mun} onChange={(depto, mun) => setF({ ...f, depto, mun })} />
+        {/* Estado: filtro único del sistema (lista canónica, todos los estados del ciclo) */}
+        <FiltroEstadoNT modulo="notas" valor={f.estado} onChange={v => setF({ ...f, estado: v })} />
         {/* Botón Filtrar (azul) */}
         <button className="btn btn-sm btn-primary" onClick={cargar} title="Filtrar">
           <i className="fas fa-filter"></i></button>
@@ -113,24 +84,35 @@ export default function ListaNotas() {
       </div>
 
       {/* tabla-scroll dentro de card-tabla: ocupa el resto del alto de la tarjeta (flexible);
-          scroll vertical interno y encabezado fijo. Ancho y scroll horizontal sin cambios. */}
-      <div className="tbl-scroll tabla-scroll">
-        <table className="table table-hover s-tbl" style={{ minWidth: 1140 }}>
+          scroll vertical interno y encabezado fijo.
+          Scroll HORIZONTAL: el contenedor (.tbl-scroll) tiene overflow-x:auto y la tabla un ancho
+          mínimo (minWidth) para que las columnas Departamento/Municipio no compriman el resto;
+          tbl-scroll-x hace visible la barra horizontal.
+          tabla-acciones-fija: la última columna (acciones) queda fija a la derecha al desplazar. */}
+      <div className="tbl-scroll tabla-scroll tbl-scroll-x">
+        <table className="table table-hover s-tbl tabla-acciones-fija" style={{ minWidth: 1440 }}>
           <thead><tr>
-            <th>Código NT</th><th>Prestador</th><th>Creada</th><th>Período</th>
+            {/* Departamento y Municipio del prestador, a la derecha de «Prestador» */}
+            <th>Código NT</th><th>Prestador</th><th>Departamento</th><th>Municipio</th><th>Creada</th><th>Período</th>
             <th>Pob. Susc.</th><th>Rég.</th><th>Modalidad</th><th>N.º Contrato</th>
             <th>Fecha inicio</th><th>Fecha fin</th><th>Costo Total</th><th>Estado</th><th></th>
           </tr></thead>
           <tbody>
-            {cargando && <tr><td colSpan={13} className="text-center py-3 text-muted">Cargando…</td></tr>}
+            {/* colSpan = total de columnas (15) */}
+            {cargando && <tr><td colSpan={15} className="text-center py-3 text-muted">Cargando…</td></tr>}
             {!cargando && notas.length === 0 && (
-              <tr><td colSpan={13} className="text-center py-4 text-muted">
+              <tr><td colSpan={15} className="text-center py-4 text-muted">
                 <i className="fas fa-folder-open fa-2x d-block mb-2 opacity-25"></i>Sin notas técnicas.</td></tr>
             )}
             {notas.map(n => (
               <tr key={n.id}>
                 <td><code>{n.codigo_nt}</code></td>
-                <td title={n.prestador} style={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{n.prestador}</td>
+                {/* Prestador: nombre y, debajo, su código de habilitación (texto pequeño y gris) */}
+                <CeldaPrestador nombre={n.prestador} codigo={n.codigo_habilitacion} ancho={220} />
+                {/* Ubicación del prestador de la NT (la devuelve GET /notas: p.departamento, p.municipio) */}
+                <td className="text-nowrap">{n.departamento || '—'}</td>
+                <td title={n.municipio || ''} style={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {n.municipio || '—'}</td>
                 <td className="text-nowrap">{n.created_at ? String(n.created_at).substring(0, 10) : '—'}</td>
                 <td className="text-center">{n.periodo_meses || '—'} m</td>
                 <td className="text-center">{(n.pob_susceptible || 0).toLocaleString('es-CO')}</td>
@@ -163,7 +145,7 @@ export default function ListaNotas() {
                       <i className="fas fa-paper-plane"></i>
                     </button>
                   ) : (
-                    <button className="btn btn-xs btn-outline-secondary" title="Ya enviada a concertación" disabled>
+                    <button className="btn btn-xs btn-outline-secondary" title="Ya enviada a Concertación" disabled>
                       <i className="fas fa-paper-plane"></i>
                     </button>
                   )}

@@ -21,6 +21,8 @@ class Prestador(Base):
     email = Column(String(120))
     representante_legal = Column(String(150))
     zona = Column(String(20))   # 'Rural' | 'Urbano'
+    # Plantilla Excel de NT asignada: 'PLANTILLA 1' | 'PLANTILLA 2' | 'PLANTILLA 3' (NULL = sin asignar)
+    plantilla = Column(String(20))
     id_usuario = Column(Integer)
     activo = Column(Boolean, default=True)
 

@@ -4,6 +4,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
+from app.core import ciclo_nt
 from app.core.deps import require_permiso, get_current_claims
 from app.core.responses import ok
 from app.repositories.nota_tecnica_repository import NotaTecnicaRepository
@@ -19,7 +20,9 @@ router = APIRouter(prefix="/api/notas", tags=["Notas Técnicas"])
 def listar(codigo: str | None = None, estado: str | None = None,
            depto: str | None = None, mun: str | None = None,
            anio: int | None = None, db: Session = Depends(get_db)):
-    f = {"codigo": codigo, "estado": estado, "depto": depto, "mun": mun, "anio": anio}
+    # estado: valor real de la lista canónica (ciclo_nt.ESTADOS_FILTRO["notas"]); vacío = todos
+    f = {"codigo": codigo, "estado": ciclo_nt.estado_filtro(estado, "notas"),
+         "depto": depto, "mun": mun, "anio": anio}
     return ok(NotaTecnicaRepository(db).listar(f), "Listado de NT-RCV.")
 
 

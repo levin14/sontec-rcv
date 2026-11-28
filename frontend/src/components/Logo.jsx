@@ -10,7 +10,7 @@ export default function Logo({ compacto = false, claro = false, className = '' }
       {!compacto && (
         <div className="logo-texto">
           <span className={`logo-titulo${claro ? ' claro' : ''}`}>SONTEC</span>
-          <span className={`logo-sub${claro ? ' claro' : ''}`}>Nota Técnica · Riesgo Cardiovascular</span>
+          <span className={`logo-sub${claro ? ' claro' : ''}`}></span>
         </div>
       )}
     </div>

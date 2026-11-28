@@ -2,7 +2,9 @@ import { useState, useEffect } from 'react';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LabelList,
 } from 'recharts';
-import { getDepartamentos, getMunicipios, getPrestadores, getGraficasPoblacion } from '../../api/notas';
+import { getPrestadores, getGraficasPoblacion } from '../../api/notas';
+// Departamentos y municipios: catálogo único del sistema (antes: valores distintos de la población)
+import useGeo from '../../hooks/useGeo';
 import { regimenCorto } from '../../utils/regimen';
 import Kpi from '../../components/Kpi';
 
@@ -123,16 +125,15 @@ const colsN = (t) => [{ k: 'k', t }, { k: 'n', t: 'Personas', num: true }];
 
 // Módulo Gráficas de población: distribución de la población susceptible.
 export default function GraficasPoblacion() {
-  const [deptos, setDeptos] = useState([]);
-  const [muns, setMuns] = useState([]);
   const [prestadores, setPrestadores] = useState([]);
   const [f, setF] = useState({ depto: '', mun: '', cod: '', regimen: '' });
   const [d, setD] = useState(null);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState('');
+  // Departamentos y municipios del catálogo único del sistema (municipio dependiente)
+  const { departamentos: deptos, municipiosDe } = useGeo();
+  const muns = municipiosDe(f.depto);
 
-  useEffect(() => { getDepartamentos().then(r => r.success && setDeptos(r.data)); }, []);
-  useEffect(() => { if (f.depto) getMunicipios(f.depto).then(r => r.success && setMuns(r.data)); else setMuns([]); }, [f.depto]);
   useEffect(() => { getPrestadores(f.depto, f.mun).then(r => r.success && setPrestadores(r.data)); }, [f.depto, f.mun]);
 
   // Recalcula las gráficas al cambiar cualquier filtro
@@ -175,7 +176,7 @@ export default function GraficasPoblacion() {
           </div>
           <div className="col-12 col-sm-6 col-lg">
             <label className="filtros-lbl">Municipio</label>
-            <select className="form-select form-select-sm" value={f.mun}
+            <select className="form-select form-select-sm" value={f.mun} disabled={!f.depto}
                 onChange={e => setF({ ...f, mun: e.target.value, cod: '' })}>
               <option value="">Todos</option>
               {muns.map(x => <option key={x} value={x}>{x}</option>)}

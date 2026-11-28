@@ -8,7 +8,8 @@ export const PANTALLAS = [
   { ruta: '/dashboard',         modulo: 'dashboard' },
   { ruta: '/notas',             modulo: 'nt_cv' },
   { ruta: '/concertacion',      modulo: 'concertacion' },
-  { ruta: '/evaluacion',        modulo: 'evaluacion_nt' },     // Evaluación de Nota Técnica
+  { ruta: '/evaluacion',        modulo: 'evaluacion_nt' },     // Evaluación NT (realizar la evaluación)
+  { ruta: '/evaluacion/evaluadas', modulo: 'nt_evaluadas' },   // NT Evaluadas (consulta)
   { ruta: '/seguimiento',       modulo: 'seguimiento_nt' },    // Seguimiento NT
   { ruta: '/consulta',          modulo: 'consulta_poblacion' },
   { ruta: '/consulta/graficas', modulo: 'graficas_poblacion' },

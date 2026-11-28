@@ -15,9 +15,10 @@ export const ETAPAS = {
 export const ESTADOS = {
   EN_CREACION:       { etapa: 'PROYECCION',   etiqueta: 'En proyección',          clase: 'bg-light text-dark border' },
   DEVUELTA:          { etapa: 'PROYECCION',   etiqueta: 'Devuelta',               clase: 'bg-danger' },
-  REVISION_PSS:      { etapa: 'CONCERTACION', etiqueta: 'Enviada a concertación', clase: 'bg-warning text-dark' },
-  CONCERTADA:        { etapa: 'CONCERTACION', etiqueta: 'En concertación',        clase: 'bg-info text-dark' },
-  CONTRATO_ASIGNADO: { etapa: 'CONCERTACION', etiqueta: 'Contratada',             clase: 'bg-success' },
+  // ② Concertación: «Concertación» (antes «Enviada a concertación») y «Concertada» (contrato
+  // asignado; unifica el antiguo «Contratada» / CONTRATO_ASIGNADO, que ya no existe)
+  REVISION_PSS:      { etapa: 'CONCERTACION', etiqueta: 'Concertación',           clase: 'bg-warning text-dark' },
+  CONCERTADA:        { etapa: 'CONCERTACION', etiqueta: 'Concertada',             clase: 'bg-success' },
   EN_EVALUACION:     { etapa: 'EVALUACION',   etiqueta: 'En evaluación',          clase: 'bg-primary' },
   EVALUADA:          { etapa: 'EVALUACION',   etiqueta: 'Evaluada',               clase: 'bg-secondary' },
   // Fuera del ciclo (flujo IPS anterior / cierres administrativos)
@@ -29,11 +30,22 @@ export const ESTADOS = {
 // Estados en los que cada etapa puede MODIFICAR la NT (el backend aplica el mismo bloqueo)
 export const EDITABLE_EN = {
   PROYECCION:   ['EN_CREACION', 'DEVUELTA'],
-  CONCERTACION: ['REVISION_PSS', 'CONCERTADA'],
+  CONCERTACION: ['REVISION_PSS'],   // «Concertada» ya tiene contrato: queda bloqueada
   EVALUACION:   ['EN_EVALUACION'],
 };
 
 export const etiquetaEstado = (e) => ESTADOS[e]?.etiqueta || e || '—';
 export const etapaDe = (e) => ESTADOS[e]?.etapa || null;
-// Estados del ciclo en orden (para filtros tipo <select>)
+// ── LISTA CANÓNICA de estados para los FILTROS (fuente única; en el orden del ciclo) ──
+// Valores reales de notas_tecnicas.estado (los que se envían al backend) con su etiqueta.
+// ENVIADO_IPS, LIQUIDADA y ANULADA quedan fuera (no pertenecen al ciclo). Mismo criterio en
+// backend/app/core/ciclo_nt.py (ESTADOS_CICLO / ESTADOS_FILTRO).
 export const ESTADOS_CICLO = Object.keys(ESTADOS).filter(e => ESTADOS[e].etapa);
+// Subconjunto de la lista canónica que muestra cada módulo (sin etiquetas ni valores propios)
+export const ESTADOS_FILTRO = {
+  notas: ESTADOS_CICLO,                                          // Notas Técnicas RCV
+  concertacion: ESTADOS_CICLO.filter(e => e !== 'EN_CREACION'),  // bandeja: no llegan en proyección
+  evaluacion: ['EN_EVALUACION'],                                 // Evaluación NT (solo pendientes)
+  nt_evaluadas: ['EVALUADA'],                                    // NT Evaluadas (solo consulta)
+  seguimiento: ESTADOS_CICLO,                                    // Seguimiento NT
+};

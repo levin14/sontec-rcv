@@ -1,12 +1,14 @@
-"""Llenado de la PLANTILLA OFICIAL de Nota Técnica (Plantilla Nota Tecnica 2027 V1).
+"""Llenado de la PLANTILLA de Nota Técnica ASIGNADA AL PRESTADOR (PLANTILLA 1, 2 o 3).
 
-Genera el .xlsx de descarga "Descargar NT-RCV (Excel)" a partir del archivo
-oficial guardado en app/data/plantilla_oficial/:
+Genera el .xlsx de descarga "Descargar NT-RCV (Excel)" a partir del archivo de la
+plantilla guardado en app/data/plantillas_nt/ (PLANTILLA N = archivo que empieza por «N.»):
 
   · BASE POBLACION SUCEPTIBLE  → se llena desde la fila 2 con la población de la NT
   · BASE POBLACÓN OBJETO       → se llena desde la fila 2 con la población de la NT
-  · NT_RCV OK                  → se conserva intacta; sus fórmulas (COUNTIF/COUNTIFS)
-                                 leen las dos hojas BASE y Excel las recalcula al abrir
+  · NT_RCV OK                  → solo se escriben el Código NT (C4, «ID») y los datos básicos
+                                 de la NT (C5:C16); servicios (filas 28–336), medicamentos y
+                                 fórmulas quedan intactos. Sus fórmulas (COUNTIF/COUNTIFS) leen
+                                 las dos hojas BASE y Excel las recalcula al abrir
   · DEFINICION DE VARIABLES, GUIAS DE PRACTICAS CLINCIAS, ANEXO 1 INDICADORES DE
     RESULTAD y FICHA TECNICA DE INDICADORES → se conservan intactas
   · Hoja3, ANEXO 2 y Hoja1 → se quitan (ninguna hoja conservada las usa)
@@ -34,8 +36,61 @@ from functools import lru_cache
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-RUTA_PLANTILLA = (Path(__file__).resolve().parent.parent / "data" / "plantilla_oficial"
-                  / "Plantilla Nota Tecnica 2027 V1.xlsx")
+# ── Plantillas de NT (carpeta app/data/plantillas_nt/, la del módulo «Plantillas de Nota Técnica») ──
+# Cada prestador tiene asignada una plantilla (prestadores.plantilla). Al descargar el Excel de una
+# NT se usa la del prestador de la NT: PLANTILLA N = el .xlsx cuyo nombre empieza por «N.»
+# (regla única en plantilla_nt_service). Basta con copiar o reemplazar el archivo en la carpeta
+# (el cambio se detecta por su fecha de modificación). Las tres deben tener las hojas de
+# HOJAS_CONSERVAR y las mismas columnas en las hojas BASE; pueden variar las filas de CÓDIGO CUPS.
+# Sin plantilla asignada o sin archivo → «plantilla no disponible» (ya no hay plantilla por defecto).
+from app.services.plantilla_nt_service import PLANTILLAS_NT as PLANTILLAS, archivo_de_plantilla
+
+
+class PlantillaNoDisponible(Exception):
+    """La plantilla no está asignada, no es válida o no tiene la estructura esperada."""
+
+
+def ruta_plantilla(plantilla: str | None) -> Path:
+    """Archivo base de la plantilla asignada al prestador.
+    Sin asignar o no válida → PlantillaNoDisponible; archivo ausente → FileNotFoundError."""
+    if not plantilla:
+        raise PlantillaNoDisponible("el prestador no tiene plantilla asignada")
+    if plantilla not in PLANTILLAS:
+        raise PlantillaNoDisponible(f"la plantilla «{plantilla}» no es válida")
+    ruta = archivo_de_plantilla(plantilla)
+    if ruta is None:
+        raise FileNotFoundError(f"un archivo .xlsx cuyo nombre empiece por «{PLANTILLAS[plantilla]}.»")
+    return ruta
+
+
+# ── DATOS BÁSICOS de la NT en la hoja «NT_RCV OK» (bloque «DATOS BÁSICOS DEL CONTRATO», B4:C16) ──
+# (fila, etiqueta esperada en la columna B ya normalizada, clave del dato). El valor va en la
+# columna C. Solo se escribe si la etiqueta de la plantilla coincide: así una plantilla con otra
+# disposición no queda con datos en celdas equivocadas. El Código NT (nombre de la NT) va en C4 «ID».
+DATOS_BASICOS = [
+    (4, "ID", "codigo_nt"),
+    (5, "DEPARTAMENTO", "departamento"),
+    (6, "MUNICIPIO", "municipio"),
+    (7, "NIT", "nit"),
+    (8, "CODIGODEHABILITACION", "codigo_habilitacion"),
+    (9, "RAZONSOCIAL", "razon_social"),
+    (10, "REGIMEN", "regimen"),
+    (11, "NDECONTRATO", "numero_contrato"),
+    (12, "PERIODOCONTRATACION", "periodo_meses"),
+    (13, "VALORNOTATECNICA", "valor_nt"),
+    (14, "MODALIDADDEPAGO", "modalidad_pago"),
+    (15, "FECHAIN", "fecha_inicio"),        # la plantilla dice «FECHA INCIO CONTRATO»
+    (16, "FECHAFINAL", "fecha_fin"),
+]
+# Si estos datos faltan se conserva el valor de la plantilla: las fórmulas de servicios usan $C$12
+CONSERVAR_SI_VACIO = {"periodo_meses"}
+
+
+def _etiqueta_norm(texto: str | None) -> str:
+    """«N° DE CONTRATO» → «NDECONTRATO»: mayúsculas, sin tildes ni símbolos ni espacios."""
+    import unicodedata
+    t = unicodedata.normalize("NFD", (texto or "").upper())
+    return re.sub(r"[^A-Z0-9]", "", "".join(c for c in t if unicodedata.category(c) != "Mn"))
 
 HOJA_SUSCEPTIBLE = "BASE POBLACION SUCEPTIBLE"
 HOJA_OBJETO = "BASE POBLACÓN OBJETO"          # así está escrito en la plantilla (Ó, sin I)
@@ -178,7 +233,7 @@ def _compactar_cadenas(partes: dict, hojas: list[str]) -> None:
     partes[ruta] = (prologo + apertura + "".join(nuevos) + "</sst>").encode("utf-8")
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=4)      # una entrada por plantilla (PLANTILLA 1, 2 y 3)
 def _preparar(ruta: str, mtime: float) -> dict:
     """Lee la plantilla oficial y deja un paquete base con solo las 3 hojas.
     Se cachea (por ruta + fecha de modificación) para no repetir el trabajo."""
@@ -190,7 +245,7 @@ def _preparar(ruta: str, mtime: float) -> dict:
     nombres = [h["nombre"] for h in hojas]
     for n in HOJAS_CONSERVAR:
         if n not in nombres:
-            raise ValueError(f"La plantilla oficial no tiene la hoja «{n}».")
+            raise PlantillaNoDisponible(f"La plantilla «{Path(ruta).name}» no tiene la hoja «{n}».")
     conservar = [h for h in hojas if h["nombre"] in HOJAS_CONSERVAR]
     quitar = [h for h in hojas if h["nombre"] not in HOJAS_CONSERVAR]
     idx_viejo = {h["nombre"]: i for i, h in enumerate(hojas)}
@@ -253,6 +308,15 @@ def _preparar(ruta: str, mtime: float) -> dict:
     # 9) Cadenas compartidas: solo las que siguen en uso
     _compactar_cadenas(partes, [h["ruta"] for h in conservar])
 
+    # 9b) Hoja «NT_RCV OK»: ruta y etiquetas de la columna B del bloque de datos básicos
+    #     (para escribir el Código NT y los datos de la NT en la columna C)
+    resumen = next(h for h in conservar if h["nombre"] == HOJA_RESUMEN)
+    rutas[HOJA_RESUMEN] = resumen["ruta"]
+    xml_res = partes[resumen["ruta"]].decode("utf-8")
+    cadenas = re.findall(r"<si>.*?</si>|<si/>", partes.get("xl/sharedStrings.xml", b"").decode("utf-8"), re.S)
+    etiquetas_basicos = {fila: _etiqueta_norm(_texto_celda(xml_res, f"B{fila}", cadenas))
+                         for fila, _, _ in DATOS_BASICOS}
+
     # 10) Quitar del paquete todo lo que ya no es alcanzable (hojas eliminadas,
     #     sus dibujos/imágenes/impresión, vínculos externos, calcChain…)
     vivos = _alcanzables(partes)
@@ -299,7 +363,68 @@ def _preparar(ruta: str, mtime: float) -> dict:
         partes["docProps/app.xml"] = app.encode("utf-8")
 
     return {"orden": [n for n in orden if n in partes], "partes": partes,
-            "estilos": estilos, "rutas": rutas, "idx_nuevo": idx_nuevo}
+            "estilos": estilos, "rutas": rutas, "idx_nuevo": idx_nuevo, "etiquetas": etiquetas_basicos}
+
+
+# ───────────────────── celdas sueltas de «NT_RCV OK» (datos básicos) ─────────────────────
+def _buscar_celda(xml: str, ref: str):
+    """Coincidencia de la celda <c r="ref" …/> o <c r="ref" …>…</c> (None si no existe)."""
+    return re.search(rf'<c r="{ref}"([^>]*?)(/>|>(.*?)</c>)', xml, re.S)
+
+
+def _texto_celda(xml: str, ref: str, cadenas: list[str]) -> str | None:
+    """Texto de una celda: cadena compartida (t="s"), en línea (inlineStr) o valor directo."""
+    m = _buscar_celda(xml, ref)
+    if not m or not m.group(3):
+        return None
+    cuerpo = m.group(3)
+    if 't="s"' in m.group(1):
+        v = re.search(r"<v>(\d+)</v>", cuerpo)
+        si = cadenas[int(v.group(1))] if v and int(v.group(1)) < len(cadenas) else ""
+        return "".join(re.findall(r"<t[^>]*>([^<]*)</t>", si))
+    t = re.findall(r"<t[^>]*>([^<]*)</t>", cuerpo) or re.findall(r"<v>([^<]*)</v>", cuerpo)
+    return "".join(t) or None
+
+
+def _poner_celda(xml: str, ref: str, valor) -> str:
+    """Escribe `valor` en la celda `ref` conservando su estilo. Si la celda no existe la crea en
+    su fila (en orden de columna); si la fila no existe, la crea. Vacío → celda vacía con estilo."""
+    m = _buscar_celda(xml, ref)
+    estilo = _attr(f"<c{m.group(1)}>", "s") if m else None
+    nueva = _celda(ref, valor, estilo) or f'<c r="{ref}"{f" s={chr(34)}{estilo}{chr(34)}" if estilo else ""}/>'
+    if m:
+        return xml[:m.start()] + nueva + xml[m.end():]
+    col = re.match(r"[A-Z]+", ref).group(0)
+    fila = int(ref[len(col):])
+    mf = re.search(rf'<row r="{fila}"([^>]*?)(/>|>(.*?)</row>)', xml, re.S)
+    if mf:
+        celdas = mf.group(3) or ""
+        # Primera celda de la fila con columna posterior → la nueva va antes
+        pos = next((c.start() for c in re.finditer(r'<c r="([A-Z]+)\d+"', celdas)
+                    if (len(c.group(1)), c.group(1)) > (len(col), col)), len(celdas))
+        fila_xml = f'<row r="{fila}"{mf.group(1)}>{celdas[:pos]}{nueva}{celdas[pos:]}</row>'
+        return xml[:mf.start()] + fila_xml + xml[mf.end():]
+    # Fila inexistente: se inserta antes de la primera fila con número mayor
+    sig = next((r for r in re.finditer(r'<row r="(\d+)"', xml) if int(r.group(1)) > fila), None)
+    fila_xml = f'<row r="{fila}">{nueva}</row>'
+    if sig:
+        return xml[:sig.start()] + fila_xml + xml[sig.start():]
+    return xml.replace("</sheetData>", fila_xml + "</sheetData>", 1)
+
+
+def _escribir_datos_basicos(xml: str, etiquetas: dict, datos: dict) -> str:
+    """Código NT y datos de la NT en la columna C del bloque de datos básicos de «NT_RCV OK».
+    Solo las filas cuya etiqueta (columna B) coincide con la esperada."""
+    for fila, esperada, clave in DATOS_BASICOS:
+        if not (etiquetas.get(fila) or "").startswith(esperada):
+            continue
+        if esperada == "ID" and etiquetas.get(fila) != "ID":
+            continue
+        valor = datos.get(clave)
+        if valor in (None, "") and clave in CONSERVAR_SI_VACIO:
+            continue
+        xml = _poner_celda(xml, f"C{fila}", valor)
+    return xml
 
 
 # ───────────────────────────── escritura de filas ─────────────────────────────
@@ -342,15 +467,24 @@ def _llenar_hoja(xml: str, filas: list[list], n_cols: int, estilos: dict) -> str
     return xml
 
 
-def generar(filas_susceptible: list[list], filas_objeto: list[list]) -> bytes:
+def generar(filas_susceptible: list[list], filas_objeto: list[list], plantilla: str | None,
+            datos_basicos: dict | None = None) -> bytes:
     """Devuelve los bytes del .xlsx con las hojas BASE llenas desde la fila 2.
 
     Cada fila es una lista con los valores en el orden de las columnas de la
-    plantilla (24 para susceptible A..X, 18 para objeto A..R)."""
-    if not RUTA_PLANTILLA.exists():
-        raise FileNotFoundError(f"No se encontró la plantilla oficial: {RUTA_PLANTILLA.name}")
-    base = _preparar(str(RUTA_PLANTILLA), RUTA_PLANTILLA.stat().st_mtime)
+    plantilla (24 para susceptible A..X, 18 para objeto A..R).
+    plantilla: la asignada al prestador ('PLANTILLA 1'…).
+    datos_basicos: Código NT y datos de la NT para el bloque C4:C16 de «NT_RCV OK»
+    (claves de DATOS_BASICOS); las demás celdas de esa hoja no se tocan.
+    Sin plantilla asignada o sin la estructura esperada → PlantillaNoDisponible;
+    archivo ausente → FileNotFoundError."""
+    ruta = ruta_plantilla(plantilla)
+    base = _preparar(str(ruta), ruta.stat().st_mtime)
     partes = dict(base["partes"])     # copia superficial: no se toca la caché
+    if datos_basicos:
+        r = base["rutas"][HOJA_RESUMEN]
+        partes[r] = _escribir_datos_basicos(partes[r].decode("utf-8"), base["etiquetas"],
+                                            datos_basicos).encode("utf-8")
 
     datos = {HOJA_SUSCEPTIBLE: filas_susceptible, HOJA_OBJETO: filas_objeto}
     wb = partes["xl/workbook.xml"].decode("utf-8")

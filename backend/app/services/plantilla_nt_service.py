@@ -12,6 +12,7 @@ Si la carpeta no tiene la plantilla base, se genera automáticamente
 Las columnas PATOLOGIA y ESTADIO traen lista desplegable con los valores válidos.
 """
 import io
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -26,6 +27,33 @@ TIPOS_EXCEL = {
     ".xlsm": "application/vnd.ms-excel.sheet.macroEnabled.12",
     ".xls": "application/vnd.ms-excel",
 }
+
+
+# ── Plantillas asignables a un prestador (prestadores.plantilla) ──
+# CONVENCIÓN: la PLANTILLA N es el archivo .xlsx de esta carpeta cuyo nombre EMPIEZA por «N.»
+#   PLANTILLA 1 → «1. NT RCV 2027 Nariño y Putumayo.xlsx»
+#   PLANTILLA 2 → «2. …xlsx»      PLANTILLA 3 → «3. …xlsx»
+# Basta con copiar (o reemplazar) el archivo aquí para que la descarga de las NT lo use.
+# Solo .xlsx: el Excel de la NT se arma editando el paquete del archivo (ver plantilla_nt_excel).
+PLANTILLAS_NT = {"PLANTILLA 1": "1", "PLANTILLA 2": "2", "PLANTILLA 3": "3"}
+_PREFIJO = re.compile(r"^(\d+)\.")
+
+
+def plantilla_de_archivo(nombre: str) -> str | None:
+    """«1. NT RCV 2027….xlsx» → «PLANTILLA 1» (None si el nombre no corresponde a ninguna)."""
+    m = _PREFIJO.match(nombre)
+    if not m or Path(nombre).suffix.lower() != ".xlsx" or nombre.startswith("~$"):
+        return None
+    return next((p for p, n in PLANTILLAS_NT.items() if n == m.group(1)), None)
+
+
+def archivo_de_plantilla(plantilla: str) -> Path | None:
+    """Archivo base de la plantilla asignada (el más reciente si hubiera varios con el mismo
+    número). None si aún no está en la carpeta."""
+    if not CARPETA.is_dir():
+        return None
+    candidatos = [f for f in CARPETA.iterdir() if f.is_file() and plantilla_de_archivo(f.name) == plantilla]
+    return max(candidatos, key=lambda f: f.stat().st_mtime) if candidatos else None
 
 
 def tipo_mime(ruta: Path) -> str:
@@ -107,6 +135,8 @@ def listar_plantillas() -> list[dict]:
         st = f.stat()
         filas.append({
             "nombre": f.name,
+            # Plantilla que representa este archivo (PLANTILLA 1/2/3) o None si es otro formato
+            "plantilla": plantilla_de_archivo(f.name),
             "fecha_modificacion": datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds"),
             "tamano_kb": round(st.st_size / 1024, 1),
         })

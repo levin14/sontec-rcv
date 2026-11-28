@@ -9,6 +9,8 @@ import TablaPoblacionNT from '../../components/notas/TablaPoblacionNT';
 import Regimen from '../../components/Regimen';
 import { EDITABLE_EN, etiquetaEstado } from '../../utils/cicloNT';
 import TotalFilas from '../../components/TotalFilas';
+// Campo de solo lectura (etiqueta + valor como texto) para los datos que no se editan
+import CampoLectura from '../../components/CampoLectura';
 import { regimenCorto, regimenNombre } from '../../utils/regimen';
 
 /* ════════════════════════════════════════════════════════════════════
@@ -145,13 +147,23 @@ export default function FormNota() {
       a.download = delServidor || `${nt?.codigo_nt || `NT-${id}`}.xlsx`;
       document.body.appendChild(a); a.click(); a.remove();
       window.URL.revokeObjectURL(url);
-    } catch (e) { setMsg(e.response?.data?.message || e.message); }
+    } catch (e) {
+      // Con responseType 'blob' el error del backend ({success, message…}) llega como Blob:
+      // se lee su JSON para mostrar el motivo real (p. ej. «plantilla no disponible»)
+      let m = e.response?.data?.message;
+      if (!m && e.response?.data instanceof Blob) {
+        try { m = JSON.parse(await e.response.data.text()).message; } catch { /* respuesta sin JSON */ }
+      }
+      setMsg(m || e.message);
+    }
     finally { setDescargando(false); }
   }
 
   // ─── Crear NT desde la tabla de prestadores (nuevo flujo) ───
-  // Toma depto/municipio/prestador directamente de la fila seleccionada.
-  function onCrearNT(p) {
+  // Toma depto/municipio/prestador directamente de la fila seleccionada. Si en la tabla se filtró
+  // por «Modalidad Pago», la NT arranca con esa modalidad (se puede cambiar antes de generar).
+  function onCrearNT(p, modalidadFiltro) {
+    if (modalidadFiltro) setModalidad(modalidadFiltro);
     setFiltros({ cod: p.codigo_habilitacion, depto: p.departamento || '', mun: p.municipio || '' });
     setConteos(null);
     setPrestador({
@@ -360,14 +372,14 @@ export default function FormNota() {
 
   // Bloqueo por ETAPA del ciclo de vida (el backend aplica la misma regla):
   //   · desde Notas Técnicas RCV → editable solo en ① Proyección (En proyección / Devuelta)
-  //   · desde Concertación       → editable solo en ② Concertación (Enviada / En concertación)
+  //   · desde Concertación       → editable solo en ② «Concertación» (una NT «Concertada» ya tiene contrato)
   // Al avanzar de etapa, la anterior queda en solo lectura.
   const etapaPantalla = enConcertacion ? 'CONCERTACION' : 'PROYECCION';
   const ntEditable = !soloLectura && (!esEdicion || EDITABLE_EN[etapaPantalla].includes(nt?.estado));
   // Con contrato asignado (número registrado o estado de aprobación/posterior)
   // la NT ya no se modifica: el botón "Actualizar datos" no se renderiza.
   const tieneContrato = !!String(nt?.datos_basicos?.numero_contrato ?? '').trim() ||
-    ['CONTRATO_ASIGNADO', 'EN_EVALUACION', 'EVALUADA', 'ENVIADO_IPS', 'LIQUIDADA'].includes(nt?.estado);
+    ['CONCERTADA', 'EN_EVALUACION', 'EVALUADA', 'ENVIADO_IPS', 'LIQUIDADA'].includes(nt?.estado);
 
   const cv = pob?.curso_vida || {};
   const est = pob?.estadios || {};
@@ -454,100 +466,64 @@ export default function FormNota() {
             </div>
           )}
 
-          {/* ── Fila 1: datos del prestador (solo lectura). 5 + 2 + 2 + 3 (depto + municipio) = 12 ── */}
+          {/* ── Fila 1: datos del PRESTADOR y de la NT (solo consulta → texto, no input).
+                 Prestador 1/4 + NIT, Código, Departamento, Municipio, Régimen y Fase 1/8 cada uno
+                 (.nt-col-8) = 100 %. La fila 2 usa las mismas medidas para quedar alineada. ── */}
           <div className="row g-2">
-            <div className="col-12 col-md-5">
-              <label className="form-label">Prestador NT <span className="text-danger">*</span></label>
-              <input type="text" className="form-control nt-ro" readOnly tabIndex={-1} title={prestador.razon_social}
-                     value={prestador.razon_social} placeholder="Se completará al generar…" />
-            </div>
-            <div className="col-6 col-md-2">
-              <label className="form-label">NIT Prestador</label>
-              <input type="text" className="form-control nt-ro" readOnly tabIndex={-1} value={prestador.nit} />
-            </div>
-            <div className="col-6 col-md-2">
-              <label className="form-label">Código Habilitación</label>
-              <input type="text" className="form-control nt-ro" readOnly tabIndex={-1} value={prestador.codigo_habilitacion} />
-            </div>
-            {/* Departamento y municipio comparten 3/12 (textos cortos; el completo va en el tooltip) */}
             <div className="col-12 col-md-3">
-              <div className="row g-2">
-                <div className="col-6">
-                  <label className="form-label">Departamento</label>
-                  <input type="text" className="form-control nt-ro" readOnly tabIndex={-1}
-                         value={prestador.departamento} title={prestador.departamento} />
-                </div>
-                <div className="col-6">
-                  <label className="form-label">Municipio</label>
-                  <input type="text" className="form-control nt-ro" readOnly tabIndex={-1}
-                         value={prestador.municipio} title={prestador.municipio} />
-                </div>
-              </div>
+              <CampoLectura etiqueta="Prestador NT" requerido valor={prestador.razon_social}
+                            vacio="Se completará al generar…" />
             </div>
+            <div className="col-6 nt-col-8"><CampoLectura etiqueta="NIT Prestador" valor={prestador.nit} /></div>
+            <div className="col-6 nt-col-8"><CampoLectura etiqueta="Código Habilitación" valor={prestador.codigo_habilitacion} /></div>
+            <div className="col-6 nt-col-8"><CampoLectura etiqueta="Departamento" valor={prestador.departamento} /></div>
+            <div className="col-6 nt-col-8"><CampoLectura etiqueta="Municipio" valor={prestador.municipio} /></div>
+            {/* Régimen S / C, a la derecha de Municipio (lo define la población: solo consulta);
+                el nombre completo va en el tooltip */}
+            <div className="col-6 nt-col-8">
+              <CampoLectura etiqueta="Régimen" centrado valor={regimen ? regimenCorto(regimen) : ''}
+                            title={regimen ? regimenNombre(regimen) : 'Según población'} />
+            </div>
+            {/* Fase de atención, a la derecha de Régimen: solo consulta (texto). Se sigue enviando el
+                valor actual al generar / actualizar la NT y en los ajustes de Concertación. */}
+            <div className="col-6 nt-col-8"><CampoLectura etiqueta="Fase Atención" valor={fase} /></div>
           </div>
 
-          {/* ── Fila 2: condiciones de la NT y del contrato, alineadas con las columnas de la fila 1:
-                 Régimen + Período + Modalidad = 5 (bajo "Prestador NT") · Fase = 2 (bajo "NIT") ·
-                 N.º contrato = 2 (bajo "Código") · Fecha inicio + Fecha fin = 3 (bajo depto + municipio) ── */}
+          {/* ── Fila 2: contrato, período y modalidad.
+                 N.º contrato 1/4 (bajo Prestador) + Fecha inicio, Fecha fin, Período y Modalidad 1/8 cada
+                 uno (alineados bajo NIT, Código, Departamento y Municipio). Los bloqueos por etapa no
+                 cambian: Período y Modalidad se bloquean en una NT ya creada (salvo Período en Concertación). ── */}
           <div className="row g-2 align-items-end nt-fila-sep">
-            {/* Régimen abreviado S / C (columna angosta) */}
-            <div className="col-3 col-md-1">
-              <label className="form-label">Régimen</label>
-              <input type="text" className="form-control nt-ro text-center" readOnly tabIndex={-1}
-                     value={regimen ? regimenCorto(regimen) : '—'}
-                     title={regimen ? regimenNombre(regimen) : 'Según población'} />
-            </div>
-            <div className="col-3 col-md-1">
-              <label className="form-label">Período (m)</label>
-              {enConcertacion ? (
-                // Contrataciones: número de meses a contratar (1 a 12)
-                <select className="form-select" value={periodo} title="Meses a contratar"
-                        onChange={e => setPeriodo(Number(e.target.value))}>
-                  {Array.from({ length: 12 }, (_, i) => i + 1).map(m => <option key={m} value={m}>{m}</option>)}
-                </select>
-              ) : (
-                <input type="number" min={1} max={12} className="form-control" value={periodo}
-                       disabled={esEdicion}
-                       onChange={e => setPeriodo(Math.min(12, Math.max(1, Number(e.target.value) || 1)))} />
-              )}
-            </div>
+            {/* Datos del contrato (solo consulta): se registran al asignar el contrato en Concertación */}
             <div className="col-6 col-md-3">
-              <label className="form-label">Modalidad Pago</label>
-              {/* Solo Cápita y PGP. Además filtra la población por ModalidadPago. */}
-              <select className="form-select" value={modalidad} disabled={esEdicion}
+              <CampoLectura etiqueta="N.º Contrato" valor={nt?.datos_basicos?.numero_contrato} vacio="Sin asignar" />
+            </div>
+            <div className="col-6 nt-col-8">
+              <CampoLectura etiqueta="Fecha inicio" valor={fechaCorta(nt?.datos_basicos?.fecha_inicio)} />
+            </div>
+            <div className="col-6 nt-col-8">
+              <CampoLectura etiqueta="Fecha fin" valor={fechaCorta(nt?.datos_basicos?.fecha_fin)} />
+            </div>
+            {/* Período, a la derecha de Fecha fin: meses de la NT (1 a 12). Editable al crear la NT y
+                en Concertación (meses a contratar) */}
+            <div className="col-6 nt-col-8">
+              <label className="form-label" htmlFor="nt-periodo">Período (m)</label>
+              <select id="nt-periodo" className="form-select form-select-sm" value={periodo}
+                      title={enConcertacion ? 'Meses a contratar' : 'Meses de la nota técnica'}
+                      disabled={!enConcertacion && esEdicion}
+                      onChange={e => setPeriodo(Number(e.target.value))}>
+                {Array.from({ length: 12 }, (_, i) => i + 1).map(m => <option key={m} value={m}>{m}</option>)}
+              </select>
+            </div>
+            {/* Modalidad, a la derecha de Período: solo Cápita y PGP. Además filtra la población por
+                ModalidadPago. Bloqueada en una NT ya creada. */}
+            <div className="col-6 nt-col-8">
+              <label className="form-label" htmlFor="nt-modalidad">Modalidad Pago</label>
+              <select id="nt-modalidad" className="form-select form-select-sm" value={modalidad} disabled={esEdicion}
                       onChange={e => { setModalidad(e.target.value); setGenerado(false); setPob(null); }}>
                 <option value="Cápita">Cápita</option>
                 <option value="PGP">PGP</option>
               </select>
-            </div>
-            <div className="col-6 col-md-2">
-              <label className="form-label">Fase Atención</label>
-              {/* Bloqueado en la vista de Contrataciones */}
-              <select className="form-select" value={fase} onChange={e => setFase(e.target.value)}
-                      disabled={enConcertacion}>
-                <option>Tratamiento</option><option>Promoción</option><option>Prevención</option>
-                <option>Diagnóstico</option><option>Rehabilitación</option>
-              </select>
-            </div>
-            {/* Datos del contrato (solo lectura): se registran al asignar el contrato en Concertación */}
-            <div className="col-6 col-md-2">
-              <label className="form-label">N.º Contrato</label>
-              <input type="text" className="form-control nt-ro" readOnly tabIndex={-1}
-                     value={nt?.datos_basicos?.numero_contrato || ''} placeholder="Sin asignar" />
-            </div>
-            <div className="col-12 col-md-3">
-              <div className="row g-2">
-                <div className="col-6">
-                  <label className="form-label">Fecha inicio</label>
-                  <input type="text" className="form-control nt-ro" readOnly tabIndex={-1}
-                         value={fechaCorta(nt?.datos_basicos?.fecha_inicio)} placeholder="—" />
-                </div>
-                <div className="col-6">
-                  <label className="form-label">Fecha fin</label>
-                  <input type="text" className="form-control nt-ro" readOnly tabIndex={-1}
-                         value={fechaCorta(nt?.datos_basicos?.fecha_fin)} placeholder="—" />
-                </div>
-              </div>
             </div>
           </div>
         </div>
@@ -870,7 +846,13 @@ export default function FormNota() {
         </div>
       )}
 
-      {/* ═══ BARRA SUBMIT ═══ */}
+      {/* ═══ BARRA SUBMIT ═══
+          Solo se muestra si hay alguna ACCIÓN (guardar / enviar). Si únicamente quedaría «Cancelar»
+          (p. ej. Ver NT contratada o una NT que ya no se edita) se oculta: el botón «Volver» de
+          arriba ya cumple esa función y el valor está en «TOTAL NT» del panel Resumen NT. */}
+      {(!esEdicion
+        || (enConcertacion && ntEditable)
+        || (!soloLectura && !enConcertacion && ['EN_CREACION', 'DEVUELTA'].includes(nt?.estado))) && (
       <div className="sbar">
         <div className="text-dark small">
           <i className="fas fa-calculator me-1"></i>Valor NT{enConcertacion ? ` (${mesesCalc} ${mesesCalc === 1 ? 'mes' : 'meses'})` : ''}:{' '}
@@ -908,6 +890,7 @@ export default function FormNota() {
           </>)}
         </div>
       </div>
+      )}
       </>
       )}
     </div>

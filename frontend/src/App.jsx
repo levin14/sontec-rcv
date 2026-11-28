@@ -17,6 +17,7 @@ import ConsultaPoblacion from './pages/consulta/ConsultaPoblacion';
 import GraficasPoblacion from './pages/consulta/GraficasPoblacion';
 import ListaEvaluacion from './pages/evaluacion/ListaEvaluacion';
 import EvaluacionDetalle from './pages/evaluacion/EvaluacionDetalle';
+import ListaNtEvaluadas from './pages/evaluacion/ListaNtEvaluadas';
 import SeguimientoNT from './pages/seguimiento/SeguimientoNT';
 
 // Enrutamiento: /login pública; el resto protegido por sesión.
@@ -37,9 +38,13 @@ export default function App() {
             <Route path="/notas/:id" element={<ProtectedRoute tipo="EPS" modulo={['nt_cv', 'concertacion']}><FormNota /></ProtectedRoute>} />
             {/* Concertación (Fase 3) */}
             <Route path="/concertacion" element={<ProtectedRoute tipo="EPS" modulo="concertacion"><ListaConcertacion /></ProtectedRoute>} />
-            {/* Evaluación de Nota Técnica: programado de la NT vs ejecutado según RIPS (módulo evaluacion_nt) */}
+            {/* Evaluación NT — submódulo 1: REALIZAR la evaluación (programado vs ejecutado RIPS; módulo evaluacion_nt) */}
             <Route path="/evaluacion" element={<ProtectedRoute tipo="EPS" modulo="evaluacion_nt"><ListaEvaluacion /></ProtectedRoute>} />
             <Route path="/evaluacion/:id" element={<ProtectedRoute tipo="EPS" modulo="evaluacion_nt"><EvaluacionDetalle /></ProtectedRoute>} />
+            {/* Evaluación NT — submódulo 2: NT Evaluadas, CONSULTA en solo lectura (módulo nt_evaluadas).
+                La ruta fija /evaluacion/evaluadas tiene prioridad sobre /evaluacion/:id. */}
+            <Route path="/evaluacion/evaluadas" element={<ProtectedRoute tipo="EPS" modulo="nt_evaluadas"><ListaNtEvaluadas /></ProtectedRoute>} />
+            <Route path="/evaluacion/evaluadas/:id" element={<ProtectedRoute tipo="EPS" modulo="nt_evaluadas"><EvaluacionDetalle consulta /></ProtectedRoute>} />
             {/* Seguimiento NT (módulo seguimiento_nt) */}
             <Route path="/seguimiento" element={<ProtectedRoute tipo="EPS" modulo="seguimiento_nt"><SeguimientoNT /></ProtectedRoute>} />
             {/* Catálogos de tecnologías (Fase 4) */}

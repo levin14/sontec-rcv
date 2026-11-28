@@ -1,7 +1,10 @@
 import { useState, useEffect, useCallback } from 'react';
-import { getDepartamentos, getMunicipios, getPrestadores, consultarPoblacion } from '../../api/notas';
+import { getPrestadores, consultarPoblacion } from '../../api/notas';
 import Regimen from '../../components/Regimen';
 import TotalFilas from '../../components/TotalFilas';
+import FiltroAnio, { ANIO_INICIAL } from '../../components/FiltroAnio';
+// Departamento + municipio del catálogo único del sistema (antes: valores distintos de la población)
+import FiltroGeo from '../../components/FiltroGeo';
 
 const ESTADOS = [
   { v: 'todos', t: 'Todos' },
@@ -13,25 +16,25 @@ const ESTADOS = [
 // Módulo Consulta Población: búsqueda de población susceptible con filtros,
 // estado de asignación y paginación. Muestra el codigoSiris y la NT asignada.
 export default function ConsultaPoblacion() {
-  const [deptos, setDeptos] = useState([]);
-  const [muns, setMuns] = useState([]);
   const [prestadores, setPrestadores] = useState([]);
-  const [f, setF] = useState({ depto: '', mun: '', cod: '', regimen: '', identificacion: '', estado: 'todos' });
+  // anio: año de la NT asignada (código NT); por defecto 2027, '' = «Todos».
+  // La población pendiente (sin NT) se muestra con cualquier año.
+  const [f, setF] = useState({ depto: '', mun: '', cod: '', regimen: '', identificacion: '', estado: 'todos', anio: ANIO_INICIAL });
   const [pagina, setPagina] = useState(1);
   const [data, setData] = useState({ data: [], total: 0, pagina: 1, paginas: 1 });
   const [cargando, setCargando] = useState(false);
 
-  useEffect(() => { getDepartamentos().then(r => r.success && setDeptos(r.data)); }, []);
-  useEffect(() => { if (f.depto) getMunicipios(f.depto).then(r => r.success && setMuns(r.data)); else setMuns([]); }, [f.depto]);
+  // Prestadores de la población del departamento/municipio elegidos (el backend compara normalizado)
   useEffect(() => { getPrestadores(f.depto, f.mun).then(r => r.success && setPrestadores(r.data)); }, [f.depto, f.mun]);
 
   const consultar = useCallback(() => {
     setCargando(true);
     const params = { estado: f.estado, pagina, por_pagina: 25 };
-    ['depto', 'mun', 'cod', 'regimen', 'identificacion'].forEach(k => { if (f[k]) params[k] = f[k]; });
+    ['depto', 'mun', 'cod', 'regimen', 'identificacion', 'anio'].forEach(k => { if (f[k]) params[k] = f[k]; });
     consultarPoblacion(params).then(r => r.success && setData(r.data)).finally(() => setCargando(false));
   }, [f, pagina]);
-  useEffect(() => { consultar(); }, [pagina]);     // al cambiar de página
+  // Al cambiar de página o de año (el cambio de año vuelve a la página 1 en el mismo render)
+  useEffect(() => { consultar(); }, [pagina, f.anio]);
   useEffect(() => { setPagina(1); }, [f.estado]);  // reset de página al cambiar estado
 
   function badgeEstado(ua) {
@@ -51,16 +54,10 @@ export default function ConsultaPoblacion() {
       {/* Filtros */}
       {/* Todos los filtros en una sola fila (columnas flexibles) */}
       <div className="row g-2 mb-2 align-items-end">
-        <div className="col"><select className="form-select form-select-sm" value={f.depto}
-              onChange={e => setF({ ...f, depto: e.target.value, mun: '', cod: '' })}>
-          <option value="">Departamento</option>
-          {deptos.map(d => <option key={d} value={d}>{d}</option>)}
-        </select></div>
-        <div className="col"><select className="form-select form-select-sm" value={f.mun}
-              onChange={e => setF({ ...f, mun: e.target.value, cod: '' })}>
-          <option value="">Municipio</option>
-          {muns.map(m => <option key={m} value={m}>{m}</option>)}
-        </select></div>
+        {/* Año de la NT asignada (2027–2035 + Todos; por defecto 2027): consulta de inmediato */}
+        <div className="col-auto"><FiltroAnio valor={f.anio} onChange={a => { setF({ ...f, anio: a }); setPagina(1); }} /></div>
+        {/* Departamento + Municipio (dependiente), cada uno en su columna; al cambiarlos se limpia el prestador */}
+        <FiltroGeo col depto={f.depto} mun={f.mun} onChange={(depto, mun) => setF({ ...f, depto, mun, cod: '' })} />
         <div className="col"><select className="form-select form-select-sm" value={f.cod}
               onChange={e => setF({ ...f, cod: e.target.value })}>
           <option value="">Prestador</option>

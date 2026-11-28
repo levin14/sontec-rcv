@@ -24,8 +24,7 @@ export const actualizarNota= (id, confirmar) =>
 export const prestadorPorCod = (cod) => api.get(`/notas/prestador/${cod}`).then(r => r.data);
 
 // ── Población (modal de filtros) ──
-export const getDepartamentos = ()       => api.get('/poblacion/departamentos').then(r => r.data);
-export const getMunicipios    = (d)      => api.get('/poblacion/municipios', { params: { departamento: d } }).then(r => r.data);
+// (Departamentos y municipios ya no salen de la población: catálogo único → hooks/useGeo)
 export const getPrestadores   = (d, m)   => api.get('/poblacion/prestadores', { params: { departamento: d, municipio: m } }).then(r => r.data);
 // Agregados de la población susceptible para el módulo Gráficas de población
 export const getGraficasPoblacion = (params) => api.get('/poblacion/graficas', { params }).then(r => r.data);
@@ -34,11 +33,11 @@ export const getConteos       = (f)      => api.get('/poblacion/conteos', { para
 
 // ── Fase 3: Concertación y flujo de estados ──
 export const enviarConcertacion = (id) => api.post(`/notas/${id}/enviar-concertacion`).then(r => r.data);
-export const concertar          = (id) => api.post(`/notas/${id}/concertar`).then(r => r.data);
+// (Se eliminaron concertar() y enviarIps(): la NT queda «Concertada» solo al asignar el contrato
+//  y de ahí pasa a Evaluación NT.)
 export const guardarContrato    = (id, numero_contrato) =>
   api.post(`/notas/${id}/contrato`, { numero_contrato }).then(r => r.data);
-export const enviarIps          = (id) => api.post(`/notas/${id}/enviar-ips`).then(r => r.data);
-// Bandeja de concertación con filtros (estado: pendientes|devueltas|aprobadas, desde, hasta)
+// Bandeja de concertación con filtros (estado: valor real de la NT, codigo, anio, depto, mun)
 export const listarConcertacion = (params) => api.get('/concertacion', { params }).then(r => r.data);
 // Devolver NT a Notas Técnicas con observaciones
 export const devolverNota       = (id, observaciones) =>

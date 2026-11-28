@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.core.deps import require_permiso, get_current_claims
 from app.core.responses import ok
+from app.services import geo_catalogo
 from app.services.catalogo_service import CatalogoService
 from app.repositories.catalogo_repository import CatalogoRepository
 
@@ -27,6 +28,14 @@ class MedicamentoIn(BaseModel):
     concentracion: str | None = None; via_administracion: str | None = None
     frec_diaria: int = 1; frec_mensual: int = 30
     costo_unitario_referencia: int = 0; activo: bool = True
+
+
+# ── Catálogo ÚNICO de departamentos y municipios (fuente de verdad: app/data/departamentos_municipios.json) ──
+# Lo consumen TODOS los selectores y filtros de departamento/municipio del frontend (hook useGeo).
+# Basta con tener sesión: es un catálogo de apoyo, sin datos sensibles.
+@router.get("/geo", dependencies=[Depends(get_current_claims)])
+def geo():
+    return ok(geo_catalogo.catalogo(), "Catálogo de departamentos y municipios.")
 
 
 # ── Listados ──

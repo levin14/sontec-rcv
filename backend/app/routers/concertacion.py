@@ -40,14 +40,10 @@ class AsignarContratoIn(BaseModel):
              dependencies=[Depends(require_permiso("nt_cv", "editar"))])
 def enviar_concertacion(id_nt: int, claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
     return ok(ConcertacionService(db).enviar_a_concertacion(id_nt, int(claims["sub"])),
-              "NT enviada a concertación.")
+              "NT enviada a Concertación.")
 
 
-@router.post("/notas/{id_nt}/concertar",
-             dependencies=[Depends(require_permiso("concertacion", "editar"))])
-def concertar(id_nt: int, claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
-    return ok(ConcertacionService(db).concertar(id_nt, int(claims["sub"])), "NT concertada.")
-
+# (Se eliminó POST /notas/{id}/concertar: la NT queda «Concertada» solo al asignar el contrato.)
 
 @router.post("/notas/{id_nt}/contrato",
              dependencies=[Depends(require_permiso("concertacion", "crear"))])
@@ -57,10 +53,7 @@ def guardar_contrato(id_nt: int, body: ContratoIn,
     return ok(data, f"Contrato guardado; {data['poblacion_marcada']} registros asignados.")
 
 
-@router.post("/notas/{id_nt}/enviar-ips",
-             dependencies=[Depends(require_permiso("concertacion", "editar"))])
-def enviar_ips(id_nt: int, claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
-    return ok(ConcertacionService(db).enviar_a_ips(id_nt, int(claims["sub"])), "NT enviada a la IPS.")
+# (Se eliminó POST /notas/{id}/enviar-ips: flujo IPS anterior; la NT «Concertada» pasa a Evaluación NT.)
 
 
 # ── Ajustes de Contrataciones sobre la NT (vista de la NT en Concertación) ──
@@ -85,7 +78,7 @@ def devolver(id_nt: int, body: DevolverIn,
 @router.post("/notas/{id_nt}/enviar-evaluacion",
              dependencies=[Depends(require_permiso("concertacion", "editar"))])
 def enviar_evaluacion(id_nt: int, claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
-    """Ciclo ② → ③: la NT contratada pasa a Evaluación NT (estado EN_EVALUACION)."""
+    """Ciclo ② → ③: la NT «Concertada» (con contrato) pasa a Evaluación NT (estado EN_EVALUACION)."""
     data = ConcertacionService(db).enviar_a_evaluacion(id_nt, int(claims["sub"]))
     return ok(data, f"NT {data['codigo_nt']} enviada a Evaluación NT.")
 
@@ -103,9 +96,14 @@ def asignar_contrato(id_nt: int, body: AsignarContratoIn,
 @router.get("/concertacion", dependencies=[Depends(require_permiso("concertacion", "ver"))])
 def listar_concertacion(estado: str | None = None, desde: str | None = None,
                         hasta: str | None = None, codigo: str | None = None,
-                        db: Session = Depends(get_db)):
+                        anio: int | None = None, depto: str | None = None,
+                        mun: str | None = None, db: Session = Depends(get_db)):
+    # estado: valor real de la lista canónica (REVISION_PSS, DEVUELTA, CONCERTADA…); vacío = todos
     # codigo: búsqueda parcial por código de NT (ej. "0002" → NT-RCV-20260002)
-    f = {"estado": estado, "desde": desde, "hasta": hasta, "codigo": codigo}
+    # anio: año de la NT según su código (sin anio = todos los años)
+    # depto / mun: departamento y municipio del prestador de la NT
+    f = {"estado": estado, "desde": desde, "hasta": hasta, "codigo": codigo, "anio": anio,
+         "depto": depto, "mun": mun}
     return ok(ConcertacionService(db).listar_concertacion(f), "Bandeja de concertación.")
 
 

@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from app.core.responses import ErrorNegocio
 from app.core.security import pwd_context
 from app.repositories.admin_repository import AdminRepository
-from app.services import auditoria_service, geo_catalogo
+from app.services import auditoria_service, geo_catalogo, plantilla_nt_excel
 
 
 class AdminService:
@@ -116,7 +116,8 @@ class AdminService:
         return {"id": id_, "nombre": nombre}
 
     # ─────────── PRESTADORES ───────────
-    def listar_prestadores(self, q=None): return self.repo.listar_prestadores(q)
+    def listar_prestadores(self, q=None, depto=None, mun=None):
+        return self.repo.listar_prestadores(q, depto, mun)
 
     def guardar_prestador(self, id_: int | None, d: dict, actor: int) -> dict:
         if not (d.get("codigo_habilitacion") or "").strip():
@@ -136,6 +137,12 @@ class AdminService:
         if mun and not geo_catalogo.municipio_valido(dep, mun):
             raise ErrorNegocio(f"El municipio '{mun}' no pertenece al departamento '{dep}'.", 422)
 
+        # Plantilla Excel de NT asignada: una de las tres o vacía (sin asignar → plantilla oficial actual)
+        plantilla = (d.get("plantilla") or "").strip().upper() or None
+        if plantilla and plantilla not in plantilla_nt_excel.PLANTILLAS:
+            raise ErrorNegocio(f"La plantilla '{plantilla}' no es válida. Use: "
+                               f"{', '.join(plantilla_nt_excel.PLANTILLAS)}.", 422)
+
         payload = {
             # Se conserva 'nivel_atencion' con el valor existente (si lo hubiera); el
             # formulario ya no envía este dato (campo Nivel eliminado de la vista).
@@ -145,6 +152,7 @@ class AdminService:
             "municipio": (mun or None), "direccion": (d.get("direccion") or None),
             "telefono": (d.get("telefono") or None), "email": (d.get("email") or None),
             "zona": (d.get("zona") or None),   # 'Rural' | 'Urbano'
+            "plantilla": plantilla,            # 'PLANTILLA 1' | 'PLANTILLA 2' | 'PLANTILLA 3' | None
             "activo": bool(d.get("activo", True)),
         }
         if id_:

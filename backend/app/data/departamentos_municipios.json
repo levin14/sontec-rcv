@@ -1,0 +1,31 @@
+{
+  "_descripcion": "Catálogo ÚNICO de departamentos y municipios de SONTEC (fuente de verdad). Lo usan todos los selectores y filtros (vía GET /api/catalogos/geo) y la validación de prestadores y de Carga de Bases de Población (app/services/geo_catalogo.py). Sin consultas a internet.",
+  "_reglas": "Departamento tal como lo usa el sistema (p. ej. NARIÑO). Municipios en MAYÚSCULAS y SIN TILDE. Las comparaciones se hacen normalizadas (sin tildes, sin espacios sobrantes, sin distinguir mayúsculas). Para agregar un departamento: un objeto más en 'departamentos' con 'nombre' y 'municipios'.",
+  "_version": "2026-11-25",
+  "departamentos": [
+    {
+      "nombre": "AMAZONAS",
+      "municipios": ["CORREGIMIENTOS", "LETICIA"]
+    },
+    {
+      "nombre": "CALDAS",
+      "municipios": ["BELALCAZAR", "MARMATO", "RISARALDA", "SUPIA"]
+    },
+    {
+      "nombre": "CAUCA",
+      "municipios": ["CAJIBIO", "CALDONO", "JAMBALO", "MORALES", "PIENDAMO", "POPAYAN", "SANTANDER DE QUILICHAO", "SILVIA", "TOTORO"]
+    },
+    {
+      "nombre": "HUILA",
+      "municipios": ["LA ARGENTINA", "LA PLATA", "PITALITO"]
+    },
+    {
+      "nombre": "NARIÑO",
+      "municipios": ["ALDANA", "CONTADERO", "CORDOBA", "CUASPUD", "CUMBAL", "EL TABLON DE GOMEZ", "FUNES", "GUACHUCAL", "GUALMATAN", "ILES", "IMUES", "IPIALES", "LA UNION", "MALLAMA", "PASTO", "POTOSI", "PROVIDENCIA", "PUPIALES", "RICAURTE", "SAMANIEGO", "SAN ANDRES DE TUMACO", "SAN LORENZO", "SANTACRUZ", "SAPUYES", "TAMINANGO", "TUQUERRES", "YACUANQUER"]
+    },
+    {
+      "nombre": "PUTUMAYO",
+      "municipios": ["COLON", "MOCOA", "ORITO", "PUERTO ASIS", "PUERTO CAICEDO", "PUERTO GUZMAN", "PUERTO LEGUIZAMO", "SAN FRANCISCO", "SAN MIGUEL", "SANTIAGO", "SIBUNDOY", "VALLE DEL GUAMUEZ", "VILLAGARZON"]
+    }
+  ]
+}

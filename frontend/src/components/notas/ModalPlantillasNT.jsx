@@ -44,6 +44,12 @@ export default function ModalPlantillasNT({ onClose }) {
         </div>
         <div className="modal-sontec-body">
           {error && <div className="alert alert-warning py-2" style={{ fontSize: '.8rem' }}>{error}</div>}
+          {/* Convención: PLANTILLA N = archivo .xlsx cuyo nombre empieza por «N.» */}
+          <p className="text-muted mb-2" style={{ fontSize: '.75rem' }}>
+            <i className="fas fa-circle-info me-1"></i>
+            Los archivos que empiezan por «1.», «2.» y «3.» son la PLANTILLA 1, 2 y 3 que se asigna a cada
+            prestador; con ella se genera el Excel de sus notas técnicas.
+          </p>
           <div className="tbl-scroll">
             <table className="table table-hover s-tbl mb-0">
               <thead><tr>
@@ -56,7 +62,14 @@ export default function ModalPlantillasNT({ onClose }) {
                 {filas.map((p, i) => (
                   <tr key={p.nombre}>
                     <td>{i + 1}</td>
-                    <td><i className="fas fa-file-excel me-1 text-success"></i>{p.nombre}</td>
+                    <td>
+                      <i className="fas fa-file-excel me-1 text-success"></i>{p.nombre}
+                      {/* Plantilla que representa el archivo (la que se asigna al prestador) */}
+                      {p.plantilla && (
+                        <span className="badge bg-success-subtle text-success border border-success-subtle ms-2"
+                              title="Se usa al descargar las NT de los prestadores con esta plantilla asignada">
+                          {p.plantilla}</span>)}
+                    </td>
                     <td>{fmtFecha(p.fecha_modificacion)}</td>
                     <td className="text-end">{p.tamano_kb} KB</td>
                     <td>

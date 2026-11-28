@@ -12,11 +12,11 @@ class DashboardRepository:
 
     def totales_nt(self) -> dict:
         total = self._scalar("SELECT COUNT(*) FROM notas_tecnicas")
-        # NT que ya salieron de concertación con contrato (Contratada, En evaluación, Evaluada)
-        # más los estados anteriores. Antes faltaba CONTRATO_ASIGNADO y el indicador daba 0.
+        # NT que ya salieron de concertación con contrato (Concertada, En evaluación, Evaluada)
+        # más los estados del flujo anterior. «Contratada» (CONTRATO_ASIGNADO) se unificó con CONCERTADA.
         concertadas = self._scalar(
             "SELECT COUNT(*) FROM notas_tecnicas WHERE estado IN "
-            "('CONTRATO_ASIGNADO','EN_EVALUACION','EVALUADA','CONCERTADA','ENVIADO_IPS','LIQUIDADA')")
+            "('CONCERTADA','EN_EVALUACION','EVALUADA','ENVIADO_IPS','LIQUIDADA')")
         costo = self._scalar(
             "SELECT COALESCE(SUM(valor_total_servicios + valor_total_medicamentos),0) FROM notas_tecnicas")
         return {"total_nt": total, "nt_concertadas": concertadas, "costo_total": costo}

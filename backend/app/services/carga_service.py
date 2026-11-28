@@ -163,7 +163,23 @@ ETIQUETA_BASENT = {
     "cod_habilitacion": "CODHABILITA", "razon_social": "RAZONSOCIAL",
     "departamento": "Departamento", "municipio": "Municipio",
     "ModalidadPago": "ModalidadPago",
+    "tipo_id": "TIPO", "nombre_completo": "NOMBRE COMPLETO", "estado": "ESTADO",
+    "tipo_poblacion": "TIPO POBLACION", "codigoSiris": "CODIGO SIRIS",
 }
+
+# Campos OBLIGATORIOS de población susceptible (en el orden del archivo). Si alguno viene vacío
+# (celda vacía, nula, solo espacios o un valor "basura" de SENTINELAS como NULL, N/A o "-")
+# se reporta «Campo obligatorio vacío.» y no se carga nada.
+# Opcionales: telefono, creatinina, fecha_creatinina, tfg, edad y curso_vida (edad y curso de
+# vida se calculan desde la fecha de nacimiento cuando vienen vacíos).
+SUS_OBLIGATORIOS = [
+    "tipo_id", "identificacion", "nombre_completo", "fecha_nacimiento", "genero", "estado",
+    "tipo_poblacion", "desc_tipo_poblacion", "departamento", "municipio", "zona", "regimen",
+    "nit_prestador", "cod_habilitacion", "razon_social", "patologia", "estadio_erc",
+    "codigoSiris", "ModalidadPago",
+]
+# Caracteres invisibles que Excel puede dejar en una celda «vacía» (espacio de ancho cero, BOM…)
+_INVISIBLES = dict.fromkeys(map(ord, "​‌‍⁠﻿"), None)
 
 
 # ═══════════════════ POBLACIÓN OBJETO: estructura ESTRICTA de 18 columnas ═══════════════════
@@ -422,33 +438,37 @@ class CargaService:
             return str(int(v))
         return str(v).strip()
 
-    def _geo_ref(self) -> dict:
-        """Referencia de departamentos→municipios. Como no hay catálogo geográfico
-        dedicado, se construye desde prestadores UNION base_pob_suceptible (igual que
-        el módulo geo). Claves normalizadas (minúsculas, sin espacios)."""
-        ref: dict[str, set] = {}
-        rows = self.db.execute(text("""
-            SELECT departamento, municipio FROM (
-                SELECT departamento, municipio FROM prestadores
-                UNION ALL SELECT departamento, municipio FROM base_pob_suceptible
-            ) t
-            WHERE departamento IS NOT NULL AND TRIM(departamento) <> ''
-        """))
-        for r in rows:
-            d = (r._mapping["departamento"] or "").strip().lower()
-            m = (r._mapping["municipio"] or "").strip().lower()
-            if d:
-                ref.setdefault(d, set())
-                if m:
-                    ref[d].add(m)
-        return ref
+    @staticmethod
+    def _vacio(v) -> bool:
+        """True si la celda debe tratarse como VACÍA: None, "", solo espacios (incluido el espacio
+        duro), caracteres invisibles o un valor "basura" de SENTINELAS (NULL, N/A, #N/A, "-"…).
+        Regla única para los obligatorios de población susceptible y objeto."""
+        t = CargaService._txt(v).translate(_INVISIBLES).strip()
+        return not t or t.upper() in SENTINELAS
 
-    def _validar_susceptible(self, datos: list, src_idx: dict) -> list[dict]:
+    @staticmethod
+    def _error_geo(dep: str, mun: str) -> tuple[str, str, str] | None:
+        """Valida DEPARTAMENTO y MUNICIPIO contra el catálogo ÚNICO (geo_catalogo, el mismo de los
+        selectores). Compara normalizado (sin tildes, sin espacios sobrantes, sin mayúsculas): si el
+        archivo trae «Túquerres» o «TUQUERRES», coincide con «TUQUERRES» del catálogo.
+        Devuelve (columna, valor, motivo) del primer problema, o None si es válido."""
+        if not dep:
+            return "departamento", dep, "El departamento es obligatorio."
+        if not geo_catalogo.existe_departamento(dep):
+            return "departamento", dep, "El departamento no existe en el catálogo de departamentos y municipios."
+        if not mun:
+            return "municipio", mun, "El municipio es obligatorio."
+        if not geo_catalogo.municipio_valido(dep, mun):
+            return "municipio", mun, (f"El municipio no existe en el catálogo o no pertenece al departamento «{dep}».")
+        return None
+
+    def _validar_susceptible(self, datos: list, src_idx: dict, idx_nombre: list | None = None) -> list[dict]:
         """Valida TODAS las filas y acumula los errores (fila, columna, valor, motivo).
-        No se detiene en el primero. Las filas de datos empiezan en la fila 2 del Excel."""
+        No se detiene en el primero. Las filas de datos empiezan en la fila 2 del Excel.
+        idx_nombre: índices de las partes del nombre (nombre1, apellido1…) por si el archivo no
+        trae «nombre_completo» sino sus partes (así se arma al insertar)."""
         errores = []
         lk = self._prestadores_lookup()
-        geo = self._geo_ref()   # {depto_norm: {municipio_norm, ...}}
 
         def raw(canon, fila):
             i = src_idx.get(canon)
@@ -458,93 +478,94 @@ class CargaService:
             errores.append({"fila": nfila, "columna": ETIQUETA_BASENT.get(canon, canon),
                             "valor": "" if valor is None else str(valor), "motivo": motivo})
 
+        def nombre(fila):
+            """Nombre completo de la fila: la columna nombre_completo o, si viene vacía, sus partes."""
+            v = raw("nombre_completo", fila)
+            if not self._vacio(v) or not idx_nombre:
+                return v
+            partes = [self._txt(fila[i]) for i in idx_nombre if i < len(fila) and not self._vacio(fila[i])]
+            return " ".join(partes) or v
+
         for pos, fila in enumerate(datos):
             nfila = pos + 2  # +1 por encabezado, +1 por índice base 0
 
-            # Identificación obligatoria
-            ident = self._txt(raw("identificacion", fila))
-            if not ident or ident.upper() in SENTINELAS:
-                err(nfila, "identificacion", ident, "La identificación es obligatoria.")
+            # 1) OBLIGATORIOS: vacío, nulo, solo espacios o "basura" (NULL, N/A, "-"…) → error.
+            #    Las demás reglas de esa columna no se aplican (evita reportar dos veces el mismo campo).
+            vacios = set()
+            for canon in SUS_OBLIGATORIOS:
+                valor = nombre(fila) if canon == "nombre_completo" else raw(canon, fila)
+                if self._vacio(valor):
+                    vacios.add(canon)
+                    err(nfila, canon, valor, "Campo obligatorio vacío.")
 
-            # Fechas
-            fn, fn_ok, fn_vacia = self._parse_fecha(raw("fecha_nacimiento", fila))
-            if fn_vacia:
-                err(nfila, "fecha_nacimiento", raw("fecha_nacimiento", fila), "La fecha de nacimiento es obligatoria.")
-            elif not fn_ok:
-                err(nfila, "fecha_nacimiento", raw("fecha_nacimiento", fila), "Fecha inválida (use AAAA-MM-DD o DD/MM/AAAA).")
+            # 2) Fechas: nacimiento (obligatoria) y creatinina (opcional) con formato válido
+            if "fecha_nacimiento" not in vacios:
+                fn, fn_ok, _ = self._parse_fecha(raw("fecha_nacimiento", fila))
+                if not fn_ok:
+                    err(nfila, "fecha_nacimiento", raw("fecha_nacimiento", fila), "Fecha inválida (use AAAA-MM-DD o DD/MM/AAAA).")
             fc, fc_ok, fc_vacia = self._parse_fecha(raw("fecha_creatinina", fila))
-            if not fc_vacia and not fc_ok:
+            if not fc_vacia and not fc_ok and not self._vacio(raw("fecha_creatinina", fila)):
                 err(nfila, "fecha_creatinina", raw("fecha_creatinina", fila), "Fecha inválida (use AAAA-MM-DD o DD/MM/AAAA).")
 
             # GENERO ∈ {F, M}
             g = self._txt(raw("genero", fila)).upper()
-            if g not in GENERO_VALIDOS:
+            if "genero" not in vacios and g not in GENERO_VALIDOS:
                 err(nfila, "genero", raw("genero", fila), "Valor no permitido (solo F o M).")
 
             # DRESCPOBLAC
             dp = self._txt(raw("desc_tipo_poblacion", fila)).lower()
-            if dp not in DRESCPOBLAC_CANON:
+            if "desc_tipo_poblacion" not in vacios and dp not in DRESCPOBLAC_CANON:
                 err(nfila, "desc_tipo_poblacion", raw("desc_tipo_poblacion", fila),
                     'Valor no permitido (solo "Comunidades indígenas" u "Otro grupo poblacional").')
 
             # ZONA ∈ {R1,R2,U1,U2}
             z = self._txt(raw("zona", fila)).upper()
-            if z not in ZONA_VALIDOS:
+            if "zona" not in vacios and z not in ZONA_VALIDOS:
                 err(nfila, "zona", raw("zona", fila), "Valor no permitido (solo R1, R2, U1, U2).")
 
-            # DEPARTAMENTO y MUNICIPIO válidos y coherentes entre sí
-            # (referencia: prestadores ∪ base_pob_suceptible). Si no hay referencia, se omite.
-            if geo:
-                dep = self._txt(raw("departamento", fila))
-                mun = self._txt(raw("municipio", fila))
-                depn, munn = dep.lower(), mun.lower()
-                if not dep:
-                    err(nfila, "departamento", dep, "El departamento es obligatorio.")
-                elif depn not in geo:
-                    err(nfila, "departamento", dep, "Departamento no válido (no existe en la referencia).")
-                elif not mun:
-                    err(nfila, "municipio", mun, "El municipio es obligatorio.")
-                elif munn not in geo[depn]:
-                    err(nfila, "municipio", mun,
-                        f"Municipio no válido o no corresponde al departamento '{dep}'.")
+            # DEPARTAMENTO y MUNICIPIO: existen en el catálogo único y el municipio pertenece al
+            # departamento (los vacíos ya se reportaron en el paso 1: no se repiten)
+            if "departamento" not in vacios:
+                problema = self._error_geo(self._txt(raw("departamento", fila)), self._txt(raw("municipio", fila)))
+                if problema and problema[0] not in vacios:
+                    err(nfila, *problema)
 
-            # REGIMEN ∈ {Subsidiado, Contributivo}
-            rg = self._txt(raw("regimen", fila)).lower()
-            if rg not in REGIMEN_CANON:
-                err(nfila, "regimen", raw("regimen", fila), "Valor no permitido (solo Subsidiado o Contributivo).")
+            # REGIMEN: únicamente S o C (exacto, en mayúscula; se quitan los espacios de los extremos).
+            # Se guarda el nombre completo (Subsidiado / Contributivo), igual que en población objeto.
+            rg = self._txt(raw("regimen", fila))
+            if "regimen" not in vacios and rg not in OBJ_REGIMEN:
+                err(nfila, "regimen", raw("regimen", fila), "Valor no permitido (solo S o C).")
 
             # PATOLOGIA ∈ {HTA, DM, MIXTO}
             pa = self._txt(raw("patologia", fila)).upper()
-            if pa not in PATOLOGIA_CANON:
+            if "patologia" not in vacios and pa not in PATOLOGIA_CANON:
                 err(nfila, "patologia", raw("patologia", fila), "Valor no permitido (solo HTA, DM o MIXTO).")
 
             # EstadiodeERC ∈ {1,2,3A,3B,4,5,SIN ESTADIO}
             es = self._txt(raw("estadio_erc", fila)).upper()
-            if es not in ESTADIO_CANON:
+            if "estadio_erc" not in vacios and es not in ESTADIO_CANON:
                 err(nfila, "estadio_erc", raw("estadio_erc", fila),
                     "Valor no permitido (solo 1, 2, 3A, 3B, 4, 5 o SIN ESTADIO).")
 
-            # ModalidadPago ∈ {Cápita, PGP} — obligatoria
+            # ModalidadPago ∈ {Cápita, PGP}
             mp = self._txt(raw("ModalidadPago", fila))
-            if not mp:
-                err(nfila, "ModalidadPago", mp, "La modalidad de pago es obligatoria.")
-            elif mp.lower() not in MODALIDAD_CANON:
+            if "ModalidadPago" not in vacios and mp.lower() not in MODALIDAD_CANON:
                 err(nfila, "ModalidadPago", mp, "Valor no permitido (solo Cápita o PGP).")
 
             # Prestador: CODHABILITA debe existir en 'prestadores' y coincidir NIT + RAZONSOCIAL
             cod = self._txt(raw("cod_habilitacion", fila))
-            if not cod:
-                err(nfila, "cod_habilitacion", cod, "El código de habilitación es obligatorio.")
+            if "cod_habilitacion" in vacios:
+                pass                                   # ya reportado como obligatorio vacío
             elif cod not in lk:
                 err(nfila, "cod_habilitacion", cod, "El prestador no está registrado en la tabla prestadores.")
             else:
                 p = lk[cod]
                 nit = self._txt(raw("nit_prestador", fila))
-                if nit and nit != p["nit"]:
+                if "nit_prestador" not in vacios and nit != p["nit"]:
                     err(nfila, "nit_prestador", nit,
                         f"El NIT no coincide con el prestador registrado (esperado: {p['nit']}).")
                 rz = self._txt(raw("razon_social", fila))
-                if rz and rz.casefold() != p["razon"].casefold():
+                if "razon_social" not in vacios and rz.casefold() != p["razon"].casefold():
                     err(nfila, "razon_social", rz,
                         "La razón social no coincide con el prestador registrado.")
         return errores
@@ -675,7 +696,7 @@ class CargaService:
         # ── Validación estricta por columna + duplicados/cambios de IPS (susceptible) ──
         duplicados, cambios_ips, omitir = [], [], set()
         if tipo == "susceptible":
-            errores = self._validar_susceptible(datos, src_idx)
+            errores = self._validar_susceptible(datos, src_idx, idx_nombre)
             if errores:
                 # NO se inserta nada; se devuelve el reporte detallado para el frontend
                 return {"cargado": False, "total_filas": len(datos),
@@ -886,10 +907,15 @@ class CargaService:
                 errores_fila.append({"fila": nfila, "columna": OBJ_ETIQUETA.get(col, col),
                                      "valor": "" if valor is None else str(valor), "motivo": motivo})
 
-            # 1) Obligatorios no vacíos (las 16 columnas que no son TELEFONO ni DIRECCION)
-            vacios = {col for _, col in OBJ_COLUMNAS if col not in OBJ_OPCIONALES and not t[col]}
+            # 1) Obligatorios no vacíos (las 16 columnas que no son TELEFONO ni DIRECCION).
+            #    Vacío = celda vacía, nula, solo espacios, invisibles o "basura" (NULL, N/A, "-"…).
+            vacios = {col for _, col in OBJ_COLUMNAS if col not in OBJ_OPCIONALES and self._vacio(t[col])}
             for col in [c for _, c in OBJ_COLUMNAS if c in vacios]:
-                err(col, "", "Campo obligatorio vacío.")
+                err(col, t[col], "Campo obligatorio vacío.")
+            # Lo que cuenta como vacío queda en blanco: las reglas siguientes no repiten el error
+            # y los opcionales (TELEFONO, DIRECCION) con "NULL" o "-" se guardan como NULL
+            for col in vacios | {c for c in OBJ_OPCIONALES if self._vacio(t[c])}:
+                t[col] = ""
 
             # 2) Longitud máxima según la columna de la tabla
             for col, mx in OBJ_MAXLEN.items():
@@ -946,13 +972,12 @@ class CargaService:
                         err("razon_social", t["razon_social"],
                             f"Prestador no registrado: la IPS no corresponde al código {cod} (registrada: {p['razon']}).")
 
-            # 7) Departamento y municipio según el catálogo oficial (geo_colombia.json)
+            # 7) Departamento y municipio según el catálogo ÚNICO (el mismo de los selectores)
+            # (los vacíos ya se reportaron en el paso 1 como «Campo obligatorio vacío»: no se repiten)
             dep, mun = t["departamento"], t["municipio"]
-            if dep:
-                if not geo_catalogo.existe_departamento(dep):
-                    err("departamento", dep, "El departamento no existe en el catálogo de departamentos.")
-                elif mun and not geo_catalogo.municipio_valido(dep, mun):
-                    err("municipio", mun, f"El municipio no existe o no pertenece al departamento «{dep}».")
+            problema = self._error_geo(dep, mun) if dep else None
+            if problema and problema[1]:
+                err(*problema)
 
             errores.extend(errores_fila)
             if not errores_fila:
@@ -1158,7 +1183,8 @@ class CargaService:
         if col == "patologia":
             return PATOLOGIA_CANON.get(up, up)   # MIXTO → MIXTOS; DM / HTA
         if col == "regimen":
-            return REGIMEN_CANON.get(s.strip().lower(), s)   # canónico Subsidiado/Contributivo
+            # El archivo trae S / C (validado antes); se guarda el nombre completo
+            return OBJ_REGIMEN.get(s.strip(), REGIMEN_CANON.get(s.strip().lower(), s))
         if col == "desc_tipo_poblacion":
             return DRESCPOBLAC_CANON.get(s.strip().lower(), s)
         if col == "ModalidadPago":

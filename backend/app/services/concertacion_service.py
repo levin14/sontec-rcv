@@ -2,9 +2,10 @@
 
 Las transiciones de estado siguen el CICLO DE VIDA definido en app/core/ciclo_nt.py:
   ① Proyección → (enviar_a_concertacion) → ② Concertación
-  ② REVISION_PSS/CONCERTADA → (devolver) → DEVUELTA (vuelve a ①)
-  ② REVISION_PSS/CONCERTADA → (asignar_contrato) → CONTRATO_ASIGNADO
-  ② CONTRATO_ASIGNADO → (enviar_a_evaluacion) → ③ EN_EVALUACION
+  ② REVISION_PSS «Concertación» → (devolver) → DEVUELTA (vuelve a ①)
+  ② REVISION_PSS «Concertación» → (asignar_contrato) → CONCERTADA «Concertada»
+  ② CONCERTADA → (enviar_a_evaluacion) → ③ EN_EVALUACION
+(«Contratada» / CONTRATO_ASIGNADO se unificó con «Concertada»: migración 26.)
 
 Cada acción valida el estado actual (no se saltan etapas), registra bitácora
 (nt_concertacion) y auditoría con estado anterior → nuevo, y está acotada a la NT indicada.
@@ -60,7 +61,7 @@ class ConcertacionService:
 
     def asignar_contrato(self, id_nt: int, numero: str | None, usuario: int,
                          fecha_inicio: date | None = None, fecha_fin: date | None = None) -> dict:
-        """APRUEBA la NT (estado CONTRATO_ASIGNADO), guarda número y VIGENCIA del
+        """APRUEBA la NT (queda «Concertada»: CONCERTADA), guarda número y VIGENCIA del
         contrato (fecha_inicio / fecha_fin) y MARCA su población como asignada
         (user_asignado = codigo_nt) para que no se use en otra NT."""
         nt = self._nt(id_nt)
@@ -74,14 +75,16 @@ class ConcertacionService:
         numero = (numero or "").strip() or None
         self.nts.set_datos_contrato(id_nt, numero, fecha_inicio, fecha_fin)
         marcados = self.pob.marcar_asignados(nt["codigo_nt"], id_nt)
-        ciclo_nt.transicionar(self.db, self.nts, nt, "asignar_contrato", usuario, fecha_concertacion=True,
-                              detalle={"numero_contrato": numero, "fecha_inicio": fecha_inicio.isoformat(),
-                                       "fecha_fin": fecha_fin.isoformat(), "registros_marcados": marcados})
+        estado = ciclo_nt.transicionar(self.db, self.nts, nt, "asignar_contrato", usuario, fecha_concertacion=True,
+                                       detalle={"numero_contrato": numero, "fecha_inicio": fecha_inicio.isoformat(),
+                                                "fecha_fin": fecha_fin.isoformat(), "registros_marcados": marcados})
         vigencia = f"Vigencia {fecha_inicio.isoformat()} a {fecha_fin.isoformat()}"
+        # Bitácora: «CONTRATO_ASIGNADO» es el TIPO DE ACCIÓN (se asignó el contrato), no un estado;
+        # el estado de la NT queda en CONCERTADA.
         self.nts.bitacora(id_nt, usuario, "CONTRATO_ASIGNADO",
                           f"Contrato {numero} · {vigencia}" if numero else vigencia)
         self.db.commit()
-        return {"codigo_nt": nt["codigo_nt"], "estado": "CONTRATO_ASIGNADO",
+        return {"codigo_nt": nt["codigo_nt"], "estado": estado,
                 "poblacion_marcada": marcados, "numero_contrato": numero,
                 "fecha_inicio": fecha_inicio.isoformat(), "fecha_fin": fecha_fin.isoformat()}
 
@@ -115,15 +118,11 @@ class ConcertacionService:
         self.db.commit()
         return {"codigo_nt": nt["codigo_nt"], **despues}
 
-    def concertar(self, id_nt: int, usuario: int) -> dict:
-        nt = self._nt(id_nt)
-        estado = ciclo_nt.transicionar(self.db, self.nts, nt, "concertar", usuario, fecha_concertacion=True)
-        self.nts.bitacora(id_nt, usuario, "CONCERTADA")
-        self.db.commit()
-        return {"codigo_nt": nt["codigo_nt"], "estado": estado}
+    # (Se eliminó concertar(): pasaba a CONCERTADA sin contrato. Desde la unificación,
+    #  «Concertada» solo se alcanza al ASIGNAR CONTRATO.)
 
     def enviar_a_evaluacion(self, id_nt: int, usuario: int) -> dict:
-        """② → ③: una NT CONTRATADA pasa a Evaluación NT (queda «En evaluación»).
+        """② → ③: una NT «Concertada» (con contrato) pasa a Evaluación NT (queda «En evaluación»).
         Desde aquí Concertación ya no la modifica; la evalúa el rol Seguimiento."""
         nt = self._nt(id_nt)
         estado = ciclo_nt.transicionar(self.db, self.nts, nt, "enviar_evaluacion", usuario)
@@ -151,36 +150,37 @@ class ConcertacionService:
         return {"codigo_nt": nt["codigo_nt"], "numero_contrato": numero.strip(),
                 "poblacion_marcada": marcados}
 
-    def enviar_a_ips(self, id_nt: int, usuario: int) -> dict:
-        nt = self._nt(id_nt)
-        if nt["estado"] != "CONCERTADA":
-            raise ErrorNegocio(f"La NT está en {nt['estado']}; solo se envía a IPS desde CONCERTADA.", 409)
-        self.nts.cambiar_estado(id_nt, "ENVIADO_IPS")
-        self.nts.bitacora(id_nt, usuario, "ENVIADO_IPS")
-        auditoria_service.registrar(self.db, usuario, "notas_tecnicas", id_nt, "ENVIAR_IPS",
-                                    despues={"codigo_nt": nt["codigo_nt"], "estado": "ENVIADO_IPS"})
-        self.db.commit()
-        return {"codigo_nt": nt["codigo_nt"], "estado": "ENVIADO_IPS"}
+    # (Se eliminó enviar_a_ips(): flujo IPS anterior que salía desde CONCERTADA. Con el estado
+    #  unificado, «Concertada» es la NT contratada y debe pasar a Evaluación NT, no saltarla.)
 
     # ── Listados ──
-    # Mapa del filtro de la bandeja → estados reales de la NT
-    # «aprobadas»: las que salieron de concertación con contrato, incluidas las que ya
-    # pasaron a Evaluación NT (se muestran con su etapa, en solo lectura).
-    _FILTRO_ESTADOS = {
-        "pendientes": ["REVISION_PSS", "CONCERTADA"],
+    # Estados de la bandeja = subconjunto de la LISTA CANÓNICA (ciclo_nt.ESTADOS_FILTRO):
+    # todo el ciclo menos «En proyección» (esas NT aún no llegan a Concertación).
+    _TODOS = list(ciclo_nt.ESTADOS_FILTRO["concertacion"])
+    # Grupos ANTERIORES (pestañas Pendientes / Devueltas / Contratadas). La pantalla ya no los usa:
+    # envía el estado real; se conservan solo por compatibilidad con otros clientes del endpoint.
+    _GRUPOS_ANTERIORES = {
+        "pendientes": ["REVISION_PSS"],          # «Concertada» ya no es pendiente: tiene contrato
         "devueltas": ["DEVUELTA"],
-        "aprobadas": ["CONTRATO_ASIGNADO", "EN_EVALUACION", "EVALUADA"],
+        "aprobadas": ["CONCERTADA", "EN_EVALUACION", "EVALUADA"],
     }
-    _TODOS = ["REVISION_PSS", "CONCERTADA", "DEVUELTA", "CONTRATO_ASIGNADO", "EN_EVALUACION", "EVALUADA"]
 
     def listar_concertacion(self, filtros: dict | None = None) -> list[dict]:
-        """Bandeja de concertación (EPS) con filtros opcionales por estado y fechas.
-        estado: pendientes | devueltas | aprobadas | todos (por defecto, todos)."""
+        """Bandeja de concertación (EPS) con filtros opcionales: estado, código, año,
+        departamento, municipio y fechas.
+        estado: valor REAL de la NT de la lista canónica (p. ej. REVISION_PSS, DEVUELTA,
+        CONCERTADA…); vacío o «todos» = todos los estados de la bandeja."""
         filtros = filtros or {}
-        estado = (filtros.get("estado") or "todos").lower()
-        estados = self._FILTRO_ESTADOS.get(estado, self._TODOS)
+        estado = (filtros.get("estado") or "").strip()
+        if not estado or estado.lower() == "todos":
+            estados = self._TODOS
+        elif estado.lower() in self._GRUPOS_ANTERIORES:
+            estados = self._GRUPOS_ANTERIORES[estado.lower()]
+        else:
+            estados = [ciclo_nt.estado_filtro(estado, "concertacion")]   # 422 si no es válido
         return self.nts.bandeja_concertacion(estados, filtros.get("desde"), filtros.get("hasta"),
-                                             filtros.get("codigo"))
+                                             filtros.get("codigo"), filtros.get("anio"),
+                                             filtros.get("depto"), filtros.get("mun"))
 
     def listar_ips(self, cod_hab: str) -> list[dict]:
         """NTs enviadas a un prestador IPS (estado ENVIADO_IPS)."""

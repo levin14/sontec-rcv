@@ -12,7 +12,7 @@ from app.core import ciclo_nt
 from app.core.responses import ErrorNegocio
 from app.repositories.nota_items_repository import NotaItemsRepository
 from app.repositories.nota_tecnica_repository import NotaTecnicaRepository
-from app.services import auditoria_service
+from app.services import auditoria_service, geo_catalogo
 
 
 def _f(v) -> float:
@@ -192,11 +192,13 @@ class NotaItemsService:
 
     # ─────────────── EXCEL de población: PLANTILLA OFICIAL de Nota Técnica ───────────────
     def excel_poblacion(self, id_nt: int) -> tuple[bytes, str]:
-        """Genera la PLANTILLA OFICIAL «Plantilla Nota Tecnica 2027 V1» con la
-        población de esta NT. El archivo conserva solo tres hojas:
+        """Genera el Excel de la NT con la PLANTILLA ASIGNADA AL PRESTADOR de la NT
+        (prestadores.plantilla → archivo de app/data/plantillas_nt/). Conserva las 7 hojas fijas:
           · BASE POBLACION SUCEPTIBLE (24 col.) ← base_pob_suceptible, desde la fila 2
           · BASE POBLACÓN OBJETO      (18 col.) ← base_pob_objeto, desde la fila 2
-          · NT_RCV OK (intacta; sus fórmulas se recalculan al abrir en Excel)
+          · NT_RCV OK: Código NT en C4 («ID») y datos básicos de la NT en C5:C16; lo demás
+            intacto (sus fórmulas se recalculan al abrir en Excel)
+        Sin plantilla asignada o sin archivo → ErrorNegocio 409 «Plantilla no disponible…».
 
         Susceptible: registros marcados con user_asignado = código de la NT.
         Objeto: registros del prestador de la NT (cod_habilitacion)."""
@@ -281,10 +283,53 @@ class NotaItemsService:
             "SELECT * FROM base_pob_objeto WHERE TRIM(cod_habilitacion) = TRIM(:c) ORDER BY id"),
             {"c": cod_hab}).mappings()]
 
+        # Plantilla asignada al PRESTADOR de la NT (prestadores.plantilla) y datos básicos de la NT
+        # para el bloque C4:C16 de «NT_RCV OK» (el Código NT va en C4, «ID»)
+        d = self.db.execute(text("""
+            SELECT nt.codigo_nt, p.plantilla, p.razon_social, p.nit, p.codigo_habilitacion,
+                   p.departamento, p.municipio, db.regimen, db.numero_contrato, db.periodo_meses,
+                   db.modalidad_pago, db.fecha_inicio, db.fecha_fin,
+                   COALESCE(nt.valor_total_servicios, 0) + COALESCE(nt.valor_total_medicamentos, 0) AS valor_nt
+            FROM notas_tecnicas nt
+            JOIN prestadores p ON p.id = nt.id_prestador
+            LEFT JOIN nt_cv_datos_basicos db ON db.id_nota_tecnica = nt.id
+            WHERE nt.id = :id"""), {"id": id_nt}).mappings().first() or {}
+        asignada = (d.get("plantilla") or "").strip() or None
+        razon = d.get("razon_social") or "de la NT"
+
+        def _mayus(v):
+            # Como los escribe la plantilla: SUBSIDIADO, CAPITA (mayúsculas, sin tildes)
+            return geo_catalogo.norm(v) if v else None
+
+        def _fecha(v):
+            return v.strftime("%d/%m/%Y") if v else None
+
+        datos_basicos = {
+            "codigo_nt": codigo,                       # C4  ID → Código NT (nombre de la NT)
+            "departamento": d.get("departamento"),     # C5
+            "municipio": d.get("municipio"),           # C6
+            "nit": _texto(d.get("nit")),               # C7
+            "codigo_habilitacion": _texto(d.get("codigo_habilitacion")),   # C8
+            "razon_social": d.get("razon_social"),     # C9
+            "regimen": _mayus(d.get("regimen")),       # C10
+            "numero_contrato": _texto(d.get("numero_contrato")),           # C11
+            "periodo_meses": d.get("periodo_meses"),   # C12 (lo usan las fórmulas: $C$12)
+            "valor_nt": d.get("valor_nt"),             # C13
+            "modalidad_pago": _mayus(d.get("modalidad_pago")),             # C14
+            "fecha_inicio": _fecha(d.get("fecha_inicio")),                 # C15
+            "fecha_fin": _fecha(d.get("fecha_fin")),                       # C16
+        }
         try:
-            contenido = plantilla.generar(susceptible, objeto)
+            contenido = plantilla.generar(susceptible, objeto, asignada, datos_basicos)
+        except plantilla.PlantillaNoDisponible as e:
+            if not asignada:
+                raise ErrorNegocio(f"Plantilla no disponible: el prestador {razon} no tiene plantilla asignada. "
+                                   "Asígnela en Administración › Prestadores.", 409)
+            raise ErrorNegocio(f"Plantilla no disponible: {e}.", 409)
         except FileNotFoundError as e:
-            raise ErrorNegocio(str(e), 500)
+            raise ErrorNegocio(
+                f"Plantilla no disponible: la {asignada} asignada al prestador {razon} aún no está cargada. "
+                f"Coloque {e} en la carpeta de plantillas de nota técnica (backend/app/data/plantillas_nt).", 409)
         # Nombre del archivo = código de la NT, ej. "NT-RCV-20260001.xlsx"
         nombre = f"{codigo or f'NT-{id_nt}'}.xlsx"
         return contenido, nombre

@@ -28,6 +28,7 @@ class PrestadorIn(BaseModel):
     nit: str | None = None; nivel_atencion: str | None = None; tipo: str | None = None
     departamento: str | None = None; municipio: str | None = None; direccion: str | None = None
     telefono: str | None = None; email: str | None = None; zona: str | None = None; activo: bool = True
+    plantilla: str | None = None   # 'PLANTILLA 1' | 'PLANTILLA 2' | 'PLANTILLA 3' | None (sin asignar)
 
 
 class RolIn(BaseModel):
@@ -96,8 +97,10 @@ def guardar_permisos(id_rol: int, body: PermisosIn, claims: dict = Depends(get_c
 # ─────────── PRESTADORES ───────────
 # El listado también lo usa Usuarios y Roles (vincular un usuario IPS a su prestador)
 @router.get("/prestadores", dependencies=[Depends(require_permiso(MOD_P, "ver", tambien=(MOD_U,)))])
-def prestadores(q: str | None = None, db: Session = Depends(get_db)):
-    return ok(AdminService(db).listar_prestadores(q))
+def prestadores(q: str | None = None, depto: str | None = None, mun: str | None = None,
+                db: Session = Depends(get_db)):
+    # depto / mun: filtros opcionales por departamento y municipio del prestador
+    return ok(AdminService(db).listar_prestadores(q, depto, mun))
 
 
 @router.post("/prestadores", dependencies=[Depends(require_permiso(MOD_P, "crear"))])

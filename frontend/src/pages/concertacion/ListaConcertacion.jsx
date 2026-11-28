@@ -4,21 +4,21 @@ import { listarConcertacion, devolverNota, asignarContrato, enviarAEvaluacion } 
 import { useAuth } from '../../context/AuthContext';
 import Regimen from '../../components/Regimen';
 import TotalFilas from '../../components/TotalFilas';
+import FiltroAnio, { ANIO_INICIAL, conAnio } from '../../components/FiltroAnio';
 import EstadoNT from '../../components/ciclo/EstadoNT';
+import FiltroEstadoNT from '../../components/ciclo/FiltroEstadoNT';
 import { EDITABLE_EN } from '../../utils/cicloNT';
+// Departamento + municipio del catálogo único del sistema (el mismo de Prestadores; sin internet)
+import FiltroGeo from '../../components/FiltroGeo';
+import CeldaPrestador from '../../components/CeldaPrestador';
 
 const fmtCOP = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
 const fecha = (s) => (s ? String(s).slice(0, 10) : '—');
 
-// Pestañas de estado (se cuentan sobre lo que devuelve el backend con los demás filtros).
-// «Contratadas»: salieron de concertación con contrato, incluidas las ya enviadas a Evaluación NT.
-const PESTANAS = [
-  { v: 'todos', t: 'Todas', estados: null },
-  { v: 'pendientes', t: 'Pendientes', estados: EDITABLE_EN.CONCERTACION },
-  { v: 'devueltas', t: 'Devueltas', estados: ['DEVUELTA'] },
-  { v: 'aprobadas', t: 'Contratadas', estados: ['CONTRATO_ASIGNADO', 'EN_EVALUACION', 'EVALUADA'] },
-];
-const FILTRO_VACIO = { codigo: '', desde: '', hasta: '' };
+// El filtro por ESTADO usa la lista canónica (FiltroEstadoNT modulo="concertacion"): envía el
+// estado REAL de la NT (p. ej. REVISION_PSS) al backend. Ya no hay grupos propios del módulo.
+// Filtros que borra «Limpiar» (el año no: tiene su propio valor por defecto)
+const FILTRO_VACIO = { codigo: '', depto: '', mun: '', estado: '' };
 
 // Columnas de la tabla con ancho FIJO (px). Con table-layout: fixed el ancho de cada columna sale
 // de aquí y no del contenido: la tabla mide lo mismo con muchas filas, pocas o ninguna, y en
@@ -27,6 +27,9 @@ const FILTRO_VACIO = { codigo: '', desde: '', hasta: '' };
 const COLUMNAS = [
   { t: 'Código NT', w: 128 },
   { t: 'Prestador', w: 190 },
+  // Ubicación del prestador de la NT, a la derecha de «Prestador»
+  { t: 'Departamento', w: 118 },
+  { t: 'Municipio', w: 150 },
   { t: 'Enviada', w: 92 },
   { t: 'Período', w: 76 },
   { t: 'Modalidad', w: 96 },
@@ -39,57 +42,57 @@ const COLUMNAS = [
   { t: 'Estado', w: 158 },   // la etapa del ciclo queda oculta (se ve al pasar el mouse)
   { t: 'Acciones', w: 258 },   // cabe [Revisar][Devolver][Asignar contrato] o [Revisar][Enviar a evaluación]
 ];
-const ANCHO_TABLA = COLUMNAS.reduce((s, c) => s + c.w, 0);   // 1569 px
+const ANCHO_TABLA = COLUMNAS.reduce((s, c) => s + c.w, 0);   // 1837 px
 
 /**
  * Módulo Concertación — BANDEJA DE ENTRADA (inbox).
- * Llegan las NT enviadas desde Notas Técnicas RCV. Permite buscar por código de NT,
- * filtrar por fecha de envío y por estado (pestañas con contador), revisar la NT,
- * DEVOLVERLA con observaciones o ASIGNAR CONTRATO (aprobar).
+ * Llegan las NT enviadas desde Notas Técnicas RCV. Permite filtrar por año, código de NT,
+ * departamento y municipio del prestador y estado (el filtro de estado reemplaza las
+ * pestañas), revisar la NT, DEVOLVERLA con observaciones o ASIGNAR CONTRATO (aprobar).
+ * Todos los filtros se aplican en el backend (GET /concertacion) y se combinan entre sí.
  */
 export default function ListaConcertacion() {
   const navigate = useNavigate();
   const { puede } = useAuth();
-  const [todas, setTodas] = useState([]);       // NT de la bandeja (todos los estados) con los filtros
+  const [notas, setNotas] = useState([]);       // NT de la bandeja con TODOS los filtros aplicados
   const [cargando, setCargando] = useState(false);
   const [msg, setMsg] = useState('');
   const [aviso, setAviso] = useState('');       // confirmación de la última acción
   const [f, setF] = useState(FILTRO_VACIO);
+  // Año de la NT (código NT); por defecto 2027, '' = «Todos». «Limpiar» no lo cambia.
+  const [anio, setAnio] = useState(ANIO_INICIAL);
   const [codigoDeb, setCodigoDeb] = useState('');
-  const [pestana, setPestana] = useState('todos');
   const [modal, setModal] = useState(null);   // { tipo: 'devolver'|'contrato', nt }
 
   // Búsqueda por código con espera (no consulta en cada tecla)
   useEffect(() => { const t = setTimeout(() => setCodigoDeb(f.codigo.trim()), 300); return () => clearTimeout(t); }, [f.codigo]);
 
-  // Se traen TODOS los estados con los filtros de código y fechas; las pestañas
-  // filtran en pantalla para poder mostrar el contador de cada una.
+  // Carga la bandeja con todos los filtros (año, código, departamento, municipio, estado);
+  // se vuelve a consultar al cambiar cualquiera de ellos.
   const cargar = useCallback(() => {
     setCargando(true); setMsg('');
-    const params = { estado: 'todos' };
+    // estado: valor real de la NT (vacío = todos los estados de la bandeja)
+    const params = { estado: f.estado || 'todos' };
     if (codigoDeb) params.codigo = codigoDeb;
-    if (f.desde) params.desde = f.desde;
-    if (f.hasta) params.hasta = f.hasta;
-    listarConcertacion(params).then(r => r.success && setTodas(r.data))
+    if (f.depto) params.depto = f.depto;
+    if (f.mun) params.mun = f.mun;
+    listarConcertacion(conAnio(params, anio)).then(r => r.success && setNotas(r.data))
       .catch(e => setMsg(e.response?.data?.message || e.message))
       .finally(() => setCargando(false));
-  }, [codigoDeb, f.desde, f.hasta]);
+  }, [codigoDeb, f.depto, f.mun, f.estado, anio]);
   useEffect(() => { cargar(); }, [cargar]);
 
-  const conteo = (p) => (p.estados ? todas.filter(n => p.estados.includes(n.estado)).length : todas.length);
-  const actual = PESTANAS.find(p => p.v === pestana);
-  const notas = actual.estados ? todas.filter(n => actual.estados.includes(n.estado)) : todas;
-  const hayFiltros = f.codigo || f.desde || f.hasta;
+  const hayFiltros = f.codigo || f.depto || f.mun || f.estado;
 
   // Tras devolver / asignar contrato / enviar a evaluación: aviso en la página (en vez de una ventana emergente)
   function hecho(m) { setModal(null); setAviso(m); cargar(); }
 
   return (
-    // card-tabla: tarjeta de alto parejo; la tabla ocupa el espacio que dejan pestañas y filtros
+    // card-tabla: tarjeta de alto parejo; la tabla ocupa el espacio que deja la barra de filtros
     <div className="card p-3 card-tabla">
       <div className="d-flex align-items-center mb-2">
         <h5 className="fw-bold mb-0"><i className="fas fa-inbox me-2 text-secondary"></i>Concertación — Bandeja de entrada</h5>
-        {/* Total de filas mostradas (pestaña activa + filtros de código y fechas) */}
+        {/* Total de filas mostradas (con todos los filtros aplicados) */}
         <TotalFilas total={notas.length} />
       </div>
 
@@ -100,31 +103,18 @@ export default function ListaConcertacion() {
           <button className="btn-close ms-auto" style={{ fontSize: '.6rem' }} onClick={() => setAviso('')} aria-label="Cerrar"></button>
         </div>)}
 
-      {/* Pestañas de estado con contador */}
-      <ul className="nav nav-tabs mb-2">
-        {PESTANAS.map(p => (
-          <li className="nav-item" key={p.v}>
-            <button className={`nav-link${pestana === p.v ? ' active' : ''}`} onClick={() => setPestana(p.v)}>
-              {p.t} <span className="badge bg-secondary ms-1">{conteo(p)}</span>
-            </button>
-          </li>))}
-      </ul>
-
-      {/* Filtros en UNA fila (como "Notas Técnicas RCV"): [Código NT] [Enviada desde] [hasta] [Limpiar] */}
+      {/* Filtros en UNA fila responsive (como "Notas Técnicas RCV"):
+          [Año] [Código NT] [Departamento] [Municipio] [Estado] [Limpiar] */}
       <div className="d-flex flex-wrap align-items-center gap-2 mb-2">
+        {/* Año de la NT (2027–2035 + Todos; por defecto 2027): recarga la bandeja */}
+        <FiltroAnio valor={anio} onChange={setAnio} />
         <input type="text" className="form-control form-control-sm" style={{ width: 230 }}
                placeholder="🔍 Buscar código de NT…" value={f.codigo}
                onChange={e => setF({ ...f, codigo: e.target.value })} aria-label="Código NT" />
-        <div className="input-group input-group-sm" style={{ width: 235 }}>
-          <span className="input-group-text">Enviada desde</span>
-          <input type="date" className="form-control" value={f.desde} max={f.hasta || undefined}
-                 onChange={e => setF({ ...f, desde: e.target.value })} aria-label="Enviada desde" />
-        </div>
-        <div className="input-group input-group-sm" style={{ width: 195 }}>
-          <span className="input-group-text">hasta</span>
-          <input type="date" className="form-control" value={f.hasta} min={f.desde || undefined}
-                 onChange={e => setF({ ...f, hasta: e.target.value })} aria-label="Enviada hasta" />
-        </div>
+        {/* Departamento + Municipio (dependiente) del prestador: catálogo único del sistema */}
+        <FiltroGeo depto={f.depto} mun={f.mun} onChange={(depto, mun) => setF({ ...f, depto, mun })} />
+        {/* Estado: filtro único del sistema (lista canónica sin «En proyección») */}
+        <FiltroEstadoNT modulo="concertacion" valor={f.estado} onChange={v => setF({ ...f, estado: v })} />
         {hayFiltros && (
           <button className="btn btn-sm btn-outline-secondary" onClick={() => setF(FILTRO_VACIO)}>
             <i className="fas fa-eraser me-1"></i>Limpiar</button>)}
@@ -142,17 +132,14 @@ export default function ListaConcertacion() {
             {COLUMNAS.map(c => <th key={c.t} className={`celda-corta ${c.cls || ''}`} title={c.t}>{c.t}</th>)}
           </tr></thead>
           <tbody>
-            {cargando && todas.length === 0 && <tr><td colSpan={COLUMNAS.length} className="text-center py-3 text-muted celda-vacia">
+            {cargando && notas.length === 0 && <tr><td colSpan={COLUMNAS.length} className="text-center py-3 text-muted celda-vacia">
               <div className="vacio-visible">Cargando…</div></td></tr>}
             {!cargando && notas.length === 0 && (
               // Estado vacío: misma tabla y mismas columnas; el mensaje se centra en la parte visible
               <tr><td colSpan={COLUMNAS.length} className="text-center py-4 text-muted celda-vacia"><div className="vacio-visible">
                 <i className="fas fa-inbox fa-2x d-block mb-2 opacity-25"></i>
-                {todas.length > 0
-                  // Hay resultados, pero en otra pestaña (los contadores indican dónde)
-                  ? <>No hay notas técnicas «{actual.t}» con los filtros aplicados.</>
-                  : codigoDeb ? <>Ninguna nota técnica coincide con el código «{codigoDeb}».</>
-                              : 'No hay notas técnicas para el filtro seleccionado.'}
+                {codigoDeb ? <>Ninguna nota técnica coincide con el código «{codigoDeb}».</>
+                           : 'No hay notas técnicas para los filtros seleccionados.'}
                 {hayFiltros && <div className="mt-2"><button className="btn btn-sm btn-outline-secondary" onClick={() => setF(FILTRO_VACIO)}>
                   <i className="fas fa-eraser me-1"></i>Limpiar filtros</button></div>}
               </div></td></tr>)}
@@ -160,7 +147,10 @@ export default function ListaConcertacion() {
               <tr key={n.id}>
                 {/* Textos largos: «celda-corta» los recorta con «…» y «title» muestra el valor completo */}
                 <td className="celda-corta" title={n.codigo_nt}><code>{n.codigo_nt}</code></td>
-                <td className="celda-corta" title={n.prestador}>{n.prestador}</td>
+                {/* Prestador: nombre y, debajo, su código de habilitación (texto pequeño y gris) */}
+                <CeldaPrestador nombre={n.prestador} codigo={n.codigo_habilitacion} className="celda-corta" />
+                <td className="celda-corta" title={n.departamento || ''}>{n.departamento || '—'}</td>
+                <td className="celda-corta" title={n.municipio || ''}>{n.municipio || '—'}</td>
                 <td>{fecha(n.updated_at)}</td>
                 <td>{n.periodo_meses ? `${n.periodo_meses} m` : '—'}</td>
                 <td className="celda-corta" title={n.modalidad_pago || ''}>{n.modalidad_pago || '—'}</td>
@@ -181,12 +171,12 @@ export default function ListaConcertacion() {
                     {/* Revisar la NT en la vista de Contrataciones (?origen=concertacion) */}
                     <button className="btn btn-xs btn-outline-secondary" title="Revisar" onClick={() => navigate(`/notas/${n.id}?origen=concertacion`)}>
                       <i className="fas fa-eye"></i></button>
-                    {/* Ciclo ② → ③: la NT contratada pasa a Evaluación NT (se confirma antes) */}
-                    {n.estado === 'CONTRATO_ASIGNADO' && puede('concertacion', 'editar') && (
+                    {/* Ciclo ② → ③: la NT «Concertada» (con contrato) pasa a Evaluación NT (se confirma antes) */}
+                    {n.estado === 'CONCERTADA' && puede('concertacion', 'editar') && (
                       <button className="btn btn-xs btn-primary" title="Pasar la NT a la etapa de Evaluación NT"
                               onClick={() => setModal({ tipo: 'evaluacion', nt: n })}>
                         <i className="fas fa-share-from-square me-1"></i>Enviar a evaluación</button>)}
-                    {/* Acciones solo cuando está pendiente (en concertación) */}
+                    {/* Devolver / Asignar contrato: solo en «Concertación» (EDITABLE_EN.CONCERTACION) */}
                     {EDITABLE_EN.CONCERTACION.includes(n.estado) && (<>
                       <button className="btn btn-xs btn-outline-danger" title="Devolver con observaciones"
                               onClick={() => setModal({ tipo: 'devolver', nt: n })}>

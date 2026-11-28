@@ -58,9 +58,12 @@ def graficas(cod: str | None = None, depto: str | None = None, mun: str | None =
 def consulta(cod: str | None = None, depto: str | None = None, mun: str | None = None,
              regimen: str | None = None, id_carga: int | None = None,
              identificacion: str | None = None, estado: str = "todos",
+             anio: int | None = None,
              pagina: int = 1, por_pagina: int = 25, db: Session = Depends(get_db)):
     """Consulta de Población (módulo Consulta Población). Filtros combinados +
-    estado de asignación (pendiente/asignada/concertada/todos) + paginación."""
+    estado de asignación (pendiente/asignada/concertada/todos) + paginación.
+    anio (opcional): año de la NT asignada (código NT); la población pendiente se
+    muestra siempre. Sin anio = todos los años."""
     f = {"cod": cod, "depto": depto, "mun": mun, "regimen": regimen,
-         "id_carga": id_carga, "identificacion": identificacion}
+         "id_carga": id_carga, "identificacion": identificacion, "anio": anio}
     return ok(PoblacionRepository(db).consultar(f, estado, pagina, por_pagina))
