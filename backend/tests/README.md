@@ -1,0 +1,40 @@
+# Pruebas automatizadas del backend (pytest)
+
+Pruebas de integración de los flujos críticos de SONTEC contra la API real (FastAPI + PostgreSQL).
+
+## Cómo ejecutarlas
+
+```powershell
+cd backend
+.venv\Scripts\python -m pip install -r requirements-dev.txt   # solo la primera vez
+.venv\Scripts\python -m pytest                                 # todas
+.venv\Scripts\python -m pytest tests/test_ciclo_nt.py -v       # un módulo, con detalle
+.venv\Scripts\python -m pytest -k "carga and obligatorio"      # por nombre
+```
+
+## Aislamiento: no dejan datos
+
+Cada prueba corre dentro de **una transacción que se revierte** al terminar (ver `conftest.py`):
+los usuarios, cargas, NT y cambios de estado que crean las pruebas **no quedan en la base**.
+Aun así, ejecútelas contra la base de **desarrollo**, nunca contra producción.
+
+Necesitan la base de desarrollo configurada en `backend/.env`, con las migraciones aplicadas y
+los datos de ejemplo (prestadores, catálogo de servicios y NT de ejemplo). Las pruebas que
+dependen de datos que no existan (p. ej. una NT «En evaluación» o el archivo de la PLANTILLA 1,
+que no se versiona) se omiten con `SKIPPED` y el motivo.
+
+## Archivos
+
+| Archivo | Qué prueba |
+|---|---|
+| `test_auth_permisos.py` | Login JWT, token, usuario desactivado, cambio de contraseña, RBAC por rol |
+| `test_usuarios_prestadores.py` | Usuarios y roles (duplicados, contraseña), prestadores (catálogo geo, plantilla, filtros) |
+| `test_carga_bases.py` | Carga de población susceptible y objeto: obligatorios, REGIMEN S/C, GENERO, ZONA, fechas, geo, duplicados, todo o nada |
+| `test_ciclo_nt.py` | Nueva NT → Concertación (tarifa CUPS, ajustes, devolver, contrato con fechas, userAsignado) → Evaluación |
+| `test_evaluacion_excel.py` | Evaluación NT con RIPS, cierre y finalización, NT Evaluadas, Seguimiento, Excel por plantilla |
+
+## Fallos conocidos (`XFAIL`)
+
+Las pruebas marcadas `@pytest.mark.xfail(strict=True)` describen **fallos reales aún sin corregir**.
+Aparecen como `XFAIL` (esperado). Cuando se corrija el fallo, la prueba pasará y pytest lo
+reportará como `XPASS(strict)` → **error**: en ese momento se quita el marcador `xfail`.
