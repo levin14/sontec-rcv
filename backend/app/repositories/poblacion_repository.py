@@ -65,7 +65,9 @@ class PoblacionRepository:
             cond.append("LOWER(TRIM(regimen)) = LOWER(TRIM(:regimen))"); params["regimen"] = f["regimen"]
         # Filtro por modalidad de pago (columna "ModalidadPago", con mayúsculas → comillas dobles)
         if f.get("modalidad_pago"):
-            cond.append('LOWER(TRIM("ModalidadPago")) = LOWER(TRIM(:modp))'); params["modp"] = f["modalidad_pago"]
+            # Sin distinguir mayúsculas NI tildes: la NT guarda 'CÁPITA' o 'CAPITA' y la población 'Cápita'
+            cond.append(f'{sql_norm(chr(34) + "ModalidadPago" + chr(34))} = {sql_norm(":modp")}')
+            params["modp"] = f["modalidad_pago"]
         if f.get("identificacion"):
             cond.append("identificacion ILIKE :ident"); params["ident"] = f"%{f['identificacion']}%"
         # Filtro por AÑO (solo Consulta Población lo envía): año de la NT a la que está asignado

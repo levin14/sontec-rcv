@@ -319,10 +319,12 @@ class NotaTecnicaService:
         # Bloqueo por etapa: la población solo se actualiza en ① Proyección (ciclo de vida)
         ciclo_nt.exigir_etapa(nt, ciclo_nt.PROYECCION, "actualizar la población")
 
-        # Mismos filtros de la NT: código de habilitación del prestador + régimen
+        # Mismos filtros con que se creó la NT: código de habilitación del prestador + régimen +
+        # modalidad de pago (antes faltaba la modalidad: a una NT PGP se le podía agregar población Cápita)
         cod = nt.get("codigo_habilitacion")
-        regimen = (nt.get("datos_basicos") or {}).get("regimen")
-        filtros = {"cod": cod, "regimen": regimen}
+        basicos = nt.get("datos_basicos") or {}
+        filtros = {"cod": cod, "regimen": basicos.get("regimen"),
+                   "modalidad_pago": basicos.get("modalidad_pago")}
 
         # Al confirmar se bloquean las filas (igual que al guardar la NT); la verificación solo cuenta
         filas = self.pob.filas_pendientes(filtros, bloquear=confirmar)

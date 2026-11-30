@@ -66,10 +66,13 @@ def test_actualizar_datos_asigna_los_registros_nuevos(client, db, h_admin, pobla
     d = assert_estandar(_generar(client, h_admin), 200)["data"]
     p = prestador(db, COD)
     h = cs.PLANTILLA_HEADERS["susceptible"]
+    # Un paciente PGP (misma modalidad de la NT) y uno Cápita: solo el PGP debe entrar
     assert_estandar(subir_carga(client, h_admin, "susceptible", excel(
-        h, [[fila_susceptible(p, identificacion="QANT4").get(c) for c in h]])), 200)
+        h, [[fila_susceptible(p, identificacion="QANT4").get(c) for c in h],
+            [fila_susceptible(p, identificacion="QANT5", ModalidadPago="Cápita").get(c) for c in h]])), 200)
     r = assert_estandar(client.post(f"/api/notas/{d['id']}/actualizar", headers=h_admin, json={"confirmar": True}), 200)
-    assert r["data"]["nuevos"] >= 1
+    assert r["data"]["nuevos"] == 1, r["data"]        # solo QANT4 (PGP)
+    assert db.execute(text("SELECT user_asignado FROM base_pob_suceptible WHERE identificacion = 'QANT5'")).scalar()         in (None, ""), "la población Cápita no debe entrar en una NT PGP"
     assert db.execute(text("SELECT user_asignado FROM base_pob_suceptible WHERE identificacion = 'QANT4'")).scalar() \
         == d["codigo_nt"]
     # Nada de lo que quedó en la NT sigue pendiente
