@@ -1,8 +1,10 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   listarServiciosNT, agregarServicioNT, editarServicioNT, eliminarServicioNT, catalogoServicios,
 } from '../../api/notas';
 import ModalAsignarTarifa from './ModalAsignarTarifa';
+// Cálculo ÚNICO de servicios (fórmulas de la plantilla NT_RCV)
+import { calcularServicio } from '../../utils/calculoServicio';
 
 const cop = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
 // Números con el formato del resto de la tabla (separador de miles y decimales fijos)
@@ -21,7 +23,9 @@ const COLUMNAS = [
   ['PAT', 64, ''], ['ESTADIO', 96, ''], ['CUPS', 82, ''], ['Servicio / Tecnología', 300, ''],
   ['Agrupador', 220, ''], ['Frec.GPC', 110, ''], ['F.Anual', 78, 'text-end'], ['F.Mens.', 88, 'text-end'],
   ['Pob.Esp.', 84, 'text-end'], ['Cum.An.', 86, 'text-end'], ['Cum.Me.', 90, 'text-end'],
-  ['Tarifa', 104, 'text-end'], ['Costo', 116, 'text-end'],
+  // «Costo total» = N de la plantilla (TARIFA × Cum.Me. × Serv. habilitados); en la plantilla esa
+  // columna aparece rotulada como un segundo «TARIFA»
+  ['Tarifa', 104, 'text-end'], ['Costo total', 116, 'text-end'],
 ];
 const ANCHO_TOTAL = COLUMNAS.reduce((a, [, w]) => a + w, 0);
 const ANCHO_ACC = 104;   // columna de acciones (cuando la tabla es editable)
@@ -33,8 +37,14 @@ const ANCHO_ACC = 104;   // columna de acciones (cuando la tabla es editable)
  *
  * enConcertacion (vista de Contrataciones): en lugar de "Agregar tecnología" se
  * muestra "Asignar tarifa", que aplica una tarifa a TODAS las filas con el mismo CUPS.
+ *
+ * periodo: meses con que se calculan las columnas (en Concertación, el período que se está
+ *   simulando con «Calcular»); si no se indica, el período guardado de la NT.
+ * onTotalPeriodo(total): valor de los servicios en ese período (Σ Costo total × período),
+ *   calculado con la función única calcularServicio, para el resumen de costos.
  */
-export default function TablaServiciosNT({ idNt, editable = true, onResumen, enConcertacion = false }) {
+export default function TablaServiciosNT({ idNt, editable = true, onResumen, enConcertacion = false,
+                                           periodo, onTotalPeriodo }) {
   const [items, setItems] = useState([]);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState('');
@@ -46,12 +56,15 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
   const [modal, setModal] = useState(false);
   const [tarifaCups, setTarifaCups] = useState(null);   // null | '' (elegir CUPS) | código CUPS preseleccionado
   const [aviso, setAviso] = useState('');
+  const [periodoNt, setPeriodoNt] = useState(12);     // período guardado de la NT (lo envía el backend)
 
   const cargar = useCallback(() => {
     setCargando(true); setError('');
     listarServiciosNT(idNt)
       .then(r => {
-        if (r.success) { setItems(r.data.items || []); onResumen?.(r.data.resumen); }
+        if (r.success) {
+          setItems(r.data.items || []); setPeriodoNt(r.data.periodo_meses || 12); onResumen?.(r.data.resumen);
+        }
         else setError(r.message || 'No se pudieron cargar los servicios.');
       })
       .catch(e => setError(e.response?.data?.message || e.message))
@@ -75,6 +88,16 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
     setItems(xs => { const c = [...xs]; c[i] = { ...c[i], [campo]: Math.max(0, Number(val) || 0) }; return c; });
   }
 
+  // Columnas calculadas de cada fila con la función ÚNICA, para el período indicado (o el de la NT).
+  // Se recalculan al editar población o tarifa en la fila, o al cambiar el período en Concertación.
+  const periodoCalc = Number(periodo) || periodoNt;
+  const calc = useMemo(() => items.map(s => calcularServicio({
+    periodo: periodoCalc, periodicidad: s.frec_gpc, poblacion: s.poblacion_esperada,
+    tarifa: s.tarifa, serviciosHabilitados: s.servicios_habilitados,
+  })), [items, periodoCalc]);
+  const totalPeriodo = useMemo(() => calc.reduce((a, r) => a + r.valor_periodo, 0), [calc]);
+  useEffect(() => { if (items.length) onTotalPeriodo?.(totalPeriodo); }, [totalPeriodo, items.length, onTotalPeriodo]);
+
   // Edición fila por fila (inputs de Pob.Esp. y Tarifa): solo en la vista de Proyección.
   // En Concertación los valores se muestran como texto; la tarifa se cambia con "Asignar tarifa".
   const enLinea = editable && !enConcertacion;
@@ -85,7 +108,7 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
 
   // Filtro local de la tabla (patología, estadio, CUPS, Frec.GPC y búsqueda)
   const vis = items.map((s, i) => ({ ...s, _i: i })).filter(s =>
-    (!fPat || (s.patologia || '').toUpperCase() === fPat) &&
+    (!fPat || (s.patologia || '').toUpperCase().replace(/^MIXTOS$/, 'MIXTO') === fPat) &&
     (!fEst || (s.estadio || '') === fEst) &&
     (!fCups || (s.codigo_cups || '').toLowerCase().includes(fCups.trim().toLowerCase())) &&
     (!fGpc || (s.frec_gpc || '') === fGpc) &&
@@ -98,7 +121,7 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
       <div className="d-flex gap-2 py-2 flex-wrap align-items-center">
         <select className="form-select form-select-sm w-auto" value={fPat} onChange={e => setFPat(e.target.value)}>
           <option value="">Todas las patologías</option>
-          <option value="DM">DM</option><option value="HTA">HTA</option><option value="MIXTOS">MIXTOS</option>
+          <option value="DM">DM</option><option value="HTA">HTA</option><option value="MIXTO">MIXTO</option>
         </select>
         {/* Filtros por ESTADIO, CUPS y Frec.GPC (a la derecha de la patología) */}
         <select className="form-select form-select-sm w-auto" value={fEst} onChange={e => setFEst(e.target.value)} aria-label="Estadio">
@@ -155,8 +178,8 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
                   : enConcertacion ? 'Sin servicios.' : 'Sin servicios. Usa “Agregar tecnología”.'}</td></tr>)}
             {vis.map(s => {
               const bc = s.patologia === 'DM' ? '#2980b9' : s.patologia === 'HTA' ? '#c0392b' : '#8e44ad';
-              // Cumplimiento = Pob.Esp. × F.Anual (el costo de la fila lo calcula la BD: Pob.Esp. × F.Anual × Tarifa)
-              const cumAn = (Number(s.poblacion_esperada) || 0) * (Number(s.frec_anual) || 0);
+              // Columnas de la plantilla calculadas con la función única (H, I, K, L y N)
+              const r = calc[s._i];
               return (
                 <tr key={s.id}>
                   <td><span className="badge" style={{ background: bc }}>{s.patologia}</span></td>
@@ -166,21 +189,22 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
                   <td className="celda-corta" style={{ fontSize: '.67rem' }} title={s.descripcion}>{s.descripcion}</td>
                   <td className="celda-corta" style={{ fontSize: '.65rem' }} title={s.desc_agrupador || ''}>{s.desc_agrupador || ''}</td>
                   <td><span className="badge bg-light text-dark border" style={{ fontSize: '.64rem' }}>{s.frec_gpc || '—'}</span></td>
-                  <td className="text-end tabular">{num(s.frec_anual, 2)}</td>
-                  <td className="text-end tabular">{num(s.frec_mensual, 4)}</td>
+                  <td className="text-end tabular">{num(r.frec_anual, 2)}</td>
+                  <td className="text-end tabular">{num(r.frec_mensual, 4)}</td>
                   {/* Pob.Esp.: texto en Concertación; campo editable solo en Proyección */}
                   <td className="text-end tabular">{enLinea
                     ? <input type="number" min={0} value={s.poblacion_esperada}
                              onChange={e => setFila(s._i, 'poblacion_esperada', e.target.value)} />
                     : num(s.poblacion_esperada, 0)}</td>
-                  <td className="text-end tabular">{num(cumAn, 2)}</td>
-                  <td className="text-end tabular">{num(cumAn / 12, 4)}</td>
+                  <td className="text-end tabular">{num(r.cumplimiento_anual, 2)}</td>
+                  <td className="text-end tabular">{num(r.cumplimiento_mensual, 4)}</td>
                   {/* Tarifa: texto en Concertación (se cambia con "Asignar tarifa"); campo solo en Proyección */}
                   <td className="text-end tabular">{enLinea
                     ? <input type="number" min={0} value={s.tarifa}
                              onChange={e => setFila(s._i, 'tarifa', e.target.value)} />
                     : cop(s.tarifa)}</td>
-                  <td className="text-end tabular" style={{ fontWeight: 600, color: '#155724' }}>{cop(s.costo_total)}</td>
+                  <td className="text-end tabular" style={{ fontWeight: 600, color: '#155724' }}
+                      title={`Valor en ${periodoCalc} mes(es): ${cop(r.valor_periodo)}`}>{cop(r.costo_total)}</td>
                   {editable && (
                     <td className="text-nowrap">
                       {/* Contrataciones: asignar tarifa tomando el CUPS de esta fila */}
@@ -204,7 +228,7 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
       {modal && <ModalAgregarServicio idNt={idNt} onCerrar={() => setModal(false)}
                    onAgregado={(res) => { setModal(false); onResumen?.(res); cargar(); }} />}
       {tarifaCups !== null && (
-        <ModalAsignarTarifa idNt={idNt} items={items} cupsInicial={tarifaCups} onCerrar={() => setTarifaCups(null)}
+        <ModalAsignarTarifa idNt={idNt} items={items} periodo={periodoCalc} cupsInicial={tarifaCups} onCerrar={() => setTarifaCups(null)}
           onAsignado={(r) => {
             setTarifaCups(null); onResumen?.(r); cargar();
             setAviso(`Tarifa ${cop(r.tarifa)} asignada a ${r.filas_actualizadas} fila(s) del CUPS ${r.codigo_cups}.`);

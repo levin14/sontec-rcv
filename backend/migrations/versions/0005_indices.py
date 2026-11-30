@@ -18,15 +18,15 @@ AGREGAR:
   · nt_concertacion (id_nota_tecnica, fecha_accion): devoluciones, última devolución del listado
     de NT y línea de tiempo de Seguimiento (llave foránea sin índice).
 
-Revision ID: 0004_indices
-Revises: 0003_estados_nt
+Revision ID: 0005_indices
+Revises: 0004_estados_nt
 """
 from alembic import op
 
 from app.services.geo_catalogo import sql_norm
 
-revision = "0004_indices"
-down_revision = "0003_estados_nt"
+revision = "0005_indices"
+down_revision = "0004_estados_nt"
 branch_labels = None
 depends_on = None
 

@@ -5,13 +5,13 @@ CONCERTADA, EN_EVALUACION y EVALUADA. El CHECK aún admite ENVIADO_IPS, LIQUIDAD
 (heredados), que ningún código usa: una NT podría quedar en un estado que la aplicación no sabe
 mostrar ni mover. Si alguna NT estuviera en esos estados, la migración se DETIENE sin cambiar nada.
 
-Revision ID: 0003_estados_nt
-Revises: 0002_corrige_largos
+Revision ID: 0004_estados_nt
+Revises: 0003_costo_servicio
 """
 from alembic import op
 
-revision = "0003_estados_nt"
-down_revision = "0002_corrige_largos"
+revision = "0004_estados_nt"
+down_revision = "0003_costo_servicio"
 branch_labels = None
 depends_on = None
 

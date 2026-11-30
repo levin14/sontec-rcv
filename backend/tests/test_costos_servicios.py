@@ -1,0 +1,208 @@
+"""Costos de servicios en la NT y en el catálogo con la función única (fórmulas de la plantilla)."""
+import pytest
+from sqlalchemy import text
+
+from app.services import carga_service as cs
+from app.services.calculo_servicio import calcular_servicio
+from tests.conftest import assert_estandar, excel, fila_susceptible, prestador, subir_carga
+
+COD = "522240091401"
+
+
+def _valor_esperado(db, id_nt):
+    """Σ valor del período de cada servicio, recalculado aquí con la función única."""
+    p = db.execute(text("SELECT periodo_meses FROM nt_cv_datos_basicos WHERE id_nota_tecnica = :i"), {"i": id_nt}).scalar()
+    filas = db.execute(text("""SELECT c.frec_gpc, c.servicios_habilitados, s.poblacion_esperada, s.tarifa, s.costo_total
+        FROM nt_cv_servicios_nt s JOIN nt_cv_catalogo_servicios c ON c.id = s.id_catalogo
+        WHERE s.id_nota_tecnica = :i"""), {"i": id_nt}).all()
+    total = 0
+    for gpc, hab, pob, tar, costo in filas:
+        r = calcular_servicio(p, gpc, pob, tar, hab)
+        assert costo == r["costo_total"], "la columna COSTO TOTAL debe ser N = tarifa × cum. mensual × serv. habilitados"
+        total += r["valor_periodo"]
+    return total
+
+
+def _valor_nt(db, id_nt):
+    return db.execute(text("""SELECT nt.valor_total_servicios, db.valor_nota_tecnica FROM notas_tecnicas nt
+        JOIN nt_cv_datos_basicos db ON db.id_nota_tecnica = nt.id WHERE nt.id = :i"""), {"i": id_nt}).first()
+
+
+@pytest.fixture
+def nt_nueva(client, db, h_admin):
+    p = prestador(db, COD)
+    # El catálogo puede venir sin tarifas (recarga con tarifa 0): se asignan dentro de la
+    # transacción de la prueba (se revierten al terminar) para que el valor de la NT sea > 0
+    db.execute(text("UPDATE nt_cv_catalogo_servicios SET tarifa_referencia = 1000 + id % 97 WHERE tarifa_referencia = 0"))
+    h = cs.PLANTILLA_HEADERS["susceptible"]
+    filas = [fila_susceptible(p, identificacion=f"QACOS{i}", patologia=pat, estadio_erc=est)
+             for i, (pat, est) in enumerate([("HTA", "1"), ("DM", "2"), ("MIXTO", "SIN ESTADIO")])]
+    assert_estandar(subir_carga(client, h_admin, "susceptible", excel(h, [[f.get(c) for c in h] for f in filas])), 200)
+    d = assert_estandar(client.post("/api/notas/generar", headers=h_admin,
+                                    json={"filtros": {"cod": COD, "modalidad_pago": "PGP"}, "periodo_meses": 12}), 200)["data"]
+    return d["id"]
+
+
+def test_generar_usa_la_formula_de_la_plantilla(db, nt_nueva):
+    esperado = _valor_esperado(db, nt_nueva)
+    assert esperado > 0
+    assert tuple(_valor_nt(db, nt_nueva)) == (esperado, esperado)     # sin medicamentos: valor NT = servicios
+
+
+def test_listado_de_servicios_trae_columnas_calculadas(client, h_admin, nt_nueva):
+    d = assert_estandar(client.get(f"/api/notas/{nt_nueva}/servicios", headers=h_admin), 200)["data"]
+    assert d["periodo_meses"] == 12
+    s = next(x for x in d["items"] if x["poblacion_esperada"] > 0)
+    r = calcular_servicio(12, s["frec_gpc"], s["poblacion_esperada"], s["tarifa"], s["servicios_habilitados"])
+    for k in ("frec_anual", "frec_mensual", "cumplimiento_anual", "cumplimiento_mensual", "costo_total", "valor_periodo"):
+        assert s[k] == pytest.approx(r[k]), k
+
+
+def test_cambiar_periodo_en_concertacion_no_prorratea_anuales(client, db, h_admin, nt_nueva):
+    client.post(f"/api/notas/{nt_nueva}/enviar-concertacion", headers=h_admin)
+    d = assert_estandar(client.put(f"/api/notas/{nt_nueva}/ajustes-concertacion", headers=h_admin,
+                                   json={"periodo_meses": 6}), 200)["data"]
+    esperado = _valor_esperado(db, nt_nueva)
+    assert d["valor_nota_tecnica"] == esperado == _valor_nt(db, nt_nueva)[1]
+    # Las actividades ANUALES cuentan completas en 6 meses (frecuencia anual = 1, no 0,5)
+    fa = db.execute(text("""SELECT DISTINCT s.frec_anual_cache FROM nt_cv_servicios_nt s JOIN nt_cv_catalogo_servicios c
+        ON c.id = s.id_catalogo WHERE s.id_nota_tecnica = :i AND c.frec_gpc = 'ANUAL'"""), {"i": nt_nueva}).scalars().all()
+    assert [float(x) for x in fa] == [1.0]
+
+
+def test_tarifa_por_cups_recalcula_con_la_formula(client, db, h_admin, nt_nueva):
+    client.post(f"/api/notas/{nt_nueva}/enviar-concertacion", headers=h_admin)
+    cups = db.execute(text("""SELECT c.codigo_cups FROM nt_cv_servicios_nt s JOIN nt_cv_catalogo_servicios c ON c.id = s.id_catalogo
+        WHERE s.id_nota_tecnica = :i AND s.poblacion_esperada > 0 LIMIT 1"""), {"i": nt_nueva}).scalar()
+    r = assert_estandar(client.put(f"/api/notas/{nt_nueva}/tarifa-cups", headers=h_admin,
+                                   json={"codigo_cups": cups, "tarifa": 99999}), 200)["data"]
+    assert r["valor_total_servicios"] == _valor_esperado(db, nt_nueva)
+
+
+# ───────────────────────────── Catálogo «Modificar Tecnologías» ─────────────────────────────
+def _svc(**c):
+    base = {"patologia": "DM", "estadio": "1y2", "codigo_cups": "QA0001", "descripcion": "SERVICIO QA",
+            "servicios_habilitados": 1, "frec_gpc": "TRIMESTRAL", "frec_anual": 999, "frec_mensual": 999,
+            "desc_agrupador": "LABORATORIO CLÍNICO", "agrupador": "XX",
+            "tarifa_referencia": 1000, "activo": True}
+    base.update(c)
+    return base
+
+
+def test_catalogo_calcula_frecuencias_de_referencia(client, db, h_admin):
+    """Las frecuencias NO se toman del formulario: se calculan de la periodicidad (12 meses)."""
+    assert_estandar(client.post("/api/catalogos/servicios", headers=h_admin, json=_svc(frec_gpc="trimestral")), 200)
+    fila = db.execute(text("SELECT frec_gpc, frec_anual, frec_mensual FROM nt_cv_catalogo_servicios WHERE codigo_cups='QA0001'")).first()
+    assert fila[0] == "TRIMESTRAL" and float(fila[1]) == 4 and float(fila[2]) == pytest.approx(0.333333)
+
+
+@pytest.mark.parametrize("desc, codigo", [
+    ("CONSULTA, MEDICIONES ANATÓMICAS, FISIOLÓGICAS, EXÁMENES MANUALES Y ANATOMOPATOLÓGICOS", "89"),
+    ("IMAGENOLOGÍA CON OTRAS TÉCNICAS NO RADIOLÓGICAS", "88"),
+    ("LABORATORIO CLÍNICO", "90"),
+])
+def test_catalogo_agrupador_guarda_su_codigo(client, db, h_admin, desc, codigo):
+    """El código del agrupador sale de la descripción elegida (el «XX» del formulario se ignora)."""
+    assert_estandar(client.post("/api/catalogos/servicios", headers=h_admin, json=_svc(desc_agrupador=desc)), 200)
+    fila = db.execute(text("SELECT agrupador, desc_agrupador FROM nt_cv_catalogo_servicios WHERE codigo_cups='QA0001'")).first()
+    assert tuple(fila) == (codigo, desc)
+
+
+@pytest.mark.parametrize("cambios", [{"frec_gpc": "CADA RATO"}, {"frec_gpc": ""}, {"servicios_habilitados": -1},
+                                     {"servicios_habilitados": 1.5}, {"tarifa_referencia": -10},
+                                     {"desc_agrupador": "OTRO AGRUPADOR"}, {"desc_agrupador": ""}])
+def test_catalogo_valida_entradas(client, h_admin, cambios):
+    assert_estandar(client.post("/api/catalogos/servicios", headers=h_admin, json=_svc(**cambios)), 422)
+
+
+def test_catalogo_editar_y_eliminar_audita_sin_error(client, db, h_admin):
+    """Editar/eliminar guarda en auditoría el registro anterior (NUMERIC → Decimal) sin error 500."""
+    id_ = assert_estandar(client.post("/api/catalogos/servicios", headers=h_admin, json=_svc()), 200)["data"]["id"]
+    assert_estandar(client.put(f"/api/catalogos/servicios/{id_}", headers=h_admin, json=_svc(tarifa_referencia=2500)), 200)
+    antes = db.execute(text("""SELECT antes FROM auditoria_log WHERE tabla='nt_cv_catalogo_servicios'
+        AND id_registro=:i AND accion='UPDATE' ORDER BY id DESC LIMIT 1"""), {"i": id_}).scalar()
+    assert antes["frec_anual"] == 4 and antes["tarifa_referencia"] == 1000
+    assert_estandar(client.delete(f"/api/catalogos/svc/{id_}", headers=h_admin), 200)
+
+
+@pytest.mark.parametrize("gpc, guardado", [
+    ("Única vez", "UNICA VEZ"),
+    ("A LOS 3 MESES DE LA PRIMERA", "A LOS 3 MESES DE LA PRIMERA"),
+    ("A LOS 3 MESES  DE INICIAL", "A LOS 3 MESES DE INICIAL"),      # doble espacio del Excel
+])
+def test_catalogo_acepta_unica_vez(client, db, h_admin, gpc, guardado):
+    """Controles de seguimiento («A LOS n MESES DE …») = ÚNICA VEZ: H = 1 en el período de referencia."""
+    assert_estandar(client.post("/api/catalogos/servicios", headers=h_admin, json=_svc(frec_gpc=gpc)), 200)
+    fila = db.execute(text("SELECT frec_gpc, frec_anual, frec_mensual FROM nt_cv_catalogo_servicios WHERE codigo_cups='QA0001'")).first()
+    assert fila[0] == guardado and float(fila[1]) == 1 and float(fila[2]) == pytest.approx(0.083333)
+
+
+@pytest.mark.parametrize("enviada", ["MIXTO", "MIXTOS", "mixto"])
+def test_catalogo_guarda_mixto(client, db, h_admin, enviada):
+    """La BD solo admite MIXTO; «MIXTOS» (valor anterior) se acepta y se guarda como MIXTO."""
+    assert_estandar(client.post("/api/catalogos/servicios", headers=h_admin, json=_svc(patologia=enviada)), 200)
+    assert db.execute(text("SELECT patologia FROM nt_cv_catalogo_servicios WHERE codigo_cups='QA0001'")).scalar() == "MIXTO"
+
+
+# ───────────── Guardar en todos los registros del mismo CUPS ─────────────
+@pytest.fixture
+def grupo_cups(client, db, h_admin):
+    """3 registros con el CUPS QA0001 (distinta patología/estadio/frecuencia) → ids."""
+    ids = []
+    for pat, est, gpc in [("DM", "1y2", "ANUAL"), ("HTA", "3A", "SEMESTRAL"), ("MIXTO", "5", "MENSUAL")]:
+        r = client.post("/api/catalogos/servicios", headers=h_admin, json=_svc(patologia=pat, estadio=est, frec_gpc=gpc))
+        ids.append(assert_estandar(r, 200)["data"]["id"])
+    return ids
+
+
+def _filas_qa(db):
+    return db.execute(text("""SELECT id, patologia, estadio, frec_gpc, tarifa_referencia, descripcion
+        FROM nt_cv_catalogo_servicios WHERE codigo_cups='QA0001' ORDER BY id""")).all()
+
+
+def test_resumen_mismo_cups(client, h_admin, grupo_cups):
+    d = assert_estandar(client.get(f"/api/catalogos/servicios/{grupo_cups[0]}/mismo-cups", headers=h_admin), 200)["data"]
+    assert d["codigo_cups"] == "QA0001" and d["total"] == 3
+    assert d["valores"]["frec_gpc"] == ["ANUAL", "MENSUAL", "SEMESTRAL"]
+
+
+def test_guardar_tarifa_aplica_a_todo_el_cups(client, db, h_admin, grupo_cups):
+    """Solo el campo cambiado (tarifa) se iguala; patología, estadio y frecuencia de cada fila se conservan."""
+    r = assert_estandar(client.put(f"/api/catalogos/servicios/{grupo_cups[0]}", headers=h_admin,
+                                   json=_svc(frec_gpc="ANUAL", tarifa_referencia=7777, campos_cups=["tarifa_referencia"])), 200)
+    assert r["data"]["actualizados"] == 3 and r["message"] == "Servicio QA0001 actualizado en 3 registros."
+    filas = _filas_qa(db)
+    assert [f.tarifa_referencia for f in filas] == [7777] * 3
+    assert [(f.patologia, f.estadio, f.frec_gpc) for f in filas] == [("DM", "1y2", "ANUAL"), ("HTA", "3A", "SEMESTRAL"), ("MIXTO", "5", "MENSUAL")]
+    n = db.execute(text("""SELECT COUNT(*) FROM auditoria_log WHERE tabla='nt_cv_catalogo_servicios'
+        AND accion='UPDATE_CUPS' AND id_registro = ANY(:ids)"""), {"ids": grupo_cups[1:]}).scalar()
+    assert n == 2
+
+
+def test_guardar_frecuencia_y_descripcion_en_el_cups(client, db, h_admin, grupo_cups):
+    assert_estandar(client.put(f"/api/catalogos/servicios/{grupo_cups[1]}", headers=h_admin,
+                               json=_svc(patologia="HTA", estadio="3A", frec_gpc="TRIMESTRAL", descripcion="NUEVA DESC",
+                                         campos_cups=["frec_gpc", "descripcion"])), 200)
+    filas = _filas_qa(db)
+    assert {(f.frec_gpc, f.descripcion) for f in filas} == {("TRIMESTRAL", "NUEVA DESC")}
+    assert [f.tarifa_referencia for f in filas] == [1000] * 3
+    fa = db.execute(text("SELECT DISTINCT frec_anual FROM nt_cv_catalogo_servicios WHERE codigo_cups='QA0001'")).scalars().all()
+    assert [float(x) for x in fa] == [4.0]                      # frecuencias recalculadas con la periodicidad
+
+
+def test_guardar_sin_campos_cambiados_solo_el_registro(client, db, h_admin, grupo_cups):
+    r = assert_estandar(client.put(f"/api/catalogos/servicios/{grupo_cups[0]}", headers=h_admin,
+                                   json=_svc(frec_gpc="ANUAL", tarifa_referencia=5555)), 200)
+    assert r["data"]["actualizados"] == 1 and r["message"] == "Servicio QA0001 actualizado."
+    assert [f.tarifa_referencia for f in _filas_qa(db)] == [5555, 1000, 1000]
+
+
+def test_guardar_mismo_cups_campo_no_permitido_422_sin_cambios(client, db, h_admin, grupo_cups):
+    """Todo o nada: con un campo no permitido no se guarda ni el registro editado."""
+    assert_estandar(client.put(f"/api/catalogos/servicios/{grupo_cups[0]}", headers=h_admin,
+                               json=_svc(tarifa_referencia=9, campos_cups=["patologia"])), 422)
+    assert [f.tarifa_referencia for f in _filas_qa(db)] == [1000] * 3
+
+
+def test_editar_servicio_inexistente_404(client, h_admin):
+    assert_estandar(client.put("/api/catalogos/servicios/99999999", headers=h_admin, json=_svc()), 404)

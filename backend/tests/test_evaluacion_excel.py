@@ -55,7 +55,9 @@ def _calcular(client, h, nt, archivo=None, **campos):
 def test_evaluacion_completa_hasta_nt_evaluada(client, db, h_admin, nt_eval):
     ev = assert_estandar(_calcular(client, h_admin, nt_eval), 200)["data"]
     assert ev["estado"] == "BORRADOR" and ev["total_rips"] >= 3
-    act = next(d for d in ev["detalle"] if d["codigo_cups"] == nt_eval["codigo_cups"])
+    # La actividad de los RIPS: mismo CUPS, patología y estadio (un CUPS se repite por patología/estadio)
+    act = next(d for d in ev["detalle"] if d["codigo_cups"] == nt_eval["codigo_cups"]
+               and d["patologia"] == nt_eval["patologia"] and d["estadio"] == nt_eval["estadio"])
     assert act["ejecutado_m1"] >= 3                              # las 3 atenciones de ENERO
     assert any(str(s.get("codigo")) == "999999" for s in ev["sin_conciliar"])
 
@@ -122,7 +124,9 @@ def test_seguimiento_listado_y_linea_de_tiempo(client, db, h_admin):
     id_nt = (lista[0] if isinstance(lista, list) else lista["notas"][0])["id"]
     s = assert_estandar(client.get(f"/api/seguimiento-nt/notas/{id_nt}", headers=h_admin), 200)["data"]
     assert s["hitos"] and s["dias_total"] >= 0 and 0 <= s["avance"] <= 100
-    assert s["hitos"][0]["estado"] == "completado"               # «Creada» siempre está completada
+    # «Creada» está completada, salvo si la NT sigue en creación (o fue devuelta): entonces es el hito actual
+    assert s["hitos"][0]["estado"] in ("completado", "actual")
+    assert any(h["estado"] == "actual" for h in s["hitos"]) or s["avance"] == 100
 
 
 # ───────────────────────────── Excel por plantilla del prestador ─────────────────────────────
@@ -142,7 +146,8 @@ def test_excel_con_plantilla_1_lleva_codigo_nt(client, db, h_admin):
     r = client.get(f"/api/notas/{id_nt}/poblacion-excel", headers=h_admin)
     assert r.status_code == 200, r.text
     assert codigo in r.headers.get("content-disposition", "")
-    ws = load_workbook(io.BytesIO(r.content))["NT_RCV OK"]
+    libro = load_workbook(io.BytesIO(r.content))
+    ws = libro["NT_RCV OK"] if "NT_RCV OK" in libro.sheetnames else libro["NT_RCV"]   # nombre según la plantilla
     assert ws["C4"].value == codigo                              # Código NT en «ID»
     assert ws["D27"].value and ws["N337"].value == "=SUM(N28:N336)"  # servicios intactos
 

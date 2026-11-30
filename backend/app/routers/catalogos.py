@@ -20,6 +20,9 @@ class ServicioIn(BaseModel):
     agrupador: str | None = None; desc_agrupador: str | None = None; frec_gpc: str | None = None
     frec_anual: float = 1.0; frec_mensual: float = 0.083333
     tarifa_referencia: int = 0; activo: bool = True
+    # Al editar: campos cambiados que se copian a todos los registros con el mismo CUPS
+    # (descripcion, desc_agrupador, frec_gpc, tarifa_referencia, servicios_habilitados)
+    campos_cups: list[str] | None = None
 
 
 class MedicamentoIn(BaseModel):
@@ -63,7 +66,15 @@ def crear_servicio(body: ServicioIn, claims: dict = Depends(get_current_claims),
 
 @router.put("/servicios/{id_}", dependencies=[Depends(require_permiso(MOD, "editar"))])
 def editar_servicio(id_: int, body: ServicioIn, claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
-    return ok(CatalogoService(db).guardar_servicio(id_, body.model_dump(), int(claims["sub"])), "Servicio actualizado.")
+    r = CatalogoService(db).guardar_servicio(id_, body.model_dump(), int(claims["sub"]))
+    n = r["actualizados"]
+    return ok(r, f"Servicio {r['codigo_cups']} actualizado" + (f" en {n} registros." if n > 1 else "."))
+
+
+@router.get("/servicios/{id_}/mismo-cups", dependencies=[Depends(require_permiso(MOD, "editar"))])
+def resumen_mismo_cups(id_: int, db: Session = Depends(get_db)):
+    """Cuántos registros comparten el CUPS del servicio (para confirmar antes de guardar)."""
+    return ok(CatalogoService(db).resumen_cups(id_))
 
 
 @router.post("/medicamentos", dependencies=[Depends(require_permiso(MOD, "crear"))])

@@ -55,10 +55,44 @@ def test_generar_crea_nt_en_proyeccion(client, db, h_admin, poblacion_pgp):
     d = assert_estandar(_generar(client, h_admin), 200)["data"]
     assert d["codigo_nt"].startswith("NT-RCV-") and d["pob_susceptible"] == 3
     assert _estado(db, d["id"]) == "EN_CREACION"
-    # userAsignado aún NO se marca: se marca al asignar el contrato
-    marcados = db.execute(text("SELECT COUNT(*) FROM base_pob_suceptible WHERE identificacion IN ('QANT1','QANT2','QANT3') "
-                               "AND user_asignado IS NOT NULL")).scalar()
-    assert marcados == 0
+    # «Guardar Nota Técnica» deja la población ASIGNADA a la NT (userAsignado = código NT)
+    marcados = {r[0] for r in db.execute(text("SELECT user_asignado FROM base_pob_suceptible "
+                                              "WHERE identificacion IN ('QANT1','QANT2','QANT3')"))}
+    assert marcados == {d["codigo_nt"]} and d["poblacion_asignada"] == 3
+
+
+def test_actualizar_datos_asigna_los_registros_nuevos(client, db, h_admin, poblacion_pgp):
+    """«Actualizar datos» agrega la población nueva del prestador y también la deja asignada a la NT."""
+    d = assert_estandar(_generar(client, h_admin), 200)["data"]
+    p = prestador(db, COD)
+    h = cs.PLANTILLA_HEADERS["susceptible"]
+    assert_estandar(subir_carga(client, h_admin, "susceptible", excel(
+        h, [[fila_susceptible(p, identificacion="QANT4").get(c) for c in h]])), 200)
+    r = assert_estandar(client.post(f"/api/notas/{d['id']}/actualizar", headers=h_admin, json={"confirmar": True}), 200)
+    assert r["data"]["nuevos"] >= 1
+    assert db.execute(text("SELECT user_asignado FROM base_pob_suceptible WHERE identificacion = 'QANT4'")).scalar() \
+        == d["codigo_nt"]
+    # Nada de lo que quedó en la NT sigue pendiente
+    pendientes_en_nt = db.execute(text("""
+        SELECT COUNT(*) FROM nt_cv_base_susceptible s JOIN base_pob_suceptible b
+          ON b.identificacion = s.identificacion AND TRIM(b.cod_habilitacion) = TRIM(s.codigo_habilitacion)
+        WHERE s.id_nota_tecnica = :id AND (b.user_asignado IS NULL OR b.user_asignado = '')"""), {"id": d["id"]}).scalar()
+    assert pendientes_en_nt == 0
+
+
+def test_reservar_poblacion_rechaza_si_otra_nt_la_tomo(db, poblacion_pgp):
+    """Si entre el cálculo y el guardado otra NT tomó parte de la población, no se guarda (409)."""
+    from app.core.responses import ErrorNegocio
+    from app.services.nota_tecnica_service import NotaTecnicaService
+    svc = NotaTecnicaService(db)
+    filas = svc.pob.filas_pendientes(FILTROS)
+    assert len(filas) == 3
+    db.execute(text("UPDATE base_pob_suceptible SET user_asignado = 'NT-RCV-OTRA' WHERE id = :id"), {"id": filas[0]["id"]})
+    with pytest.raises(ErrorNegocio) as e:
+        svc._reservar_poblacion("NT-RCV-QA", filas)
+    assert e.value.code == 409
+    # El mensaje dice a qué NT quedó asignada esa población
+    assert "NT-RCV-OTRA (1)" in e.value.message, e.value.message
 
 
 def test_generar_sin_poblacion_pendiente_422(client, h_admin):
@@ -67,11 +101,12 @@ def test_generar_sin_poblacion_pendiente_422(client, h_admin):
     assert_estandar(r, 422)
 
 
-@pytest.mark.xfail(strict=True, reason="BUG: la población no se reserva al generar; se pueden crear dos NT "
-                                       "con los mismos pacientes antes de asignar el contrato")
 def test_generar_dos_veces_misma_poblacion_falla(client, h_admin, poblacion_pgp):
+    """Corregido: al guardar la 1.ª NT su población queda asignada; la 2.ª ya no la encuentra pendiente."""
     assert_estandar(_generar(client, h_admin), 200)
-    assert _generar(client, h_admin).status_code == 422, "la 2.ª NT no debería poder usar la misma población"
+    r = _generar(client, h_admin)
+    assert r.status_code == 422, "la 2.ª NT no debería poder usar la misma población"
+    assert "No hay población pendiente por asignar para generar la NT" in r.json()["message"]
 
 
 def test_generar_con_telefono_largo(client, db, h_admin):

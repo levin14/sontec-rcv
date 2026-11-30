@@ -21,7 +21,8 @@ export default function ConsultaPoblacion() {
   // La población pendiente (sin NT) se muestra con cualquier año.
   const [f, setF] = useState({ depto: '', mun: '', cod: '', regimen: '', identificacion: '', estado: 'todos', anio: ANIO_INICIAL });
   const [pagina, setPagina] = useState(1);
-  const [data, setData] = useState({ data: [], total: 0, pagina: 1, paginas: 1 });
+  // conteos: { total, pendiente, asignada } con los filtros aplicados (sin el de estado)
+  const [data, setData] = useState({ data: [], total: 0, pagina: 1, paginas: 1, conteos: null });
   const [cargando, setCargando] = useState(false);
 
   // Prestadores de la población del departamento/municipio elegidos (el backend compara normalizado)
@@ -33,13 +34,26 @@ export default function ConsultaPoblacion() {
     ['depto', 'mun', 'cod', 'regimen', 'identificacion', 'anio'].forEach(k => { if (f[k]) params[k] = f[k]; });
     consultarPoblacion(params).then(r => r.success && setData(r.data)).finally(() => setCargando(false));
   }, [f, pagina]);
-  // Al cambiar de página o de año (el cambio de año vuelve a la página 1 en el mismo render)
-  useEffect(() => { consultar(); }, [pagina, f.anio]);
-  useEffect(() => { setPagina(1); }, [f.estado]);  // reset de página al cambiar estado
+  // Al cambiar de página, año o estado de asignación (año y estado vuelven a la página 1 en el
+  // mismo render, así se consulta una sola vez)
+  useEffect(() => { consultar(); }, [pagina, f.anio, f.estado]);
+  const cambiarEstado = (estado) => { setF(x => ({ ...x, estado })); setPagina(1); };
 
+  // Estado de cada registro: pendiente = user_asignado vacío; asignada = con Código NT (en el tooltip)
   function badgeEstado(ua) {
-    return ua ? <span title={`NT: ${ua}`}>Asignada</span> : 'Pendiente';
+    return ua
+      ? <span className="badge bg-success-subtle text-success border border-success-subtle" title={`Código NT: ${ua}`}>Asignada</span>
+      : <span className="badge bg-danger-subtle text-danger border border-danger-subtle" title="Sin nota técnica asignada">Pendiente</span>;
   }
+
+  // Indicadores de asignación (respetan todos los filtros, incluido el año). Al pulsarlos se
+  // filtra el listado por ese estado; el activo queda resaltado.
+  const cnt = data.conteos;
+  const INDICADORES = [
+    { estado: 'pendiente', t: 'Pendiente por asignar', n: cnt?.pendiente, icono: 'fa-user-clock', clase: 'text-danger' },
+    { estado: 'asignada', t: 'Asignada a NT', n: cnt?.asignada, icono: 'fa-user-check', clase: 'text-success' },
+    { estado: 'todos', t: 'Total', n: cnt?.total, icono: 'fa-users', clase: '' },
+  ];
 
   return (
     // card-tabla: tarjeta de alto parejo; la tabla ocupa el espacio entre filtros y paginación
@@ -65,7 +79,7 @@ export default function ConsultaPoblacion() {
           {prestadores.map(p => <option key={p.cod_habilitacion} value={p.cod_habilitacion}>{p.cod_habilitacion} - {p.razon_social}</option>)}
         </select></div>
         <div className="col"><select className="form-select form-select-sm" value={f.estado}
-              onChange={e => setF({ ...f, estado: e.target.value })}>
+              aria-label="Estado de asignación" onChange={e => cambiarEstado(e.target.value)}>
           {ESTADOS.map(e => <option key={e.v} value={e.v}>{e.t}</option>)}
         </select></div>
         {/* Régimen S / C: solo el ancho necesario (el resto de filtros se reparte el espacio) */}
@@ -80,6 +94,25 @@ export default function ConsultaPoblacion() {
         <div className="col-auto"><button className="btn btn-sm btn-primary" onClick={() => { setPagina(1); consultar(); }}>
           <i className="fas fa-filter"></i></button></div>
       </div>
+
+      {/* Indicadores de asignación: pendiente (user_asignado vacío) / asignada (con Código NT) / total.
+          Suman siempre el total; se pueden pulsar para filtrar el listado por ese estado. */}
+      {cnt && (
+        <div className="d-flex flex-wrap gap-2 mb-2 align-items-center">
+          {INDICADORES.map(i => (
+            <button key={i.estado} type="button" onClick={() => cambiarEstado(i.estado)}
+                    className={`btn btn-sm d-flex align-items-center gap-2 ${f.estado === i.estado ? 'btn-secondary' : 'btn-outline-secondary'}`}
+                    title={`Ver: ${i.t.toLowerCase()}`}>
+              <i className={`fas ${i.icono}`}></i>{i.t}
+              <strong className={f.estado === i.estado ? '' : i.clase}>{Number(i.n || 0).toLocaleString('es-CO')}</strong>
+              {i.estado !== 'todos' && <span className="opacity-75" style={{ fontSize: '.7rem' }}>
+                ({cnt.total ? ((i.n / cnt.total) * 100).toLocaleString('es-CO', { maximumFractionDigits: 1 }) : 0} %)</span>}
+            </button>))}
+          <span className="small text-muted ms-1">
+            <i className="fas fa-circle-info me-1"></i>Según los filtros aplicados
+            {f.anio ? ` · asignada: NT de ${f.anio}; la pendiente se muestra con cualquier año` : ''}</span>
+        </div>
+      )}
 
       {/* Filas en una sola línea + barra de desplazamiento horizontal visible.
           Alto FIJO (tabla-scroll): no depende de las filas de la página; scroll vertical interno y

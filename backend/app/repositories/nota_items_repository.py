@@ -2,11 +2,15 @@
 servicios/tecnologías, medicamentos y las bases de población (susceptible/objeto).
 
 Toda consulta/operación va acotada por el id de la NT (no afecta otras NT).
-Las columnas costo_total (servicios) y costo_anual (medicamentos) son columnas
-GENERADAS en la BD: se leen pero nunca se insertan ni actualizan a mano.
+Servicios: frec_anual_cache, frec_mensual_cache y costo_total los calcula recalcular_servicios()
+con la función ÚNICA app.services.calculo_servicio (fórmulas de la plantilla NT_RCV) para el
+período de la NT. costo_total = COSTO TOTAL mensual (N = tarifa × cumplimiento mensual × servicios
+habilitados). Medicamentos: costo_anual sigue siendo una columna GENERADA en la BD.
 """
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+
+from app.services.calculo_servicio import calcular_servicio
 
 
 class NotaItemsRepository:
@@ -22,7 +26,7 @@ class NotaItemsRepository:
                    s.frec_mensual_cache AS frec_mensual,
                    s.tarifa, s.costo_total,
                    c.patologia, c.estadio, c.codigo_cups, c.descripcion,
-                   c.desc_agrupador, c.frec_gpc
+                   c.desc_agrupador, c.frec_gpc, c.servicios_habilitados
             FROM nt_cv_servicios_nt s
             JOIN nt_cv_catalogo_servicios c ON c.id = s.id_catalogo
             WHERE s.id_nota_tecnica = :id
@@ -64,8 +68,8 @@ class NotaItemsRepository:
 
     def asignar_tarifa_cups(self, id_nt: int, codigo_cups: str, tarifa: int) -> int:
         """Asigna la misma tarifa a TODAS las filas de servicios de ESTA NT cuyo
-        catálogo tenga el código CUPS indicado. El costo de cada fila (columna
-        generada costo_total) se recalcula solo. Devuelve cuántas filas cambió."""
+        catálogo tenga el código CUPS indicado (el costo se recalcula después con
+        recalcular_totales). Devuelve cuántas filas cambió."""
         return self.db.execute(text("""
             UPDATE nt_cv_servicios_nt s SET tarifa = :tar
               FROM nt_cv_catalogo_servicios c
@@ -128,24 +132,51 @@ class NotaItemsRepository:
             {"it": id_item, "id": id_nt}).rowcount or 0
 
     # ══════════════════ RECÁLCULO DE TOTALES ══════════════════
+    def periodo_nt(self, id_nt: int) -> int:
+        """Meses a contratar de la NT (1 a 12; 12 si no hay datos básicos)."""
+        p = self.db.execute(text("SELECT periodo_meses FROM nt_cv_datos_basicos WHERE id_nota_tecnica = :id"),
+                            {"id": id_nt}).scalar()
+        return max(1, min(12, int(p or 12)))
+
+    def recalcular_servicios(self, id_nt: int) -> int:
+        """Recalcula TODAS las filas de servicios de la NT con la función única
+        calcular_servicio para el período de la NT: guarda frecuencias (H, I) y el COSTO TOTAL
+        mensual (N). Devuelve el valor de los servicios en el período (Σ N × P)."""
+        p = self.periodo_nt(id_nt)
+        filas = self.db.execute(text("""
+            SELECT s.id, s.poblacion_esperada, s.tarifa, c.frec_gpc, c.servicios_habilitados
+            FROM nt_cv_servicios_nt s JOIN nt_cv_catalogo_servicios c ON c.id = s.id_catalogo
+            WHERE s.id_nota_tecnica = :id"""), {"id": id_nt}).mappings().all()
+        cambios, total = [], 0
+        for f in filas:
+            r = calcular_servicio(p, f["frec_gpc"], f["poblacion_esperada"], f["tarifa"], f["servicios_habilitados"])
+            cambios.append({"it": f["id"], "fa": r["frec_anual"], "fm": r["frec_mensual"], "n": r["costo_total"]})
+            total += r["valor_periodo"]
+        if cambios:
+            self.db.execute(text("""
+                UPDATE nt_cv_servicios_nt SET frec_anual_cache = :fa, frec_mensual_cache = :fm, costo_total = :n
+                WHERE id = :it"""), cambios)
+        return total
+
     def recalcular_totales(self, id_nt: int) -> dict:
-        """Recalcula los totales de la NT a partir de las columnas generadas
-        costo_total (servicios) y costo_anual (medicamentos)."""
-        svc = int(self.db.execute(text(
-            "SELECT COALESCE(SUM(costo_total),0) FROM nt_cv_servicios_nt WHERE id_nota_tecnica=:id"),
-            {"id": id_nt}).scalar() or 0)
-        med = int(self.db.execute(text(
+        """Recalcula servicios y totales de la NT. TODOS los valores son del PERÍODO de la NT:
+          · servicios     = Σ (COSTO TOTAL mensual × período)        (fórmulas de la plantilla)
+          · medicamentos  = Σ costo_anual × período / 12             (costo_anual: columna generada)
+          · valor de la NT = servicios + medicamentos"""
+        p = self.periodo_nt(id_nt)
+        svc = self.recalcular_servicios(id_nt)
+        med_anual = float(self.db.execute(text(
             "SELECT COALESCE(SUM(costo_anual),0) FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica=:id"),
             {"id": id_nt}).scalar() or 0)
+        med = round(med_anual * p / 12)
         self.db.execute(text(
             "UPDATE notas_tecnicas SET valor_total_servicios=:s, valor_total_medicamentos=:m, "
             "updated_at=NOW() WHERE id=:id"), {"s": svc, "m": med, "id": id_nt})
-        # Valor de la NT para su período: anual × periodo_meses / 12
         self.db.execute(text(
-            "UPDATE nt_cv_datos_basicos SET valor_nota_tecnica = ROUND(:v * periodo_meses / 12.0) "
-            "WHERE id_nota_tecnica=:id"),
+            "UPDATE nt_cv_datos_basicos SET valor_nota_tecnica = :v WHERE id_nota_tecnica=:id"),
             {"v": svc + med, "id": id_nt})
-        return {"valor_total_servicios": svc, "valor_total_medicamentos": med, "valor_total": svc + med}
+        return {"valor_total_servicios": svc, "valor_total_medicamentos": med, "valor_total": svc + med,
+                "periodo_meses": p}
 
     # ══════════════════ POBLACIÓN SUSCEPTIBLE (snapshot de la NT) ══════════════════
     def _where_sus(self, id_nt: int, f: dict) -> tuple[str, dict]:

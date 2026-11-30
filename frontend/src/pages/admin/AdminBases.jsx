@@ -174,6 +174,22 @@ export default function AdminBases() {
   );
 }
 
+// Máximo de filas que se DIBUJAN en cada tabla del modal: con archivos grandes (p. ej. recargar
+// 100.000 filas, todas duplicadas) pintarlas todas congela el navegador. El CSV trae TODAS.
+const MAX_FILAS_TABLA = 1000;
+
+// Aviso bajo la tabla cuando hay más filas de las que se muestran
+function AvisoRecorte({ total }) {
+  if (total <= MAX_FILAS_TABLA) return null;
+  return (
+    <div className="small text-muted mt-1">
+      <i className="fas fa-circle-info me-1"></i>
+      Se muestran las primeras {MAX_FILAS_TABLA.toLocaleString('es-CO')} de {total.toLocaleString('es-CO')}.
+      Use <strong>Descargar CSV</strong> para verlas todas.
+    </div>
+  );
+}
+
 // ─── Utilidad: descarga una lista de objetos como CSV ───
 function descargarCSV(nombre, encabezados, filas) {
   const data = [encabezados.map(h => h.label),
@@ -277,7 +293,7 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
                   <tbody>
                     {errores.length === 0
                       ? <tr><td colSpan={4} className="text-center py-3 text-muted">Sin errores.</td></tr>
-                      : errores.map((e, i) => (
+                      : errores.slice(0, MAX_FILAS_TABLA).map((e, i) => (
                         <tr key={i}>
                           <td className="text-center">{e.fila}</td>
                           <td><span className="badge bg-danger-subtle text-danger border border-danger-subtle">{e.columna}</span></td>
@@ -287,6 +303,7 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
                   </tbody>
                 </table>
               </div>
+              <AvisoRecorte total={errores.length} />
             </>
           )}
 
@@ -310,12 +327,13 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
                   <tbody>
                     {duplicados.length === 0
                       ? <tr><td colSpan={5} className="text-center py-3 text-muted">Sin duplicados exactos.</td></tr>
-                      : duplicados.map((d, i) => (
+                      : duplicados.slice(0, MAX_FILAS_TABLA).map((d, i) => (
                         <tr key={i}><td className="text-center">{d.fila}</td><td><code>{d.identificacion}</code></td>
                           <td>{d.departamento}</td><td>{d.municipio}</td><td>{d.cod_habilitacion}</td></tr>))}
                   </tbody>
                 </table>
               </div>
+              <AvisoRecorte total={duplicados.length} />
             </>
           )}
 
@@ -339,7 +357,7 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
                   <tbody>
                     {cambios.length === 0
                       ? <tr><td colSpan={4} className="text-center py-3 text-muted">Sin cambios de IPS.</td></tr>
-                      : cambios.map((c, i) => (
+                      : cambios.slice(0, MAX_FILAS_TABLA).map((c, i) => (
                         <tr key={i}>
                           <td><code>{c.identificacion}</code></td>
                           <td><span className="d-block">{c.cod_anterior}</span><small className="text-muted">{c.razon_anterior}</small></td>
@@ -349,6 +367,7 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
                   </tbody>
                 </table>
               </div>
+              <AvisoRecorte total={cambios.length} />
             </>
           )}
         </div>

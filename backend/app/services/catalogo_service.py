@@ -8,11 +8,25 @@ from sqlalchemy.orm import Session
 from app.core.responses import ErrorNegocio
 from app.repositories.catalogo_repository import CatalogoRepository
 from app.services import auditoria_service
+from app.services.calculo_servicio import (PERIODICIDADES, frecuencias_referencia,
+                                           normalizar_periodicidad, periodicidad_valida)
 
 TABLA = {"svc": "nt_cv_catalogo_servicios", "med": "nt_cv_catalogo_medicamentos"}
 TABLA_USO = {"svc": "nt_cv_servicios_nt", "med": "nt_cv_medicamentos_nt"}
-PATOLOGIAS = ("DM", "HTA", "MIXTOS")
+# Patologías del catálogo: la BD solo admite MIXTO (CHECK); «MIXTOS» se acepta y se guarda como MIXTO
+PATOLOGIAS = ("DM", "HTA", "MIXTO")
 ESTADIOS = ("1y2", "2", "3A", "3B", "4", "5", "SIN ESTADIO")
+# Agrupadores de servicios (columna F de la plantilla) → código de capítulo CUPS que se guarda en «agrupador»
+AGRUPADORES = {
+    "CONSULTA, MEDICIONES ANATÓMICAS, FISIOLÓGICAS, EXÁMENES MANUALES Y ANATOMOPATOLÓGICOS": "89",
+    "IMAGENOLOGÍA CON OTRAS TÉCNICAS NO RADIOLÓGICAS": "88",
+    "LABORATORIO CLÍNICO": "90",
+}
+
+
+def _patologia(valor) -> str:
+    u = str(valor or "").strip().upper()
+    return "MIXTO" if u == "MIXTOS" else u
 
 
 class CatalogoService:
@@ -27,26 +41,79 @@ class CatalogoService:
 
     # ── Guardar (crear o actualizar) ──
     def guardar_servicio(self, id_: int | None, d: dict, usuario: int) -> dict:
+        d = {**d, "patologia": _patologia(d.get("patologia"))}
         self._validar_servicio(d)
+        # Frecuencias de referencia (período de 12 meses) calculadas por la función ÚNICA según la
+        # periodicidad GPC; no se toman del formulario. En cada NT se recalculan para su período.
+        gpc = normalizar_periodicidad(d.get("frec_gpc"))
+        frec_anual, frec_mensual = frecuencias_referencia(gpc)
         payload = {
             "patologia": d["patologia"], "estadio": d["estadio"],
             "hab": int(d.get("servicios_habilitados", 1)),
             "codigo_cups": d["codigo_cups"].strip(), "descripcion": d["descripcion"].strip(),
-            "agrupador": (d.get("agrupador") or None), "desc_agrupador": (d.get("desc_agrupador") or None),
-            "frec_gpc": (d.get("frec_gpc") or None),
-            "frec_anual": float(d["frec_anual"]), "frec_mensual": float(d["frec_mensual"]),
+            # Agrupador: la descripción (lista cerrada) define su código; no se toma el código del formulario
+            "agrupador": AGRUPADORES[d["desc_agrupador"].strip()], "desc_agrupador": d["desc_agrupador"].strip(),
+            "frec_gpc": gpc,
+            "frec_anual": frec_anual, "frec_mensual": frec_mensual,
             "tarifa_referencia": int(d["tarifa_referencia"]), "activo": bool(d.get("activo", True)),
         }
+        otros: list[int] = []
         if id_:
-            antes = self.repo.registro(TABLA["svc"], id_) or self._nf()
+            antes = self.repo.registro(TABLA["svc"], id_)
+            if not antes:
+                raise ErrorNegocio("Registro no encontrado.", 404)
+            # Mismo CUPS: los campos cambiados en el formulario se copian a TODOS los registros
+            # con el CUPS original (cada uno conserva su patología, estadio y estado). Se valida
+            # antes de escribir y todo va en la misma transacción (todo o nada).
+            valores = self._valores_cups(d.get("campos_cups"), payload)
             self.repo.actualizar_servicio(id_, payload)
             accion = "UPDATE"
+            if valores:
+                previos = {r["id"]: r for r in self.repo.servicios_por_cups(antes["codigo_cups"], bloquear=True)}
+                otros = self.repo.actualizar_por_cups(antes["codigo_cups"], id_, valores)
+                for i in otros:
+                    auditoria_service.registrar(
+                        self.db, usuario, TABLA["svc"], i, "UPDATE_CUPS",
+                        antes={c: previos[i][c] for c in valores},
+                        despues={**valores, "codigo_cups": antes["codigo_cups"], "desde_id": id_})
         else:
             id_ = self.repo.crear_servicio(payload); antes = None; accion = "CREATE"
         auditoria_service.registrar(self.db, usuario, TABLA["svc"], id_, accion,
-                                    antes=antes, despues={"codigo_cups": payload["codigo_cups"]})
+                                    antes=antes, despues={"codigo_cups": payload["codigo_cups"],
+                                                          "registros_mismo_cups": len(otros)})
         self.db.commit()
-        return {"id": id_}
+        return {"id": id_, "codigo_cups": payload["codigo_cups"], "actualizados": 1 + len(otros)}
+
+    # Campo del formulario → columnas que se igualan en el mismo CUPS
+    CAMPOS_CUPS = {
+        "descripcion": ("descripcion",),
+        "desc_agrupador": ("agrupador", "desc_agrupador"),          # el código va con su descripción
+        "frec_gpc": ("frec_gpc", "frec_anual", "frec_mensual"),     # las frecuencias salen de la periodicidad
+        "tarifa_referencia": ("tarifa_referencia",),
+        "servicios_habilitados": ("servicios_habilitados",),
+    }
+
+    def _valores_cups(self, campos, payload: dict) -> dict:
+        """Columnas (con su valor ya validado) a igualar en los registros del mismo CUPS.
+        Solo los campos que el usuario cambió: así, cambiar la tarifa no borra la frecuencia
+        propia de cada estadio ni las descripciones «(Inicial)/(Segunda)/(Tercera)»."""
+        if not campos:
+            return {}
+        desconocidos = [c for c in campos if c not in self.CAMPOS_CUPS]
+        if desconocidos:
+            raise ErrorNegocio(f"Campos no válidos para el mismo CUPS: {', '.join(desconocidos)}.", 422)
+        fuente = {**payload, "servicios_habilitados": payload["hab"]}
+        return {col: fuente[col] for c in campos for col in self.CAMPOS_CUPS[c]}
+
+    def resumen_cups(self, id_: int) -> dict:
+        """Para la confirmación previa: cuántos registros tienen el CUPS del servicio y los
+        valores distintos que hay hoy en cada campo que se puede igualar."""
+        reg = self.repo.registro(TABLA["svc"], id_)
+        if not reg:
+            raise ErrorNegocio("Registro no encontrado.", 404)
+        filas = self.repo.servicios_por_cups(reg["codigo_cups"])
+        valores = {c: sorted({str(f[c]) for f in filas}) for c in self.CAMPOS_CUPS}
+        return {"codigo_cups": reg["codigo_cups"], "total": len(filas), "valores": valores}
 
     def guardar_medicamento(self, id_: int | None, d: dict, usuario: int) -> dict:
         self._validar_medicamento(d)
@@ -100,9 +167,14 @@ class CatalogoService:
         if d.get("estadio") not in ESTADIOS: err.append("Estadio no válido.")
         if not (d.get("codigo_cups") or "").strip(): err.append("El código CUPS es obligatorio.")
         if not (d.get("descripcion") or "").strip(): err.append("La descripción es obligatoria.")
-        for campo in ("frec_anual", "frec_mensual", "tarifa_referencia"):
+        if (d.get("desc_agrupador") or "").strip() not in AGRUPADORES:
+            err.append("Agrupador no válido. Use: " + " · ".join(AGRUPADORES) + ".")
+        if not periodicidad_valida(d.get("frec_gpc")):
+            err.append(f"Frecuencia GPC no válida. Use: {', '.join(PERIODICIDADES)} o «A LOS n MESES DE …».")
+        for campo, entero in (("servicios_habilitados", True), ("tarifa_referencia", True)):
             try:
-                if float(d.get(campo)) < 0: err.append(f"{campo} debe ser ≥ 0.")
+                v = float(d.get(campo))
+                if v < 0 or (entero and v != int(v)): err.append(f"{campo} debe ser un entero ≥ 0.")
             except (TypeError, ValueError):
                 err.append(f"{campo} debe ser numérico.")
         if err: raise ErrorNegocio(" | ".join(err), 422)

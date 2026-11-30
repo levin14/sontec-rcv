@@ -97,11 +97,25 @@ class PoblacionRepository:
             text(f"SELECT COUNT(*) FROM {self.TABLA} WHERE {resto}"), params).scalar() or 0)
         return {"pendiente": pendiente, "asignada": asignada, "total": total}
 
-    def filas_pendientes(self, f: dict) -> list[dict]:
-        """Trae las filas de población PENDIENTE que cumplen los filtros."""
+    def filas_pendientes(self, f: dict, bloquear: bool = False) -> list[dict]:
+        """Trae las filas de población PENDIENTE (user_asignado NULL o vacío) que cumplen los filtros.
+        bloquear=True (al GUARDAR la NT): las reserva con FOR UPDATE hasta el commit. Si otro guardado
+        simultáneo ya las tiene, esta consulta ESPERA; cuando el otro termina, PostgreSQL vuelve a
+        evaluar «pendiente» y ya no las devuelve (así dos NT no pueden quedarse con la misma población)."""
         where, params = self._where(f, "pendiente")
-        sql = text(f"SELECT * FROM {self.TABLA} WHERE {where}")
+        sql = text(f"SELECT * FROM {self.TABLA} WHERE {where}" + (" FOR UPDATE" if bloquear else ""))
         return [dict(r._mapping) for r in self.db.execute(sql, params)]
+
+    def asignadas_a_otra_nt(self, ids: list[int], codigo_nt: str) -> dict[str, int]:
+        """De los registros dados, cuántos ya tienen OTRO Código NT, agrupados por código
+        (para informar al usuario a qué NT quedó asignada esa población)."""
+        if not ids:
+            return {}
+        rows = self.db.execute(text(f"""
+            SELECT user_asignado, COUNT(*) FROM {self.TABLA}
+            WHERE id = ANY(:ids) AND user_asignado IS NOT NULL AND user_asignado <> '' AND user_asignado <> :cod
+            GROUP BY 1 ORDER BY 1"""), {"ids": list(ids), "cod": codigo_nt})
+        return {r[0]: int(r[1]) for r in rows}
 
     def consultar(self, f: dict, estado: str, pagina: int, por_pagina: int) -> dict:
         """Consulta paginada de población con filtros + estado de asignación.
@@ -116,6 +130,9 @@ class PoblacionRepository:
 
         total = int(self.db.execute(
             text(f"SELECT COUNT(*) FROM {self.TABLA} WHERE {where}"), params).scalar() or 0)
+        # Indicadores de asignación con los MISMOS filtros (incluido el año) pero sin el de estado:
+        # pendiente = user_asignado NULL o vacío; asignada = con Código NT. Siempre suman el total.
+        conteos = self.conteos_asignacion(f)
         off = (max(1, pagina) - 1) * por_pagina
         p2 = dict(params, lim=por_pagina, off=off)
         # Se quita codigoSiris y se agregan creatinina, fecha_creatinina, tfg
@@ -135,7 +152,21 @@ class PoblacionRepository:
             FROM {self.TABLA} WHERE {where}
             ORDER BY id LIMIT :lim OFFSET :off"""), p2)]
         return {"total": total, "pagina": pagina,
-                "paginas": max(1, -(-total // por_pagina)), "data": filas}
+                "paginas": max(1, -(-total // por_pagina)), "data": filas, "conteos": conteos}
+
+    def conteos_asignacion(self, f: dict) -> dict:
+        """{total, asignada, pendiente} con los filtros dados y SIN condición de estado, en una
+        sola consulta: pendiente = (user_asignado IS NULL OR user_asignado = ''), asignada = el resto,
+        así pendiente + asignada = total siempre."""
+        w, params = self._where(f, "pendiente")
+        partes = w.split(" AND ", 1)          # quitar la condición de estado (la primera)
+        where = partes[1] if len(partes) > 1 else "1=1"
+        r = self.db.execute(text(f"""
+            SELECT COUNT(*) AS total,
+                   COUNT(*) FILTER (WHERE user_asignado IS NULL OR user_asignado = '') AS pendiente
+            FROM {self.TABLA} WHERE {where}"""), params).mappings().first()
+        total, pendiente = int(r["total"] or 0), int(r["pendiente"] or 0)
+        return {"total": total, "pendiente": pendiente, "asignada": total - pendiente}
 
     # ── Gráficas de población susceptible (módulo Gráficas de población) ──
     def graficas(self, f: dict) -> dict:
@@ -180,14 +211,32 @@ class PoblacionRepository:
         for s in sexo:
             s["k"] = {"F": "Femenino", "M": "Masculino"}.get(s["k"].upper(), s["k"])
 
+        # Municipio (top 10 por población) con asignada / pendiente para la barra apilada;
+        # «n» = total, para que la tabla y el orden sigan iguales
+        por_mun = _q(f"""SELECT COALESCE(NULLIF(TRIM(municipio), ''), 'Sin dato') AS k, COUNT(*) AS n,
+                                COUNT(*) FILTER (WHERE {asig})     AS asignada,
+                                COUNT(*) FILTER (WHERE NOT {asig}) AS pendiente
+                         FROM {T} WHERE {where} GROUP BY 1 ORDER BY n DESC, k LIMIT 10""")
+
+        # Prestadores (IPS) con MÁS población pendiente por asignar a una NT (top 10)
+        por_pss = _q(f"""SELECT COALESCE(NULLIF(MAX(TRIM(razon_social)), ''), TRIM(cod_habilitacion)) AS k,
+                                TRIM(cod_habilitacion) AS cod, COUNT(*) AS n,
+                                COUNT(*) FILTER (WHERE {asig})     AS asignada,
+                                COUNT(*) FILTER (WHERE NOT {asig}) AS pendiente
+                         FROM {T} WHERE {where} GROUP BY TRIM(cod_habilitacion)
+                         HAVING COUNT(*) FILTER (WHERE NOT {asig}) > 0
+                         ORDER BY pendiente DESC, k LIMIT 10""")
+
         return {
+            # pendiente = user_asignado NULL o vacío; asignada = con Código NT (suman el total)
             "totales": {"total": total, "asignada": asignada, "pendiente": total - asignada},
             "por_patologia": por_pat,
             "por_estadio": por_est,
             "por_curso_vida": por_cv,
             "por_sexo": sexo,
             "por_regimen": _dist("regimen"),
-            "por_municipio": _dist("municipio")[:10],   # top 10
+            "por_municipio": por_mun,                  # top 10, con asignada / pendiente
+            "por_prestador_pendiente": por_pss,        # top 10 por pendiente
         }
 
     # ── Catálogos de filtros (distintos valores presentes en la población) ──
@@ -230,6 +279,25 @@ class PoblacionRepository:
             f"WHERE {' AND '.join(cond)} GROUP BY id_carga ORDER BY id_carga DESC"
         )
         return [dict(r._mapping) for r in self.db.execute(sql, params)]
+
+    def marcar_por_ids(self, codigo_nt: str, ids: list[int]) -> int:
+        """Reserva para la NT (user_asignado = codigo_nt) EXACTAMENTE los registros usados en ella,
+        por su id, y solo si siguen pendientes. Devuelve cuántos marcó: si es menor que len(ids),
+        otra NT tomó parte de esa población (quien llama debe rechazar el guardado).
+        Si otra transacción está marcando las mismas filas, PostgreSQL espera a que termine y
+        vuelve a evaluar la condición de «pendiente»: dos NT nunca se quedan con el mismo registro."""
+        if not ids:
+            return 0
+        res = self.db.execute(text(f"""
+            UPDATE {self.TABLA} SET user_asignado = :cod
+            WHERE id = ANY(:ids) AND (user_asignado IS NULL OR user_asignado = '')
+        """), {"cod": codigo_nt, "ids": list(ids)})
+        return res.rowcount or 0
+
+    def contar_asignados(self, codigo_nt: str) -> int:
+        """Registros de la población susceptible reservados para la NT (user_asignado = código)."""
+        return int(self.db.execute(text(f"SELECT COUNT(*) FROM {self.TABLA} WHERE user_asignado = :c"),
+                                   {"c": codigo_nt}).scalar() or 0)
 
     def marcar_asignados(self, codigo_nt: str, id_nt: int) -> int:
         """Marca en base_pob_suceptible (user_asignado = codigo_nt) la población

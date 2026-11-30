@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { prestadoresConNT } from '../../api/notas';
 import ModalNotasPrestador from './ModalNotasPrestador';
 // Departamento + municipio del catálogo único; normGeo = misma normalización del backend (sin tildes)
@@ -40,6 +40,7 @@ const COLUMNAS_OCULTAS = new Set([
   'representante_legal', 'created_at', 'activo', 'id_usuario',
   'id', 'zona',   // ID y Zona: no se muestran como columnas (el filtro «Zona» también se ocultó)
   'modalidades',  // solo alimenta el filtro «Modalidad Pago»
+  'poblacion',    // solo alimenta el resumen «Población: … pendiente · … asignada · … registros»
 ]);
 
 const num = (n) => Number(n || 0).toLocaleString('es-CO');
@@ -58,13 +59,23 @@ export default function TablaPrestadores({ onCrearNT, conteos, onVolver }) {
   const [pagina, setPagina] = useState(1);
   const [verNotas, setVerNotas] = useState(null);   // prestador cuyas NT se consultan
 
-  useEffect(() => {
-    setCargando(true); setError('');
-    prestadoresConNT()
-      .then(r => { if (r.success) setFilas(r.data || []); else setError(r.message); })
-      .catch(e => setError(e.response?.data?.message || e.message))
-      .finally(() => setCargando(false));
+  // Prestadores + N.º de NT + población por prestador (base del resumen con filtros).
+  // silencioso: recarga sin el indicador «cargando» (al volver a la pestaña).
+  const cargarPrestadores = useCallback((silencioso = false) => {
+    if (!silencioso) { setCargando(true); setError(''); }
+    return prestadoresConNT()
+      .then(r => { if (r.success) setFilas(r.data || []); else if (!silencioso) setError(r.message); })
+      .catch(e => { if (!silencioso) setError(e.response?.data?.message || e.message); })
+      .finally(() => { if (!silencioso) setCargando(false); });
   }, []);
+  useEffect(() => {
+    cargarPrestadores();
+    // Al volver a la pestaña/ventana se recargan las cifras (N.º NT y población asignada/pendiente)
+    const alVolver = () => { if (document.visibilityState === 'visible') cargarPrestadores(true); };
+    window.addEventListener('focus', alVolver);
+    document.addEventListener('visibilitychange', alVolver);
+    return () => { window.removeEventListener('focus', alVolver); document.removeEventListener('visibilitychange', alVolver); };
+  }, [cargarPrestadores]);
 
   // Columnas dinámicas: todas las que vengan del backend (prestadores.* + total_nt),
   // excepto las que se ocultan en esta vista (COLUMNAS_OCULTAS).
@@ -97,6 +108,20 @@ export default function TablaPrestadores({ onCrearNT, conteos, onVolver }) {
     });
     return r;
   }, [filas, q, orden, fDepto, fMun, fModalidad]);
+
+  // Resumen de población de los MISMOS prestadores que muestra la tabla (búsqueda, departamento,
+  // municipio y modalidad aplicados): suma lo que el backend envía por prestador y modalidad.
+  // asignada = con Código NT (user_asignado); pendiente = total − asignada → siempre cuadra.
+  // Sin filtros se usa el conteo general de la población (prop «conteos»), que incluye toda la base.
+  const resumenPob = useMemo(() => {
+    if (!hayFiltros && conteos) return conteos;
+    let total = 0, asignada = 0;
+    procesadas.forEach(p => Object.entries(p.poblacion || {}).forEach(([mod, v]) => {
+      if (fModalidad && mod !== fModalidad) return;   // con «Modalidad Pago», solo esa modalidad
+      total += Number(v.total || 0); asignada += Number(v.asignada || 0);
+    }));
+    return { total, asignada, pendiente: total - asignada };
+  }, [procesadas, fModalidad, hayFiltros, conteos]);
 
   const totalPaginas = Math.max(1, Math.ceil(procesadas.length / POR_PAGINA));
   const pagActual = Math.min(pagina, totalPaginas);
@@ -146,11 +171,15 @@ export default function TablaPrestadores({ onCrearNT, conteos, onVolver }) {
         {hayFiltros && (
           <button className="btn btn-sm btn-outline-secondary" onClick={limpiar}>
             <i className="fas fa-eraser me-1"></i>Limpiar</button>)}
-        {/* Resumen de la población (antes eran 3 cajas sueltas sobre la tarjeta) */}
-        <span className="ms-auto small text-muted text-nowrap">
-          {conteos && <>Población: <strong className="text-dark">{num(conteos.pendiente)}</strong> pendiente
-            {' · '}<strong className="text-dark">{num(conteos.asignada)}</strong> asignada
-            {' · '}<strong className="text-dark">{num(conteos.total)}</strong> registros
+        {/* Resumen de la población de los prestadores mostrados (respeta los filtros) */}
+        <span className="ms-auto small text-muted text-nowrap"
+              title={hayFiltros ? 'Población de los prestadores filtrados' : 'Toda la población susceptible'}>
+          {/* Asignada = con Código NT (user_asignado); Pendiente = sin Código NT;
+              Registros = total de la población susceptible (asignada + pendiente) */}
+          {(conteos || filas.length > 0) && <>
+            <span title="Población con Código NT asignado (user_asignado)">Asignada: <strong className="text-dark">{num(resumenPob.asignada)}</strong></span>
+            {' · '}<span title="Población sin Código NT">Pendiente: <strong className="text-dark">{num(resumenPob.pendiente)}</strong></span>
+            {' · '}<span title="Total de la población susceptible">Registros: <strong className="text-dark">{num(resumenPob.total)}</strong></span>
             <span className="mx-2">|</span></>}
           {procesadas.length} prestador(es)
         </span>

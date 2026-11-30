@@ -33,7 +33,9 @@ export default function App() {
             <Route path="/prestador" element={<ProtectedRoute tipo="IPS" modulo="evaluacion"><RevisarNT /></ProtectedRoute>} />
             {/* Módulo NT-RCV (Fase 2) */}
             <Route path="/notas" element={<ProtectedRoute tipo="EPS" modulo="nt_cv"><ListaNotas /></ProtectedRoute>} />
-            <Route path="/notas/nueva" element={<ProtectedRoute tipo="EPS" modulo="nt_cv" accion="crear"><FormNota /></ProtectedRoute>} />
+            {/* key: al volver desde una NT guardada (/notas/:id) el formulario se monta LIMPIO,
+                sin arrastrar el estado de la NT anterior */}
+            <Route path="/notas/nueva" element={<ProtectedRoute key="nt-nueva" tipo="EPS" modulo="nt_cv" accion="crear"><FormNota /></ProtectedRoute>} />
             {/* Ver una NT: también desde Concertación (botón Revisar) */}
             <Route path="/notas/:id" element={<ProtectedRoute tipo="EPS" modulo={['nt_cv', 'concertacion']}><FormNota /></ProtectedRoute>} />
             {/* Concertación (Fase 3) */}

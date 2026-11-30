@@ -6,13 +6,13 @@ devolución, contrato o evaluación quedarían 5 horas adelantadas y los «días
 Seguimiento podrían correrse un día. Se fija la zona horaria a nivel de base de datos.
 (Afecta a las conexiones nuevas; en la base local no cambia nada.)
 
-Revision ID: 0005_zona_horaria
-Revises: 0004_indices
+Revision ID: 0006_zona_horaria
+Revises: 0005_indices
 """
 from alembic import op
 
-revision = "0005_zona_horaria"
-down_revision = "0004_indices"
+revision = "0006_zona_horaria"
+down_revision = "0005_indices"
 branch_labels = None
 depends_on = None
 

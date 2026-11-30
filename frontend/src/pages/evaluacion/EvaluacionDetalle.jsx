@@ -80,7 +80,7 @@ export default function EvaluacionDetalle({ consulta = false }) {
   const estadios = useMemo(() => [...new Set(detalle.map(d => d.estadio))].sort(), [detalle]);
   const t = f.q.trim().toLowerCase();
   const visibles = detalle.filter(d =>
-    (!f.pat || d.patologia === f.pat) && (!f.est || d.estadio === f.est)
+    (!f.pat || (d.patologia || '').replace(/^MIXTOS$/, 'MIXTO') === f.pat) && (!f.est || d.estadio === f.est)
     && (!t || d.codigo_cups.toLowerCase().includes(t) || (d.descripcion || '').toLowerCase().includes(t))
     && (!f.sem || (f.sem === 'na' ? d.cumplimiento == null : d.semaforo === f.sem))
     && (!f.soloEjecucion || d.ejecutado_total > 0));
@@ -222,7 +222,7 @@ export default function EvaluacionDetalle({ consulta = false }) {
         {tab === 'res' && (<>
           <div className="d-flex flex-wrap align-items-center gap-2 mb-2">
             <select className="form-select form-select-sm" style={{ width: 150 }} value={f.pat} onChange={e => setF({ ...f, pat: e.target.value })} aria-label="Patología">
-              <option value="">Patología: todas</option><option>DM</option><option>HTA</option><option>MIXTOS</option>
+              <option value="">Patología: todas</option><option>DM</option><option>HTA</option><option>MIXTO</option>
             </select>
             <select className="form-select form-select-sm" style={{ width: 150 }} value={f.est} onChange={e => setF({ ...f, est: e.target.value })} aria-label="Estadio">
               <option value="">Estadio: todos</option>{estadios.map(x => <option key={x}>{x}</option>)}

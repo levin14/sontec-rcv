@@ -402,6 +402,9 @@ h5.fw-bold{font-size:15px;}
 .tabla-fija{table-layout:fixed;border-collapse:separate;border-spacing:0;}
 .tabla-fija th,.tabla-fija td{overflow:hidden;white-space:nowrap;}
 .celda-corta{text-overflow:ellipsis;}
+/* Celda de texto largo que se parte en varias líneas (no se recorta con «…»); el ancho mínimo
+   lo pone cada tabla y el resto se recorre con el scroll horizontal del contenedor */
+.s-tbl td.celda-multilinea{white-space:normal;overflow-wrap:anywhere;line-height:1.3;}
 /* Badge dentro de una columna de ancho fijo: no la deforma; si no cabe, se recorta con «…» */
 .badge-corta{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:middle;}
 /* Fila de estado vacío en tabla fija: el mensaje sí puede partirse en líneas (ocupa todas las columnas) */

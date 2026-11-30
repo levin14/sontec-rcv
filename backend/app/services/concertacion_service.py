@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.core import ciclo_nt
 from app.core.responses import ErrorNegocio
+from app.repositories.nota_items_repository import NotaItemsRepository
 from app.repositories.nota_tecnica_repository import NotaTecnicaRepository
 from app.repositories.poblacion_repository import PoblacionRepository
 from app.services import auditoria_service
@@ -74,6 +75,8 @@ class ConcertacionService:
 
         numero = (numero or "").strip() or None
         self.nts.set_datos_contrato(id_nt, numero, fecha_inicio, fecha_fin)
+        # Desde que «Guardar Nota Técnica» reserva la población, aquí ya viene marcada; esto
+        # solo completa las NT guardadas antes de ese cambio (marca las que sigan pendientes).
         marcados = self.pob.marcar_asignados(nt["codigo_nt"], id_nt)
         estado = ciclo_nt.transicionar(self.db, self.nts, nt, "asignar_contrato", usuario, fecha_concertacion=True,
                                        detalle={"numero_contrato": numero, "fecha_inicio": fecha_inicio.isoformat(),
@@ -85,7 +88,7 @@ class ConcertacionService:
                           f"Contrato {numero} · {vigencia}" if numero else vigencia)
         self.db.commit()
         return {"codigo_nt": nt["codigo_nt"], "estado": estado,
-                "poblacion_marcada": marcados, "numero_contrato": numero,
+                "poblacion_marcada": self.pob.contar_asignados(nt["codigo_nt"]), "numero_contrato": numero,
                 "fecha_inicio": fecha_inicio.isoformat(), "fecha_fin": fecha_fin.isoformat()}
 
     # Fases de atención admitidas (mismas opciones del formulario de la NT)
@@ -108,7 +111,9 @@ class ConcertacionService:
         antes = self.nts.datos_ajuste(id_nt)
         if antes is None:
             raise ErrorNegocio("La NT no tiene datos básicos para ajustar.", 404)
-        valor = self.nts.guardar_ajustes(id_nt, periodo_meses, fase)
+        self.nts.guardar_ajustes(id_nt, periodo_meses, fase)
+        # Recalcula servicios y valor de la NT para el nuevo período (función única de cálculo)
+        valor = NotaItemsRepository(self.db).recalcular_totales(id_nt)["valor_total"]
         self.nts.bitacora(id_nt, usuario, "AJUSTE_REALIZADO",
                           f"Período {periodo_meses} mes(es)" + (f" · Fase {fase}" if fase else ""))
         despues = {"periodo_meses": periodo_meses, "fase_atencion": fase or antes.get("fase_atencion"),
@@ -140,6 +145,8 @@ class ConcertacionService:
         ciclo_nt.exigir_etapa(nt, ciclo_nt.CONCERTACION, "registrar el contrato")
 
         self.nts.set_numero_contrato(id_nt, numero.strip())
+        # Desde que «Guardar Nota Técnica» reserva la población, aquí ya viene marcada; esto
+        # solo completa las NT guardadas antes de ese cambio (marca las que sigan pendientes).
         marcados = self.pob.marcar_asignados(nt["codigo_nt"], id_nt)
 
         self.nts.bitacora(id_nt, usuario, "AJUSTE_REALIZADO", f"Contrato {numero.strip()}")
@@ -148,7 +155,7 @@ class ConcertacionService:
                                              "registros_marcados": marcados})
         self.db.commit()
         return {"codigo_nt": nt["codigo_nt"], "numero_contrato": numero.strip(),
-                "poblacion_marcada": marcados}
+                "poblacion_marcada": self.pob.contar_asignados(nt["codigo_nt"])}
 
     # (Se eliminó enviar_a_ips(): flujo IPS anterior que salía desde CONCERTADA. Con el estado
     #  unificado, «Concertada» es la NT contratada y debe pasar a Evaluación NT, no saltarla.)

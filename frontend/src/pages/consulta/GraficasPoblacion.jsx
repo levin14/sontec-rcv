@@ -7,6 +7,7 @@ import { getPrestadores, getGraficasPoblacion } from '../../api/notas';
 import useGeo from '../../hooks/useGeo';
 import { regimenCorto } from '../../utils/regimen';
 import Kpi from '../../components/Kpi';
+import FiltroAnio from '../../components/FiltroAnio';
 
 /* ── Colores de las gráficas tomados del tema (sontec.css), igual que en el Dashboard:
       color principal #5F9EA0 para la serie y la población asignada; rojo de estado para la pendiente ── */
@@ -121,12 +122,38 @@ function Barras({ data, nombre = 'Personas', anchoEtiqueta = 140, ...tam }) {
   );
 }
 
+// Barras horizontales APILADAS: asignada (con Código NT) + pendiente por asignar (sin NT).
+// «...tam» igual que en Columnas. El total va a la derecha de la barra.
+function BarrasAsignacion({ data, anchoEtiqueta = 160, ...tam }) {
+  return (
+    <BarChart {...tam} data={data} layout="vertical" margin={{ top: 0, right: 48, left: 0, bottom: 0 }}>
+      <CartesianGrid horizontal={false} stroke={C.grid} />
+      <XAxis type="number" tick={ejeTick} tickLine={false} axisLine={false} allowDecimals={false} tickFormatter={nf} />
+      <YAxis type="category" dataKey="k" tick={{ ...ejeTick, fontSize: 12, fill: C.tinta2 }} tickLine={false}
+             axisLine={{ stroke: C.eje }} width={anchoEtiqueta} interval={0} />
+      <Tooltip content={<TooltipPob />} cursor={cursorBarra} />
+      <Bar dataKey="asignada" name="Asignada" stackId="a" fill={C.asignada} maxBarSize={20}
+           stroke={C.superficie} strokeWidth={1} />
+      <Bar dataKey="pendiente" name="Pendiente" stackId="a" fill={C.pendiente} maxBarSize={20}
+           stroke={C.superficie} strokeWidth={1} radius={[0, 4, 4, 0]}>
+        <LabelList dataKey="n" position="right" formatter={nf} style={{ fontSize: 11, fill: C.tinta, fontWeight: 600 }} />
+      </Bar>
+    </BarChart>
+  );
+}
+
 const colsN = (t) => [{ k: 'k', t }, { k: 'n', t: 'Personas', num: true }];
+// Columnas de la vista tabla para las gráficas de asignación
+const colsAsig = (t) => [{ k: 'k', t }, { k: 'asignada', t: 'Asignada', num: true },
+  { k: 'pendiente', t: 'Pendiente', num: true }, { k: 'n', t: 'Total', num: true }];
+const LEYENDA_ASIG = [{ t: 'Asignada', c: C.asignada }, { t: 'Pendiente por asignar', c: C.pendiente }];
 
 // Módulo Gráficas de población: distribución de la población susceptible.
 export default function GraficasPoblacion() {
   const [prestadores, setPrestadores] = useState([]);
-  const [f, setF] = useState({ depto: '', mun: '', cod: '', regimen: '' });
+  // anio: año del Código NT de la población asignada ('' = todos los años, valor por defecto
+  // para no cambiar las cifras al entrar). La pendiente (sin NT) se cuenta con cualquier año.
+  const [f, setF] = useState({ depto: '', mun: '', cod: '', regimen: '', anio: '' });
   const [d, setD] = useState(null);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState('');
@@ -166,6 +193,11 @@ export default function GraficasPoblacion() {
       {/* Filtros en una sola fila, con su etiqueta encima */}
       <div className="card p-3 mb-3">
         <div className="row g-2 align-items-end">
+          {/* Año del Código NT (mismo filtro que Consulta Población) */}
+          <div className="col-auto">
+            <label className="filtros-lbl">Año NT</label>
+            <FiltroAnio valor={f.anio} onChange={a => setF({ ...f, anio: a })} />
+          </div>
           <div className="col-12 col-sm-6 col-lg">
             <label className="filtros-lbl">Departamento</label>
             <select className="form-select form-select-sm" value={f.depto}
@@ -202,7 +234,7 @@ export default function GraficasPoblacion() {
           </div>
           {hayFiltros && (
             <div className="col-auto"><button className="btn btn-sm btn-outline-secondary"
-                onClick={() => setF({ depto: '', mun: '', cod: '', regimen: '' })}>
+                onClick={() => setF({ depto: '', mun: '', cod: '', regimen: '', anio: '' })}>
               <i className="fas fa-eraser me-1"></i>Limpiar</button></div>
           )}
         </div>
@@ -217,12 +249,13 @@ export default function GraficasPoblacion() {
             <Kpi icono="fa-users" etiqueta="Población susceptible" valor={nf(t.total)} ayuda="Registros en la base" />
           </div>
           <div className="col-6 col-md-3">
+            {/* Asignada = con Código NT en user_asignado; pendiente = sin Código NT (antes la ayuda decía «prestador») */}
             <Kpi icono="fa-user-check" etiqueta="Asignada a NT" valor={nf(t.asignada)} claseValor="text-success"
-                 ayuda="Con prestador asignado" />
+                 ayuda={f.anio ? `Con Código NT de ${f.anio}` : 'Con Código NT asignado'} />
           </div>
           <div className="col-6 col-md-3">
             <Kpi icono="fa-user-clock" etiqueta="Pendiente por asignar" valor={nf(t.pendiente)} claseValor="text-danger"
-                 ayuda="Sin prestador asignado" />
+                 ayuda={`Sin nota técnica · ${pct(t.pendiente, t.total)}`} />
           </div>
           <div className="col-6 col-md-3">
             <Kpi icono="fa-percent" etiqueta="Porcentaje asignado" valor={pct(t.asignada, t.total)}
@@ -277,11 +310,21 @@ export default function GraficasPoblacion() {
             </TarjetaGrafica>
           </div>
 
-          <div className="col-12">
-            <TarjetaGrafica titulo="Por municipio" subtitulo="Los 10 con más población susceptible"
-              filas={d.por_municipio} columnas={colsN('Municipio')}
+          {/* Municipio: asignada vs pendiente por asignar (apilada); los 10 con más población */}
+          <div className="col-md-6">
+            <TarjetaGrafica titulo="Por municipio" subtitulo="Los 10 con más población susceptible · asignada vs pendiente"
+              leyenda={LEYENDA_ASIG} filas={d.por_municipio} columnas={colsAsig('Municipio')}
               alto={Math.max(120, (d.por_municipio?.length || 0) * 34 + 30)}>
-              <Barras data={d.por_municipio} anchoEtiqueta={160} />
+              <BarrasAsignacion data={d.por_municipio} anchoEtiqueta={130} />
+            </TarjetaGrafica>
+          </div>
+
+          {/* Prestadores con MÁS población pendiente por asignar a una NT (top 10) */}
+          <div className="col-md-6">
+            <TarjetaGrafica titulo="Pendiente por asignar por prestador" subtitulo="Los 10 prestadores con más población sin NT"
+              leyenda={LEYENDA_ASIG} filas={d.por_prestador_pendiente} columnas={colsAsig('Prestador')}
+              alto={Math.max(120, (d.por_prestador_pendiente?.length || 0) * 34 + 30)}>
+              <BarrasAsignacion data={d.por_prestador_pendiente} anchoEtiqueta={190} />
             </TarjetaGrafica>
           </div>
         </div>

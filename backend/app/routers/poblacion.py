@@ -48,9 +48,11 @@ def conteos(cod: str | None = None, depto: str | None = None, mun: str | None = 
 
 @router.get("/graficas", dependencies=[Depends(require_permiso("graficas_poblacion", "ver"))])
 def graficas(cod: str | None = None, depto: str | None = None, mun: str | None = None,
-             regimen: str | None = None, db: Session = Depends(get_db)):
-    """Agregados de la población susceptible para el módulo Gráficas de población."""
-    f = {"cod": cod, "depto": depto, "mun": mun, "regimen": regimen}
+             regimen: str | None = None, anio: int | None = None, db: Session = Depends(get_db)):
+    """Agregados de la población susceptible para el módulo Gráficas de población.
+    anio (opcional): misma regla que Consulta Población: la asignada cuenta solo si su Código NT
+    es de ese año; la pendiente (sin NT) se cuenta siempre. Sin anio = todos los años."""
+    f = {"cod": cod, "depto": depto, "mun": mun, "regimen": regimen, "anio": anio}
     return ok(PoblacionRepository(db).graficas(f))
 
 

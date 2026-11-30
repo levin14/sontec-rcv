@@ -8,7 +8,7 @@ import re
 import unicodedata
 from datetime import datetime, date
 
-from sqlalchemy import text
+from sqlalchemy import insert, text
 from sqlalchemy.orm import Session
 
 from app.core.responses import ErrorNegocio
@@ -328,9 +328,10 @@ class CargaService:
     ESTADIOS_VALIDOS = {"1", "2", "3A", "3B", "4", "5", "SIN ESTADIO", "NA"}
 
     def _escanear_datos(self, tipo: str, contenido: bytes, alias: dict) -> list[str]:
-        """Revisa una muestra de filas y devuelve advertencias legibles sobre
-        calidad de los datos (sin bloquear la carga). Solo aplica a susceptible
-        los chequeos de patología/estadio; para ambos revisa id y prestador."""
+        """Revisa TODAS las filas y devuelve advertencias legibles sobre calidad de los datos
+        (sin bloquear la carga). Solo aplica a susceptible los chequeos de patología/estadio;
+        para ambos revisa id y prestador. Antes se limitaba a 5000 filas: ya no hay tope
+        (el modo read_only de openpyxl recorre el archivo sin cargarlo entero en memoria)."""
         from openpyxl import load_workbook
         wb = load_workbook(io.BytesIO(contenido), read_only=True, data_only=True)
         ws = wb.active
@@ -345,14 +346,11 @@ class CargaService:
         sin_id = sin_cod = pat_mal = est_mal = 0
         pat_ejemplos, est_ejemplos = set(), set()
         vistos, duplicados = set(), 0
-        LIMITE = 5000  # tope de filas a escanear para no penalizar archivos enormes
 
         for fila in it:
             if fila is None or all(v is None for v in fila):
                 continue
             total += 1
-            if total > LIMITE:
-                break
             reg = {col: fila[i] for i, col in col_idx.items() if i < len(fila)}
 
             ident = reg.get("identificacion")
@@ -374,8 +372,9 @@ class CargaService:
                     pat_mal += 1
                     if len(pat_ejemplos) < 5:
                         pat_ejemplos.add(pat)
-                est = str(reg.get("estadio_erc") or "").strip().upper()
-                if est and est not in self.ESTADIOS_VALIDOS:
+                # _txt: un 3.0 numérico de Excel se lee como «3» (no como «3.0»)
+                est = self._txt(reg.get("estadio_erc")).upper()
+                if est and est.upper() not in SENTINELAS and est not in self.ESTADIOS_VALIDOS:
                     est_mal += 1
                     if len(est_ejemplos) < 5:
                         est_ejemplos.add(est)
@@ -391,10 +390,11 @@ class CargaService:
             adv.append(f"{pat_mal} fila(s) con patología fuera de DM/HTA/MIXTO "
                        f"(ej.: {', '.join(sorted(pat_ejemplos))}).")
         if est_mal:
-            adv.append(f"{est_mal} fila(s) con estadio fuera de 1/2/3A/3B/4/5/NA "
-                       f"(ej.: {', '.join(sorted(est_ejemplos))}).")
-        if total > LIMITE:
-            adv.append(f"Validación limitada a las primeras {LIMITE} filas.")
+            # La validación estricta de «Cargar» rechaza estos valores: se avisa desde aquí
+            adv.append(f"{est_mal} fila(s) con estadio fuera de 1/2/3A/3B/4/5/SIN ESTADIO "
+                       f"(ej.: {', '.join(sorted(est_ejemplos))}): corríjalas, o la carga se rechazará.")
+        if adv:   # deja claro que los conteos son sobre el archivo completo (ya no hay muestra)
+            adv.append(f"Se revisaron las {total:,} fila(s) del archivo.".replace(",", "."))
         return adv
 
     # ─────────────── Validación estricta por columna (BASENT) ───────────────
@@ -583,8 +583,6 @@ class CargaService:
 
         Devuelve (duplicados, cambios_ips, set_de_posiciones_a_omitir).
         """
-        from sqlalchemy import bindparam
-
         def raw(canon, fila):
             i = src_idx.get(canon)
             return fila[i] if (i is not None and i < len(fila)) else None
@@ -597,10 +595,12 @@ class CargaService:
         if tabla not in ("base_pob_suceptible", "base_pob_objeto"):
             raise ValueError(f"Tabla no permitida: {tabla}")
         if idents:
+            # = ANY(arreglo): UN solo parámetro aunque el archivo traiga cientos de miles de
+            # identificaciones (con IN se generaba un marcador por cada una)
             sql = text(f"""
                 SELECT identificacion, departamento, municipio, cod_habilitacion, razon_social
-                FROM {tabla} WHERE identificacion IN :lst
-            """).bindparams(bindparam("lst", expanding=True))
+                FROM {tabla} WHERE identificacion = ANY(:lst)
+            """)
             for r in self.db.execute(sql, {"lst": idents}):
                 m = r._mapping
                 existentes.setdefault(self._txt(m["identificacion"]), []).append({
@@ -708,8 +708,8 @@ class CargaService:
         tipo_base = "POB_SUCEPTIBLE" if tipo == "susceptible" else "POB_OBJETO"
         id_carga = self.repo.crear_carga(tipo_base, nombre_archivo, actor)
 
-        ok_, err, total = 0, 0, 0
-        err_ejemplo = None   # primer error de inserción (diagnóstico)
+        err, total = 0, 0
+        registros = []       # filas ya convertidas; se insertan al final, por lotes
         for pos, fila in enumerate(datos):
             total += 1
             if pos in omitir:          # duplicado exacto → no se inserta
@@ -748,21 +748,12 @@ class CargaService:
             if not registro.get("identificacion"):
                 err += 1
                 continue
-            try:
-                # Entrecomillar los identificadores para soportar columnas con
-                # mayúsculas como "codigoSiris" sin romper las demás (minúsculas).
-                cols = ", ".join(f'"{k}"' for k in registro.keys())
-                ph = ", ".join(f":{k}" for k in registro.keys())
-                # SAVEPOINT por fila: si una fila falla, solo se revierte esa fila
-                # y la transacción sigue viva (evita "transacción abortada" en PostgreSQL).
-                with self.db.begin_nested():
-                    self.db.execute(text(f"INSERT INTO {tabla} ({cols}) VALUES ({ph})"), registro)
-                ok_ += 1
-            except Exception as ex:
-                err += 1
-                if err_ejemplo is None:
-                    # Guardar un ejemplo del error (solo el mensaje raíz) para diagnóstico
-                    err_ejemplo = str(getattr(ex, "orig", ex)).splitlines()[0][:300]
+            registros.append(registro)
+
+        # Inserción por lotes (antes era una fila por sentencia, con un SAVEPOINT cada una)
+        modelo = BasePobSusceptible if tipo == "susceptible" else BasePobObjeto
+        ok_, err_lote, err_ejemplo = self._insertar_por_lotes(modelo, registros, tolerante=True)
+        err += err_lote
 
         self.repo.cerrar_carga(id_carga, total, ok_, err)
         auditoria_service.registrar(self.db, actor, tabla, id_carga, "CARGA_EXCEL",
@@ -1070,13 +1061,9 @@ class CargaService:
         id_carga = self.repo.crear_carga("POB_OBJETO", nombre_archivo, actor)
         a_insertar = [dict(r, id_carga=id_carga) for pos, r in enumerate(registros) if pos not in omitir]
         if a_insertar:
-            cols = list(a_insertar[0].keys())
-            # Identificadores entre comillas: "codigoSiris" tiene mayúsculas
-            lista_cols = ", ".join('"' + c + '"' for c in cols)
-            valores = ", ".join(":" + c for c in cols)
-            sql = text(f"INSERT INTO base_pob_objeto ({lista_cols}) VALUES ({valores})")
             try:
-                self.db.execute(sql, a_insertar)           # una sola sentencia para todas las filas
+                # Por lotes y sin tolerancia: el primer error revierte todo (todo o nada)
+                self._insertar_por_lotes(BasePobObjeto, a_insertar, tolerante=False)
             except Exception as ex:
                 self.db.rollback()                         # todo o nada: no queda ninguna fila ni la carga
                 motivo = str(getattr(ex, "orig", ex)).splitlines()[0][:300]
@@ -1100,6 +1087,47 @@ class CargaService:
             "resumen": {"total": total, "cargados": cargados, "omitidos_duplicado": len(duplicados),
                         "cambios_ips": len(cambios_ips), "con_error_insercion": 0},
         }
+
+    # Filas por sentencia INSERT. SQLAlchemy las envía como un INSERT … VALUES (…), (…), …
+    # en lugar de una sentencia por fila: es lo que permite cargar archivos de cientos de miles de filas.
+    LOTE_INSERCION = 1000
+
+    def _insertar_por_lotes(self, modelo, registros: list[dict], tolerante: bool) -> tuple[int, int, str | None]:
+        """Inserta los registros en la tabla del modelo, de LOTE_INSERCION en LOTE_INSERCION.
+        Devuelve (insertadas, con_error, ejemplo_de_error).
+          tolerante=True  (susceptible): si un lote falla, se reintenta ese lote fila por fila
+                          (SAVEPOINT por fila) para insertar las buenas y contar las malas;
+                          es el mismo resultado que antes, pero solo se paga el costo si hay errores.
+          tolerante=False (objeto, todo o nada): el primer error se propaga y quien llama revierte."""
+        if not registros:
+            return 0, 0, None
+        # Todas las filas con las mismas columnas (las que falten van en NULL), como exige el lote
+        columnas = list(dict.fromkeys(k for r in registros for k in r))
+        filas = [{c: r.get(c) for c in columnas} for r in registros]
+        sentencia = insert(modelo.__table__)
+        ok_, err, ejemplo = 0, 0, None
+        for i in range(0, len(filas), self.LOTE_INSERCION):
+            lote = filas[i:i + self.LOTE_INSERCION]
+            if not tolerante:
+                self.db.execute(sentencia, lote)
+                ok_ += len(lote)
+                continue
+            try:
+                with self.db.begin_nested():
+                    self.db.execute(sentencia, lote)
+                ok_ += len(lote)
+            except Exception:
+                # Algún registro del lote falló: se separan las filas buenas de las malas
+                for fila in lote:
+                    try:
+                        with self.db.begin_nested():
+                            self.db.execute(sentencia, [fila])
+                        ok_ += 1
+                    except Exception as ex:
+                        err += 1
+                        if ejemplo is None:   # solo el mensaje raíz, para diagnóstico
+                            ejemplo = str(getattr(ex, "orig", ex)).splitlines()[0][:300]
+        return ok_, err, ejemplo
 
     @staticmethod
     def _edad_desde_fnac(fnac) -> int | None:

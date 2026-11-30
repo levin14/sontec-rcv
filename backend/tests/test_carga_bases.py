@@ -94,6 +94,42 @@ def test_susceptible_duplicado_exacto_se_omite(client, h_admin, pss):
     assert data["cargado"] is True and data["omitidos_duplicado"] == 1 and data["filas_ok"] == 0, data
 
 
+def test_susceptible_lote_mas_grande_que_un_insert(client, db, h_admin, pss):
+    """Más filas que LOTE_INSERCION: se insertan todas (varias sentencias por lotes)."""
+    n = cs.CargaService.LOTE_INSERCION + 5
+    data, _ = _errores(subir_carga(client, h_admin, "susceptible",
+                                   _sus([fila_susceptible(pss, identificacion=f"QL{i:05d}") for i in range(n)])))
+    assert data["cargado"] is True and data["filas_ok"] == n, data
+    assert db.execute(text("SELECT COUNT(*) FROM base_pob_suceptible WHERE id_carga = :c"),
+                      {"c": data["id_carga"]}).scalar() == n
+
+
+def test_susceptible_fila_que_falla_al_insertar_no_frena_el_lote(client, db, h_admin, pss):
+    """Si una fila pasa la validación pero la BD la rechaza (TIPO de más de 5 caracteres), el lote
+    se reintenta fila por fila: las buenas se cargan y la mala se cuenta como error de inserción."""
+    filas = [fila_susceptible(pss, identificacion=f"QE{i}") for i in range(3)]
+    filas[1]["tipo_id"] = "DEMASIADO"
+    data, _ = _errores(subir_carga(client, h_admin, "susceptible", _sus(filas)))
+    assert data["cargado"] is True and data["filas_ok"] == 2 and data["filas_error"] == 1, data
+    assert data["error_insercion_ejemplo"]
+    ids = {r[0] for r in db.execute(text("SELECT identificacion FROM base_pob_suceptible WHERE id_carga = :c"),
+                                    {"c": data["id_carga"]})}
+    assert ids == {"QE0", "QE2"}
+
+
+def test_validar_estructura_revisa_todas_las_filas(client, h_admin, pss):
+    """«Validar estructura» ya no se limita a las primeras 5000 filas: un estadio inválido en la
+    fila 5002 se detecta, y un 3 numérico de Excel se informa como «3»."""
+    filas = [fila_susceptible(pss, identificacion=f"QV{i:05d}") for i in range(5001)]
+    filas[-1]["estadio_erc"] = 3
+    r = client.post("/api/admin/cargas/validar", headers=h_admin, data={"tipo": "susceptible"},
+                    files={"archivo": ("v.xlsx", _sus(filas), "application/octet-stream")})
+    adv = assert_estandar(r, 200)["data"]["advertencias"]
+    assert any(a.startswith("1 fila(s) con estadio fuera de") and "(ej.: 3)" in a for a in adv), adv
+    assert not any("limitada" in a for a in adv), adv
+    assert "Se revisaron las 5.001 fila(s) del archivo." in adv
+
+
 def test_archivo_solo_encabezados_422(client, h_admin):
     assert_estandar(subir_carga(client, h_admin, "susceptible", excel(H_SUS, [])), 422)
 

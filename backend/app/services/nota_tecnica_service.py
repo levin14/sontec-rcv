@@ -13,6 +13,7 @@ from app.core import ciclo_nt
 from app.core.responses import ErrorNegocio
 from app.repositories.poblacion_repository import PoblacionRepository, ESTADIO_MAP
 from app.repositories.nota_tecnica_repository import NotaTecnicaRepository
+from app.repositories.nota_items_repository import NotaItemsRepository
 from app.services import auditoria_service
 
 GRUPOS = ["0-5", "6-11", "12-17", "18-26", "27-59", "60+"]
@@ -198,7 +199,7 @@ class NotaTecnicaService:
     def _catalogo_servicios_full(self) -> list[dict]:
         return [dict(r._mapping) for r in self.db.execute(text(
             "SELECT id, patologia, estadio, codigo_cups, descripcion, desc_agrupador, frec_gpc, "
-            "frec_anual, frec_mensual, tarifa_referencia "
+            "servicios_habilitados, frec_anual, frec_mensual, tarifa_referencia "
             "FROM nt_cv_catalogo_servicios WHERE activo = TRUE ORDER BY id"))]
 
     def _catalogo_medicamentos_full(self) -> list[dict]:
@@ -239,10 +240,13 @@ class NotaTecnicaService:
         if not cod and not filtros.get("id_carga"):
             raise ErrorNegocio("Debe seleccionar un prestador o una carga.", 422)
 
-        filas = self.pob.filas_pendientes(filtros)
+        # Solo población PENDIENTE (sin Código NT) y BLOQUEADA hasta el commit: un segundo guardado
+        # simultáneo (doble clic, otra pestaña, otro usuario) espera aquí y, cuando este termina,
+        # ya no encuentra esa población como pendiente.
+        filas = self.pob.filas_pendientes(filtros, bloquear=True)
         if not filas:
-            raise ErrorNegocio(
-                "No hay población pendiente por asignar para los filtros seleccionados.", 422)
+            raise ErrorNegocio("No hay población pendiente por asignar para generar la NT: la población "
+                               "que cumple los filtros ya tiene Código NT o no está cargada.", 422)
 
         # Resolver prestador (de la tabla prestadores por código de habilitación)
         cod_efectivo = cod or (filas[0].get("cod_habilitacion") or "")
@@ -279,15 +283,33 @@ class NotaTecnicaService:
         self._poblar_medicamentos(id_nt, agg["total"], edit_med)
         self._recalcular_totales(id_nt)
 
-        # NOTA: la población NO se marca como asignada al crear la NT.
-        # El marcado de user_asignado ocurre SOLO al "Confirmar y asignar" el
-        # contrato (ConcertacionService.asignar_contrato). Mientras la NT está en
-        # creación o revisión, su población sigue disponible para otras NT.
+        # «Guardar Nota Técnica»: la población usada queda ASIGNADA a esta NT (user_asignado =
+        # código NT) en la misma transacción. Antes solo se marcaba al asignar el contrato en
+        # Concertación, y la misma población podía entrar en varias NT.
+        asignados = self._reservar_poblacion(codigo, filas)
         auditoria_service.registrar(self.db, id_usuario, "notas_tecnicas", id_nt, "CREATE",
-                                    despues={"codigo_nt": codigo, "pob_susceptible": agg["total"]})
+                                    despues={"codigo_nt": codigo, "pob_susceptible": agg["total"],
+                                             "poblacion_asignada": asignados})
         self.db.commit()
         return {"id": id_nt, "codigo_nt": codigo, "pob_susceptible": agg["total"],
+                "poblacion_asignada": asignados,
                 "femenino": agg["femenino"], "masculino": agg["masculino"]}
+
+    def _reservar_poblacion(self, codigo_nt: str, filas: list[dict]) -> int:
+        """Marca user_asignado = codigo_nt en los registros de `filas` (los pendientes que se usaron).
+        Si alguno ya no está pendiente (otra NT lo tomó mientras tanto), se rechaza: la excepción
+        evita el commit y no se guarda nada de esta NT (todo o nada)."""
+        ids = [r["id"] for r in filas]
+        # UPDATE … WHERE pendiente: nunca sobrescribe una asignación existente
+        asignados = self.pob.marcar_por_ids(codigo_nt, ids)
+        if asignados != len(ids):
+            # Segunda barrera (la primera es el bloqueo al leer): se informa a qué NT quedó asignada
+            otras = self.pob.asignadas_a_otra_nt(ids, codigo_nt)
+            detalle = ", ".join(f"{c} ({n})" for c, n in otras.items()) or "otra NT"
+            raise ErrorNegocio(
+                f"{len(ids) - asignados} registro(s) de la población ya fueron asignados a {detalle}. "
+                "No se guardó la NT: vuelva a generarla para recalcular la población pendiente.", 409)
+        return asignados
 
     # ─────────────────────── ACTUALIZAR (btnActualizar) ───────────────────────
     def actualizar(self, id_nt: int, id_usuario: int, confirmar: bool) -> dict:
@@ -302,7 +324,8 @@ class NotaTecnicaService:
         regimen = (nt.get("datos_basicos") or {}).get("regimen")
         filtros = {"cod": cod, "regimen": regimen}
 
-        filas = self.pob.filas_pendientes(filtros)
+        # Al confirmar se bloquean las filas (igual que al guardar la NT); la verificación solo cuenta
+        filas = self.pob.filas_pendientes(filtros, bloquear=confirmar)
         existentes = self.nts.identificaciones_en_nt(id_nt)
         nuevos = [r for r in filas if r.get("identificacion") not in existentes]
         total_anterior = len(existentes)
@@ -330,14 +353,14 @@ class NotaTecnicaService:
         self._repoblar_servicios(id_nt, filas_totales)
         self._recalcular_totales(id_nt)
 
-        # NOTA: no se marca user_asignado aquí. El marcado ocurre solo al
-        # "Confirmar y asignar" el contrato (ConcertacionService.asignar_contrato).
+        # Los registros agregados también quedan asignados a esta NT (igual que al guardarla)
+        asignados = self._reservar_poblacion(nt["codigo_nt"], nuevos)
 
         total_nuevo = total_anterior + len(nuevos)
         auditoria_service.registrar(self.db, id_usuario, "notas_tecnicas", id_nt, "ACTUALIZAR_POB",
                                     antes={"pob_susceptible": total_anterior},
                                     despues={"codigo_nt": nt["codigo_nt"], "registros_nuevos": len(nuevos),
-                                             "total_nuevo": total_nuevo})
+                                             "total_nuevo": total_nuevo, "poblacion_asignada": asignados})
         self.db.commit()
         return {"nuevos": len(nuevos), "total_anterior": total_anterior, "total_nuevo": total_nuevo,
                 "resumen": f"La NT tenía {total_anterior} registros. Se agregaron {len(nuevos)} "
@@ -484,20 +507,9 @@ class NotaTecnicaService:
             """), {"id": id_nt, "cat": med[0], "pob": pob, "fm": med[1], "cu": cu})
 
     def _recalcular_totales(self, id_nt):
-        tot_svc = int(self.db.execute(text(
-            "SELECT COALESCE(SUM(costo_total),0) FROM nt_cv_servicios_nt WHERE id_nota_tecnica=:id"),
-            {"id": id_nt}).scalar() or 0)
-        tot_med = int(self.db.execute(text(
-            "SELECT COALESCE(SUM(costo_anual),0) FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica=:id"),
-            {"id": id_nt}).scalar() or 0)
-        self.db.execute(text("""
-            UPDATE notas_tecnicas SET valor_total_servicios=:s, valor_total_medicamentos=:m, updated_at=NOW()
-            WHERE id=:id"""), {"s": tot_svc, "m": tot_med, "id": id_nt})
-        # Valor de la NT para su período: anual × periodo_meses / 12
-        self.db.execute(text(
-            "UPDATE nt_cv_datos_basicos SET valor_nota_tecnica = ROUND(:v * periodo_meses / 12.0) "
-            "WHERE id_nota_tecnica=:id"),
-            {"v": tot_svc + tot_med, "id": id_nt})
+        # Costos de servicios con las fórmulas de la plantilla (función única calculo_servicio)
+        # y totales de la NT para su período: un solo lugar para el cálculo (repositorio de ítems)
+        NotaItemsRepository(self.db).recalcular_totales(id_nt)
 
 
 def _sumar_meses(d: date, meses: int) -> date:

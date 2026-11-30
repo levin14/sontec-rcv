@@ -4,7 +4,6 @@ Gestiona (CRUD) servicios/tecnologías y medicamentos de una NT, recalcula los
 costos tras cada cambio y entrega las bases de población (susceptible/objeto)
 con sus conteos. Todo acotado por el id de la NT.
 """
-from decimal import Decimal
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -13,10 +12,7 @@ from app.core.responses import ErrorNegocio
 from app.repositories.nota_items_repository import NotaItemsRepository
 from app.repositories.nota_tecnica_repository import NotaTecnicaRepository
 from app.services import auditoria_service, geo_catalogo
-
-
-def _f(v) -> float:
-    return float(v) if isinstance(v, (int, float, Decimal)) else 0.0
+from app.services.calculo_servicio import calcular_servicio
 
 
 class NotaItemsService:
@@ -46,12 +42,7 @@ class NotaItemsService:
         vista 'contratada' (estado vivo)."""
         det = self.nts.por_id_detalle(id_nt) or {}
         db = det.get("datos_basicos") or {}
-        servicios = self.repo.listar_servicios(id_nt)
-        for s in servicios:
-            pob = _f(s.get("poblacion_esperada")); fa = _f(s.get("frec_anual"))
-            s["cumplimiento_anual"] = round(pob * fa, 2)
-            s["cumplimiento_mensual"] = round(pob * fa / 12, 4)
-            s["costo_total"] = int(s.get("costo_total") or 0)
+        servicios = self._servicios_calculados(id_nt)
         medicamentos = self.repo.listar_medicamentos(id_nt)
         for m in medicamentos:
             m["costo_anual"] = int(m.get("costo_anual") or 0)
@@ -101,17 +92,20 @@ class NotaItemsService:
         return det
 
     # ─────────────── SERVICIOS Y TECNOLOGÍAS ───────────────
+    def _servicios_calculados(self, id_nt: int) -> list[dict]:
+        """Servicios de la NT con las columnas de la plantilla calculadas por la función ÚNICA
+        (frecuencias, cumplimientos, COSTO TOTAL mensual y valor en el período de la NT)."""
+        p = self.repo.periodo_nt(id_nt)
+        filas = self.repo.listar_servicios(id_nt)
+        for s in filas:
+            s.update(calcular_servicio(p, s.get("frec_gpc"), s.get("poblacion_esperada"), s.get("tarifa"),
+                                       s.get("servicios_habilitados")))
+        return filas
+
     def listar_servicios(self, id_nt: int) -> dict:
         self._nt_o_404(id_nt)
-        filas = self.repo.listar_servicios(id_nt)
-        # Cumplimiento anual/mensual para visualización (mismas fórmulas del SONTEC)
-        for s in filas:
-            pob = _f(s.get("poblacion_esperada"))
-            fa = _f(s.get("frec_anual"))
-            s["cumplimiento_anual"] = round(pob * fa, 2)
-            s["cumplimiento_mensual"] = round(pob * fa / 12, 4)
-            s["costo_total"] = int(s.get("costo_total") or 0)
-        return {"items": filas, "resumen": self._resumen(id_nt)}
+        return {"items": self._servicios_calculados(id_nt), "resumen": self._resumen(id_nt),
+                "periodo_meses": self.repo.periodo_nt(id_nt)}
 
     def agregar_servicio(self, id_nt: int, id_cat: int, pob: int, tarifa: int | None) -> dict:
         self._nt_en_proyeccion(id_nt, "agregar servicios")

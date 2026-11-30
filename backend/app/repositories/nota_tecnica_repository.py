@@ -164,20 +164,15 @@ class NotaTecnicaRepository:
             "WHERE id_nota_tecnica = :id"), {"id": id_nt}).first()
         return dict(r._mapping) if r else None
 
-    def guardar_ajustes(self, id_nt: int, periodo_meses: int, fase_atencion: str | None) -> int:
-        """Guarda período y fase de la NT y recalcula su valor para ese período
-        (anual × periodo / 12). Acotado a la NT indicada. Devuelve el valor."""
-        return int(self.db.execute(text("""
-            UPDATE nt_cv_datos_basicos d
-               SET periodo_meses = :pm,
-                   fase_atencion = COALESCE(:fase, d.fase_atencion),
-                   valor_nota_tecnica = ROUND(
-                     (COALESCE(nt.valor_total_servicios, 0) + COALESCE(nt.valor_total_medicamentos, 0))
-                     * :pm / 12.0)
-              FROM notas_tecnicas nt
-             WHERE nt.id = d.id_nota_tecnica AND d.id_nota_tecnica = :id
-            RETURNING d.valor_nota_tecnica"""),
-            {"id": id_nt, "pm": periodo_meses, "fase": fase_atencion}).scalar() or 0)
+    def guardar_ajustes(self, id_nt: int, periodo_meses: int, fase_atencion: str | None) -> None:
+        """Guarda período y fase de la NT (acotado a la NT indicada). El valor de la NT para el
+        nuevo período lo recalcula después NotaItemsRepository.recalcular_totales (fórmulas de la
+        plantilla: las actividades ANUALES no se prorratean)."""
+        self.db.execute(text("""
+            UPDATE nt_cv_datos_basicos
+               SET periodo_meses = :pm, fase_atencion = COALESCE(:fase, fase_atencion)
+             WHERE id_nota_tecnica = :id"""),
+            {"id": id_nt, "pm": periodo_meses, "fase": fase_atencion})
 
     def listar_por_estados_y_prestador(self, estados: list[str], cod_hab: str | None = None) -> list[dict]:
         cond = ["nt.estado = ANY(:estados)"]
@@ -263,16 +258,33 @@ class NotaTecnicaRepository:
         para cada uno (relación notas_tecnicas.id_prestador) + modalidades de pago de su
         población susceptible (para el filtro «Modalidad Pago» de Nueva NT).
         modalidades: lista con 'Cápita' y/o 'PGP' según la columna "ModalidadPago" de
-        base_pob_suceptible (comparación sin tildes ni mayúsculas); vacía si no tiene."""
+        base_pob_suceptible (comparación sin tildes ni mayúsculas); vacía si no tiene.
+        poblacion: conteos de SU población susceptible por modalidad de pago, para el resumen
+        «Población: N pendiente · N asignada · N registros» de Nueva NT. El frontend suma los
+        prestadores que muestra la tabla (con sus filtros), así el resumen y «N prestador(es)»
+        siempre hablan de los mismos prestadores:
+            {"Cápita": {"total": 120, "asignada": 80}, "PGP": {...}}
+        asignada = con Código NT (user_asignado con valor); pendiente = total − asignada."""
         capita = sql_norm('s."ModalidadPago"')
         sql = text(f"""
+            WITH pob AS (
+                SELECT TRIM(s.cod_habilitacion) AS cod,
+                       CASE WHEN {capita} = 'CAPITA' THEN 'Cápita' WHEN {capita} = 'PGP' THEN 'PGP'
+                            ELSE 'Sin modalidad' END AS modalidad,
+                       COUNT(*) AS total,
+                       COUNT(*) FILTER (WHERE s.user_asignado IS NOT NULL AND s.user_asignado <> '') AS asignada
+                FROM base_pob_suceptible s
+                GROUP BY 1, 2
+            )
             SELECT p.*,
+                   COALESCE((SELECT JSON_OBJECT_AGG(pob.modalidad,
+                                    JSON_BUILD_OBJECT('total', pob.total, 'asignada', pob.asignada))
+                             FROM pob WHERE pob.cod = TRIM(p.codigo_habilitacion)), '{{}}'::json) AS poblacion,
                    (SELECT COUNT(*) FROM notas_tecnicas nt WHERE nt.id_prestador = p.id) AS total_nt,
+                   -- Mismo resultado que antes, pero leído del resumen «pob» (una sola pasada por la población)
                    COALESCE((
-                       SELECT ARRAY_AGG(DISTINCT CASE WHEN {capita} = 'CAPITA' THEN 'Cápita' ELSE 'PGP' END)
-                       FROM base_pob_suceptible s
-                       WHERE TRIM(s.cod_habilitacion) = TRIM(p.codigo_habilitacion)
-                         AND {capita} IN ('CAPITA', 'PGP')
+                       SELECT ARRAY_AGG(pob.modalidad ORDER BY pob.modalidad) FROM pob
+                       WHERE pob.cod = TRIM(p.codigo_habilitacion) AND pob.modalidad IN ('Cápita', 'PGP')
                    ), ARRAY[]::text[]) AS modalidades
             FROM prestadores p
             ORDER BY p.razon_social

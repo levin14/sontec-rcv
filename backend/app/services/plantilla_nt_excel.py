@@ -94,9 +94,12 @@ def _etiqueta_norm(texto: str | None) -> str:
 
 HOJA_SUSCEPTIBLE = "BASE POBLACION SUCEPTIBLE"
 HOJA_OBJETO = "BASE POBLACÓN OBJETO"          # así está escrito en la plantilla (Ó, sin I)
-HOJA_RESUMEN = "NT_RCV OK"
-# Hojas que quedan en el archivo descargado (en el orden original de la plantilla);
-# las demás (Hoja3, ANEXO 2, Hoja1) se quitan.
+HOJA_RESUMEN = "NT_RCV OK"                     # clave interna de la hoja de la NT (servicios, datos básicos)
+# Nombres aceptados para esa hoja: las plantillas 2–4 la traen como «NT_RCV OK» y la PLANTILLA 1
+# (actualizada) como «NT_RCV». Se usa la primera que exista en el archivo.
+NOMBRES_RESUMEN = ("NT_RCV OK", "NT_RCV")
+# Hojas que quedan en el archivo descargado (en el orden original de la plantilla) además de la
+# hoja de la NT; las demás (Hoja3, ANEXO 2, Hoja1) se quitan.
 HOJAS_CONSERVAR = ("DEFINICION DE VARIABLES", HOJA_SUSCEPTIBLE, HOJA_OBJETO, HOJA_RESUMEN,
                    "GUIAS DE PRACTICAS CLINCIAS", "ANEXO 1 INDICADORES DE RESULTAD",
                    "FICHA TECNICA DE INDICADORES")
@@ -243,12 +246,17 @@ def _preparar(ruta: str, mtime: float) -> dict:
 
     hojas = _hojas_del_libro(partes)
     nombres = [h["nombre"] for h in hojas]
-    for n in HOJAS_CONSERVAR:
+    # Hoja de la NT: «NT_RCV OK» o «NT_RCV» (la primera que exista)
+    nombre_resumen = next((n for n in NOMBRES_RESUMEN if n in nombres), None)
+    if nombre_resumen is None:
+        raise PlantillaNoDisponible(f"La plantilla «{Path(ruta).name}» no tiene la hoja de la NT "
+                                    f"(«{' » o «'.join(NOMBRES_RESUMEN)}»).")
+    requeridas = [n for n in HOJAS_CONSERVAR if n != HOJA_RESUMEN] + [nombre_resumen]
+    for n in requeridas:
         if n not in nombres:
             raise PlantillaNoDisponible(f"La plantilla «{Path(ruta).name}» no tiene la hoja «{n}».")
-    conservar = [h for h in hojas if h["nombre"] in HOJAS_CONSERVAR]
-    quitar = [h for h in hojas if h["nombre"] not in HOJAS_CONSERVAR]
-    idx_viejo = {h["nombre"]: i for i, h in enumerate(hojas)}
+    conservar = [h for h in hojas if h["nombre"] in requeridas]
+    quitar = [h for h in hojas if h["nombre"] not in requeridas]
     idx_nuevo = {h["nombre"]: i for i, h in enumerate(conservar)}
 
     wb = partes["xl/workbook.xml"].decode("utf-8")
@@ -308,9 +316,9 @@ def _preparar(ruta: str, mtime: float) -> dict:
     # 9) Cadenas compartidas: solo las que siguen en uso
     _compactar_cadenas(partes, [h["ruta"] for h in conservar])
 
-    # 9b) Hoja «NT_RCV OK»: ruta y etiquetas de la columna B del bloque de datos básicos
-    #     (para escribir el Código NT y los datos de la NT en la columna C)
-    resumen = next(h for h in conservar if h["nombre"] == HOJA_RESUMEN)
+    # 9b) Hoja de la NT («NT_RCV OK» o «NT_RCV»): ruta y etiquetas de la columna B del bloque de
+    #     datos básicos (para escribir el Código NT y los datos de la NT en la columna C)
+    resumen = next(h for h in conservar if h["nombre"] == nombre_resumen)
     rutas[HOJA_RESUMEN] = resumen["ruta"]
     xml_res = partes[resumen["ruta"]].decode("utf-8")
     cadenas = re.findall(r"<si>.*?</si>|<si/>", partes.get("xl/sharedStrings.xml", b"").decode("utf-8"), re.S)
