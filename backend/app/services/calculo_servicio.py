@@ -14,8 +14,14 @@ Sea P = PERIODO (meses a contratar de la NT, 1 a 12). Por cada servicio (columna
   K  CUMPLIMIENTO ANUAL        = J × H × %   (% configurable, por defecto 100 %)
   L  CUMPLIMIENTO MENSUAL      = J × I
   M  TARIFA                    precio unitario
-  N  COSTO TOTAL (mensual)     = M × L × C
-Valor del servicio en la NT (período de P meses) = N × P  (= M × J × H × C).
+  N  COSTO TOTAL               = M × L × C            (Excel: =M28*L28*C28)
+TOTAL de servicios de la NT = Σ N de todas las filas    (Excel: =SUM(N28:N…)); SIN multiplicar por P.
+
+Medicamentos (mismas columnas que la plantilla, bloque de medicamentos):
+  H  FRECUENCIA MENSUAL · I POBLACION · L COSTO UNITARIO
+  J  TOTAL MEDICAMENTOS MENSUAL = H × I       K TOTAL MEDICAMENTOS ANUAL = J × P
+  M  COSTO MENSUAL              = J × L       N COSTO ANUAL              = K × L
+TOTAL de medicamentos de la NT = Σ M (Excel: =SUM(M…)).   VALOR NT = Σ N servicios + Σ M medicamentos.
 """
 from __future__ import annotations
 
@@ -92,8 +98,9 @@ def calcular_servicio(periodo, periodicidad, poblacion, tarifa, servicios_habili
     """Calcula un servicio con las fórmulas de la plantilla, en orden de dependencia:
     PERIODO → FREC. ANUAL → FREC. MENSUAL → (POBLACION) → CUMPL. ANUAL → CUMPL. MENSUAL → COSTO TOTAL.
     Valores negativos o vacíos se toman como 0 (población 0 → cumplimientos y costo en 0).
-    Devuelve: frec_anual (H), frec_mensual (I), cumplimiento_anual (K), cumplimiento_mensual (L),
-    costo_total (N, mensual, en pesos enteros) y valor_periodo (N × P, en pesos enteros)."""
+    Devuelve: frec_anual (H), frec_mensual (I), cumplimiento_anual (K), cumplimiento_mensual (L) y
+    costo_total (N = M × L × C, en pesos enteros). Lo que suma al valor de la NT es N (como el Excel).
+    Las columnas mostradas se redondean, pero N se calcula con L SIN redondear (como Excel)."""
     p = max(1, int(periodo or 0))
     j = max(0.0, float(poblacion or 0))
     m = max(0.0, float(tarifa or 0))
@@ -108,8 +115,22 @@ def calcular_servicio(periodo, periodicidad, poblacion, tarifa, servicios_habili
         "frec_mensual": redondear(i, DEC_FRECUENCIA),
         "cumplimiento_anual": redondear(k, DEC_CUMPLIMIENTO),
         "cumplimiento_mensual": redondear(l_, DEC_CUMPLIMIENTO),
-        "costo_total": redondear(m * l_ * c),                 # N = M × L × C (mensual)
-        # N × P calculado como M × J × H × C: evita el error de redondeo de dividir y volver a
-        # multiplicar por P (con P = 12 da exactamente el valor que SONTEC calculaba antes).
-        "valor_periodo": redondear(m * j * h * c),
+        "costo_total": redondear(m * l_ * c),                 # N = M × L × C (Excel =M*L*C)
+    }
+
+
+def calcular_medicamento(poblacion, frec_mensual, costo_unitario, periodo=12) -> dict:
+    """Medicamento con las fórmulas de la plantilla (bloque de medicamentos de NT_RCV):
+    J = H × I (total mensual), K = J × P, M = J × L (COSTO MENSUAL), N = K × L.
+    Lo que suma al valor de la NT es M (Excel: =SUM(M…)). Negativos o vacíos → 0."""
+    p = max(1, int(periodo or 0))
+    i = max(0.0, float(poblacion or 0))
+    h = max(0.0, float(frec_mensual or 0))
+    l_ = max(0.0, float(costo_unitario or 0))
+    j = h * i
+    return {
+        "total_mensual": redondear(j, DEC_CUMPLIMIENTO),          # J
+        "total_periodo": redondear(j * p, DEC_CUMPLIMIENTO),      # K
+        "costo_mensual": redondear(j * l_),                       # M (suma al valor de la NT)
+        "costo_periodo": redondear(j * p * l_),                   # N
     }

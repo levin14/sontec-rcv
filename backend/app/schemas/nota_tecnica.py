@@ -8,6 +8,7 @@ class FiltrosPoblacion(BaseModel):
     mun: str | None = None
     regimen: str | None = None
     modalidad_pago: str | None = None  # 'Cápita' | 'PGP' (filtro por ModalidadPago)
+    zona: str | None = None            # 'RURAL' (R1, R2) | 'URBANA' (U1, U2) | vacío = todas
     id_carga: int | None = None
     identificacion: str | None = None
 

@@ -77,10 +77,17 @@ export default function Dashboard() {
   const [d, setD] = useState(null);
   const [error, setError] = useState('');
 
+  // Carga los indicadores; también al volver a la pestaña/ventana (otros usuarios pueden haber
+  // guardado NT, asignado contratos o cargado población mientras el Dashboard estaba abierto).
   useEffect(() => {
-    getDashboard()
-      .then(r => r.success ? setD(r.data) : setError(r.message))
+    const cargar = () => getDashboard()
+      .then(r => { if (r.success) { setD(r.data); setError(''); } else setError(r.message); })
       .catch(e => setError(e.response?.data?.message || e.message));
+    cargar();
+    const alVolver = () => { if (document.visibilityState === 'visible') cargar(); };
+    window.addEventListener('focus', alVolver);
+    document.addEventListener('visibilitychange', alVolver);
+    return () => { window.removeEventListener('focus', alVolver); document.removeEventListener('visibilitychange', alVolver); };
   }, []);
 
   if (error) return <div className="alert alert-warning">{error}</div>;
@@ -133,12 +140,15 @@ export default function Dashboard() {
           <Kpi icono="fa-file-lines" etiqueta="Notas Técnicas" valor={fmtNum(d.total_nt)} ayuda="Total registradas" />
         </div>
         <div className="col-6 col-md-3">
-          <Kpi icono="fa-handshake" etiqueta="Concertadas+" valor={fmtNum(d.nt_concertadas)} claseValor="text-success"
-               ayuda={`${pct(d.nt_concertadas, d.total_nt)} del total`} />
+          {/* NT con contrato = Concertada, En evaluación o Evaluada (antes la etiqueta era «Concertadas+») */}
+          <Kpi icono="fa-handshake" etiqueta="NT con contrato" valor={fmtNum(d.nt_concertadas)} claseValor="text-success"
+               ayuda={`${pct(d.nt_concertadas, d.total_nt)} del total · concertadas y en evaluación`} />
         </div>
         <div className="col-6 col-md-3">
+          {/* Valor de TODAS las NT (incluye las que aún están en proyección); la ayuda muestra cuánto
+              corresponde a NT con contrato */}
           <Kpi icono="fa-sack-dollar" etiqueta="Costo total NT" valor={fmtCOP(d.costo_total)}
-               claseValor="metric-val-sm" ayuda="Servicios + medicamentos" />
+               claseValor="metric-val-sm" ayuda={`Con contrato: ${fmtCOP(d.costo_contrato)}`} />
         </div>
         <div className="col-6 col-md-3">
           <Kpi icono="fa-users" etiqueta="Pob. pendiente" valor={fmtNum(pob.pendiente)} claseValor="text-danger"

@@ -119,6 +119,12 @@ class NotaTecnicaRepository:
             "WHERE nt.id = :id"), {"id": id_nt}).first()
         return dict(r._mapping) if r else None
 
+    def numero_contrato(self, id_nt: int) -> str | None:
+        """N.º de contrato de la NT (nt_cv_datos_basicos); None si está vacío o no tiene."""
+        v = self.db.execute(text("SELECT NULLIF(TRIM(numero_contrato), '') FROM nt_cv_datos_basicos "
+                                 "WHERE id_nota_tecnica = :id"), {"id": id_nt}).scalar()
+        return v or None
+
     def cambiar_estado(self, id_nt: int, nuevo: str, fecha_concertacion: bool = False) -> None:
         extra = ", fecha_concertacion = NOW()" if fecha_concertacion else ""
         self.db.execute(text(

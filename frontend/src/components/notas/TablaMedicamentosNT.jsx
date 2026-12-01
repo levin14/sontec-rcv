@@ -3,6 +3,8 @@ import {
   listarMedicamentosNT, agregarMedicamentoNT, editarMedicamentoNT,
   eliminarMedicamentoNT, catalogoMedicamentos,
 } from '../../api/notas';
+// Cálculo ÚNICO de medicamentos (fórmulas de la plantilla NT_RCV)
+import { calcularMedicamento } from '../../utils/calculoServicio';
 
 const cop = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
 
@@ -68,7 +70,8 @@ export default function TablaMedicamentosNT({ idNt, editable = true, onResumen }
         <table className="table table-bordered s-tbl" style={{ minWidth: 1020 }}>
           <thead><tr>
             <th>Cód. CUM</th><th>Nombre</th><th>Principio Activo</th><th>Concentración</th><th>Vía</th>
-            <th>F.Día</th><th>F.Mes</th><th>Pob.</th><th>Tot.Año</th><th>Costo U.</th><th>Costo An.</th>
+            {/* Tot.Mes = F.Mes × Pob. (J) · Costo Mes = Tot.Mes × Costo U. (M): suma al total de la NT, como el Excel */}
+            <th>F.Día</th><th>F.Mes</th><th>Pob.</th><th>Tot.Mes</th><th>Costo U.</th><th>Costo Mes</th>
             {editable && <th>Acc.</th>}
           </tr></thead>
           <tbody>
@@ -77,7 +80,7 @@ export default function TablaMedicamentosNT({ idNt, editable = true, onResumen }
               <tr><td colSpan={editable ? 12 : 11} className="text-center py-4 text-muted">
                 Sin medicamentos. Usa “Agregar medicamento”.</td></tr>)}
             {vis.map(m => {
-              const tot = (m.poblacion || 0) * (Number(m.frec_mensual) || 0);
+              const c = calcularMedicamento({ poblacion: m.poblacion, frecMensual: m.frec_mensual, costoUnitario: m.costo_unitario });
               return (
                 <tr key={m.id}>
                   <td><code style={{ fontSize: '.67rem' }}>{m.codigo_cum}</code></td>
@@ -91,12 +94,12 @@ export default function TablaMedicamentosNT({ idNt, editable = true, onResumen }
                     ? <input type="number" min={0} value={m.poblacion}
                              onChange={e => setFila(m._i, 'poblacion', e.target.value)} />
                     : m.poblacion}</td>
-                  <td className="text-center">{Math.round(tot)}</td>
+                  <td className="text-center">{Math.round(c.total_mensual)}</td>
                   <td>{editable
                     ? <input type="number" min={0} value={m.costo_unitario}
                              onChange={e => setFila(m._i, 'costo_unitario', e.target.value)} />
                     : cop(m.costo_unitario)}</td>
-                  <td style={{ fontWeight: 600, color: '#0d3b6e' }}>{cop(m.costo_anual)}</td>
+                  <td style={{ fontWeight: 600, color: '#0d3b6e' }}>{cop(c.costo_mensual)}</td>
                   {editable && (
                     <td className="text-nowrap">
                       <button className="btn btn-xs btn-outline-success me-1" title="Guardar" onClick={() => guardarFila(m)}>

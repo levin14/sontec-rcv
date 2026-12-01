@@ -28,6 +28,8 @@ export const prestadorPorCod = (cod) => api.get(`/notas/prestador/${cod}`).then(
 export const getPrestadores   = (d, m)   => api.get('/poblacion/prestadores', { params: { departamento: d, municipio: m } }).then(r => r.data);
 // Agregados de la población susceptible para el módulo Gráficas de población
 export const getGraficasPoblacion = (params) => api.get('/poblacion/graficas', { params }).then(r => r.data);
+// Drill-down geográfico: sin depto → por departamento; con depto → por municipio de ese departamento
+export const getGraficasGeo = (params) => api.get('/poblacion/graficas/geo', { params }).then(r => r.data);
 export const getCargas        = (cod)    => api.get('/poblacion/cargas', { params: { cod } }).then(r => r.data);
 export const getConteos       = (f)      => api.get('/poblacion/conteos', { params: f }).then(r => r.data);
 
@@ -61,6 +63,8 @@ export const consultarPoblacion = (params) => api.get('/poblacion/consulta', { p
 // ── Ítems de la NT: Servicios y Tecnologías ──
 export const listarServiciosNT = (id)            => api.get(`/notas/${id}/servicios`).then(r => r.data);
 export const agregarServicioNT = (id, payload)   => api.post(`/notas/${id}/servicios`, payload).then(r => r.data);
+// Pob.Esp. calculada con la población de la NT + tarifa del catálogo + si ya está en la NT
+export const poblacionServicioNT = (id, idCat)   => api.get(`/notas/${id}/poblacion-servicio`, { params: { id_catalogo: idCat } }).then(r => r.data);
 export const editarServicioNT  = (id, it, p)     => api.put(`/notas/${id}/servicios/${it}`, p).then(r => r.data);
 export const eliminarServicioNT= (id, it)        => api.delete(`/notas/${id}/servicios/${it}`).then(r => r.data);
 // Concertación: asigna una tarifa a TODAS las filas de la NT con ese código CUPS

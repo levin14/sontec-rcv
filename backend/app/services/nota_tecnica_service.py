@@ -15,6 +15,7 @@ from app.repositories.poblacion_repository import PoblacionRepository, ESTADIO_M
 from app.repositories.nota_tecnica_repository import NotaTecnicaRepository
 from app.repositories.nota_items_repository import NotaItemsRepository
 from app.services import auditoria_service
+from app.services.zona import zona_de_nt
 
 GRUPOS = ["0-5", "6-11", "12-17", "18-26", "27-59", "60+"]
 PATOLOGIAS = ["DM", "HTA", "MIXTOS"]
@@ -25,6 +26,17 @@ def _pat_norm(p) -> str:
     para que los datos cargados como 'MIXTO' sigan contándose correctamente."""
     u = (p or "").strip().upper()
     return "MIXTOS" if u in ("MIXTO", "MIXTOS") else u
+
+
+def poblacion_por_servicio(filas, svc) -> int:
+    """Pob.Esp. de un servicio: pacientes de la población con su PATOLOGÍA y ESTADIO.
+    Regla ÚNICA: la usan Nueva NT (al generar) y Editar NT («Agregar Servicio / Tecnología»).
+    filas: [{patologia, estadio_erc}] · svc: {patologia, estadio} del catálogo."""
+    ests = [e.upper() for e in ESTADIO_MAP.get(str(svc["estadio"]).upper(), [str(svc["estadio"])])]
+    pat = _pat_norm(svc["patologia"])
+    return sum(1 for r in filas
+               if _pat_norm(r.get("patologia")) == pat
+               and (r.get("estadio_erc") or "SIN ESTADIO").upper() in ests)
 
 
 def _cv_norm(g) -> str:
@@ -323,8 +335,10 @@ class NotaTecnicaService:
         # modalidad de pago (antes faltaba la modalidad: a una NT PGP se le podía agregar población Cápita)
         cod = nt.get("codigo_habilitacion")
         basicos = nt.get("datos_basicos") or {}
+        # + zona: la NT no guarda el filtro, se deduce de sus conteos U1/U2/R1/R2 (solo rural → RURAL,
+        # solo urbana → URBANA, mixta → sin filtro), para no agregar población de la otra zona.
         filtros = {"cod": cod, "regimen": basicos.get("regimen"),
-                   "modalidad_pago": basicos.get("modalidad_pago")}
+                   "modalidad_pago": basicos.get("modalidad_pago"), "zona": zona_de_nt(basicos)}
 
         # Al confirmar se bloquean las filas (igual que al guardar la NT); la verificación solo cuenta
         filas = self.pob.filas_pendientes(filtros, bloquear=confirmar)
@@ -457,11 +471,7 @@ class NotaTecnicaService:
                  "FROM nt_cv_catalogo_servicios WHERE activo = TRUE"))]
 
     def _pob_por_servicio(self, filas, svc) -> int:
-        ests = ESTADIO_MAP.get(str(svc["estadio"]).upper(), [str(svc["estadio"])])
-        pat = _pat_norm(svc["patologia"])
-        return sum(1 for r in filas
-                   if _pat_norm(r.get("patologia")) == pat
-                   and (r.get("estadio_erc") or "SIN ESTADIO").upper() in [e.upper() for e in ests])
+        return poblacion_por_servicio(filas, svc)   # regla única (función del módulo)
 
     def _poblar_servicios(self, id_nt, filas, edits: dict | None = None):
         """Inserta las filas de servicios de la NT. Si el formulario envió valores

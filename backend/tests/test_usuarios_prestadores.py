@@ -76,9 +76,20 @@ def test_prestador_tildes_y_minusculas_aceptadas(client, h_admin):
     assert j["data"]
 
 
-def test_prestador_zona_urbano(client, h_admin):
-    """«Urbano» (6 letras) cabe en prestadores.zona (corregido en la migración Alembic 0002)."""
-    assert_estandar(client.post("/api/admin/prestadores", headers=h_admin, json=_pss(zona="Urbano")), 200)
+@pytest.mark.parametrize("entrada, guardado", [
+    ("AMBAS", "AMBAS"), ("RURAL", "RURAL"), ("URBANA", "URBANA"),
+    ("Urbano", "URBANA"), ("Rural", "RURAL"),      # valores anteriores: se guardan con la opción nueva
+    ("", "AMBAS"),                                 # sin zona → AMBAS (valor por defecto)
+])
+def test_prestador_zona_se_guarda_normalizada(client, h_admin, db, entrada, guardado):
+    """Zona del prestador: AMBAS / RURAL / URBANA (Nuevo y Editar Prestador)."""
+    from sqlalchemy import text
+    id_ = assert_estandar(client.post("/api/admin/prestadores", headers=h_admin, json=_pss(zona=entrada)), 200)["data"]["id"]
+    assert db.execute(text("SELECT zona FROM prestadores WHERE id = :i"), {"i": id_}).scalar() == guardado
+
+
+def test_prestador_zona_invalida_422(client, h_admin):
+    assert_estandar(client.post("/api/admin/prestadores", headers=h_admin, json=_pss(zona="Marina")), 422)
 
 
 def test_prestador_codigo_duplicado_409(client, h_admin, db):

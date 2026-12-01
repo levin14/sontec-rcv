@@ -128,8 +128,14 @@ class ConcertacionService:
 
     def enviar_a_evaluacion(self, id_nt: int, usuario: int) -> dict:
         """② → ③: una NT «Concertada» (con contrato) pasa a Evaluación NT (queda «En evaluación»).
-        Desde aquí Concertación ya no la modifica; la evalúa el rol Seguimiento."""
+        Desde aquí Concertación ya no la modifica; la evalúa el rol Seguimiento.
+        Requiere N.º de contrato: «Asignar contrato» admite dejarlo vacío, pero sin él la NT no puede
+        evaluarse (los RIPS se concilian por número de contrato). La transición queda en auditoria_log."""
         nt = self._nt(id_nt)
+        ciclo_nt.validar_transicion(nt, "enviar_evaluacion")      # primero: que esté «Concertada»
+        if not self.nts.numero_contrato(id_nt):
+            raise ErrorNegocio(f"La NT {nt['codigo_nt']} no tiene N.º de contrato asignado: primero asigne "
+                               "el contrato y luego pásela a Evaluación.", 422)
         estado = ciclo_nt.transicionar(self.db, self.nts, nt, "enviar_evaluacion", usuario)
         self.nts.bitacora(id_nt, usuario, "ENVIO_EVALUACION")
         self.db.commit()

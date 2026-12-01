@@ -5,7 +5,7 @@ Los mismos casos se usan como referencia para la réplica del frontend
 """
 import pytest
 
-from app.services.calculo_servicio import (calcular_servicio, frecuencias, frecuencias_referencia,
+from app.services.calculo_servicio import (calcular_medicamento, calcular_servicio, frecuencias, frecuencias_referencia,
                                            periodicidad_valida)
 
 
@@ -41,15 +41,15 @@ def test_ejemplo_plantilla_trimestral():
     assert r["frec_anual"] == 4 and r["frec_mensual"] == pytest.approx(0.333333)
     assert r["cumplimiento_anual"] == 28                  # K = 7 × 4 × 100 %
     assert r["cumplimiento_mensual"] == pytest.approx(2.3333)   # L = 7 × 1/3
-    assert r["costo_total"] == 46667                      # N = 20.000 × 2,3333… × 1 (mensual)
-    assert r["valor_periodo"] == 560000                   # N × 12 = 20.000 × 7 × 4
+    assert r["costo_total"] == 46667                      # N = 20.000 × 2,3333… × 1 (Excel =M*L*C)
+    assert "valor_periodo" not in r                       # el valor de la NT es Σ N (sin × período)
 
 
 def test_servicios_habilitados_multiplica_el_costo():
     # población 12 → cumplimiento mensual exacto (1): sin efecto del redondeo a pesos
     uno = calcular_servicio(12, "ANUAL", 12, 1000, 1)
     dos = calcular_servicio(12, "ANUAL", 12, 1000, 2)
-    assert dos["costo_total"] == 2 * uno["costo_total"] and dos["valor_periodo"] == 2 * uno["valor_periodo"]
+    assert dos["costo_total"] == 2 * uno["costo_total"]
 
 
 def test_porcentaje_solo_afecta_cumplimiento_anual():
@@ -67,12 +67,28 @@ def test_periodo_invalido_no_divide_por_cero(periodo):
 @pytest.mark.parametrize("poblacion", [0, None, -4])
 def test_poblacion_cero_da_cero(poblacion):
     r = calcular_servicio(12, "MENSUAL", poblacion, 50000, 1)
-    assert r["cumplimiento_anual"] == r["cumplimiento_mensual"] == r["costo_total"] == r["valor_periodo"] == 0
+    assert r["cumplimiento_anual"] == r["cumplimiento_mensual"] == r["costo_total"] == 0
 
 
 def test_anual_con_periodo_corto_no_se_prorratea():
-    """ANUAL en 11 meses: una actividad completa (antes SONTEC calculaba 11/12)."""
-    assert calcular_servicio(11, "ANUAL", 12, 10000)["valor_periodo"] == 120000
+    """ANUAL en 11 meses: H = 1 (una actividad completa); el costo es mensual: N = M × J × (1/P) × C."""
+    r = calcular_servicio(11, "ANUAL", 11, 10000)
+    assert r["frec_anual"] == 1 and r["cumplimiento_mensual"] == 1 and r["costo_total"] == 10000
+
+
+def test_ejemplo_validacion_semestral_periodo_6():
+    """Ejemplo de validación: P=6, SEMESTRAL, población 120, tarifa 35.000, 2 servicios habilitados.
+    H = 6/6 = 1 · I = 1/6 · K = 120 × 1 = 120 · L = 120/6 = 20 · N = 35.000 × 20 × 2 = 1.400.000"""
+    r = calcular_servicio(6, "SEMESTRAL", 120, 35000, 2)
+    assert (r["frec_anual"], r["frec_mensual"]) == (1, pytest.approx(0.166667))
+    assert (r["cumplimiento_anual"], r["cumplimiento_mensual"], r["costo_total"]) == (120, 20, 1400000)
+
+
+def test_medicamento_como_el_excel():
+    """Bloque de medicamentos de la plantilla: J = H × I, K = J × P, M = J × L, N = K × L."""
+    m = calcular_medicamento(poblacion=50, frec_mensual=30, costo_unitario=28, periodo=12)
+    assert m == {"total_mensual": 1500, "total_periodo": 18000, "costo_mensual": 42000, "costo_periodo": 504000}
+    assert calcular_medicamento(0, 30, 28)["costo_mensual"] == 0
 
 
 def test_periodicidad_valida():

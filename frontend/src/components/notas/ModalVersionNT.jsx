@@ -97,7 +97,7 @@ export default function ModalVersionNT({ idNt, tipo, onCerrar }) {
             <div className="sec-label mt-2">Medicamentos ({medicamentos.length})</div>
             <div className="tbl-scroll" style={{ maxHeight: 200 }}>
               <table className="table table-bordered s-tbl mb-0" style={{ minWidth: 720 }}>
-                <thead><tr><th>CUM</th><th>Nombre</th><th>Pob.</th><th>Costo U.</th><th>Costo Anual</th></tr></thead>
+                <thead><tr><th>CUM</th><th>Nombre</th><th>Pob.</th><th>Costo U.</th><th>Costo Mes</th></tr></thead>
                 <tbody>
                   {medicamentos.length === 0
                     ? <tr><td colSpan={5} className="text-center py-2 text-muted">Sin medicamentos.</td></tr>
@@ -107,7 +107,8 @@ export default function ModalVersionNT({ idNt, tipo, onCerrar }) {
                         <td style={{ maxWidth: 240, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={m.nombre}>{m.nombre}</td>
                         <td className="text-center">{m.poblacion}</td>
                         <td className="text-end">{cop(m.costo_unitario)}</td>
-                        <td className="text-end">{cop(m.costo_anual)}</td>
+                        {/* Costo mensual (suma al valor de la NT, como el Excel); versiones antiguas: costo anual ÷ 12 */}
+                        <td className="text-end">{cop(m.costo_mensual ?? Math.round((m.costo_anual || 0) / 12))}</td>
                       </tr>))}
                 </tbody>
               </table>

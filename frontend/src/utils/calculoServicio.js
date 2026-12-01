@@ -10,8 +10,12 @@
  *   I  FRECUENCIA MENSUAL      = H / P
  *   K  CUMPLIMIENTO ANUAL      = POBLACION × H × %      (% por defecto 100)
  *   L  CUMPLIMIENTO MENSUAL    = POBLACION × I
- *   N  COSTO TOTAL (mensual)   = TARIFA × L × SERVICIOS HABILITADOS
- *   Valor en el período        = N × P  (= TARIFA × POBLACION × H × SERVICIOS HABILITADOS)
+ *   N  COSTO TOTAL             = TARIFA × L × SERVICIOS HABILITADOS   (Excel =M*L*C)
+ *   TOTAL servicios de la NT   = Σ N de las filas (Excel =SUM(N…)), SIN multiplicar por P
+ *
+ * Medicamentos (calcularMedicamento): J = frec. mensual × población, K = J × P,
+ *   M COSTO MENSUAL = J × costo unitario (suma al valor de la NT, Excel =SUM(M…)), N = K × costo unitario.
+ * VALOR NT = Σ N servicios + Σ M medicamentos.
  */
 
 // Meses del ciclo de cada periodicidad (ANUAL = el período completo: una vez en el contrato)
@@ -69,8 +73,20 @@ export function calcularServicio({ periodo, periodicidad, poblacion, tarifa,
     frec_mensual: redondear(i, 6),
     cumplimiento_anual: redondear(k, 4),
     cumplimiento_mensual: redondear(l, 4),
-    costo_total: Math.round(m * l * c),          // N = M × L × C (mensual)
-    valor_periodo: Math.round(m * j * h * c),    // N × P sin error de redondeo
+    costo_total: Math.round(m * l * c),          // N = M × L × C (Excel =M*L*C): suma al valor de la NT
+  };
+}
+
+/** Medicamento con las fórmulas de la plantilla (réplica de calcular_medicamento del backend). */
+export function calcularMedicamento({ poblacion, frecMensual, costoUnitario, periodo = 12 }) {
+  const p = Math.max(1, Math.trunc(Number(periodo) || 0));
+  const j = noNeg(frecMensual) * noNeg(poblacion);
+  const l = noNeg(costoUnitario);
+  return {
+    total_mensual: redondear(j, 4),              // J
+    total_periodo: redondear(j * p, 4),          // K
+    costo_mensual: Math.round(j * l),            // M: suma al valor de la NT
+    costo_periodo: Math.round(j * p * l),        // N
   };
 }
 

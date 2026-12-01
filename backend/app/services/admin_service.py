@@ -6,6 +6,7 @@ from app.core.responses import ErrorNegocio
 from app.core.security import pwd_context
 from app.repositories.admin_repository import AdminRepository
 from app.services import auditoria_service, geo_catalogo, plantilla_nt_excel
+from app.services.zona import normalizar_zona_prestador
 
 
 class AdminService:
@@ -151,7 +152,8 @@ class AdminService:
             "tipo": (d.get("tipo") or None), "departamento": (dep or None),
             "municipio": (mun or None), "direccion": (d.get("direccion") or None),
             "telefono": (d.get("telefono") or None), "email": (d.get("email") or None),
-            "zona": (d.get("zona") or None),   # 'Rural' | 'Urbano'
+            # 'AMBAS' | 'RURAL' | 'URBANA' (vacío → AMBAS; los anteriores 'Rural'/'Urbano' se normalizan; otro → 422)
+            "zona": normalizar_zona_prestador(d.get("zona")),
             "plantilla": plantilla,            # 'PLANTILLA 1' | 'PLANTILLA 2' | 'PLANTILLA 3' | None
             "activo": bool(d.get("activo", True)),
         }

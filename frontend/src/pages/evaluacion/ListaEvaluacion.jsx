@@ -116,7 +116,7 @@ export default function ListaEvaluacion() {
               <tr><td colSpan={10} className="text-center py-4 text-muted">
                 <i className="fas fa-clipboard-list fa-2x d-block mb-2 opacity-25"></i>
                 {(q || geo.depto) ? 'Ninguna NT coincide con los filtros.'
-                   : <>No hay notas técnicas pendientes de evaluar.<br /><span className="small">Llegan aquí cuando Concertación envía una NT «Concertada» con «Enviar a evaluación».</span></>}</td></tr>)}
+                   : <>No hay notas técnicas pendientes de evaluar.<br /><span className="small">Llegan aquí cuando Concertación pasa una NT «Concertada» (con N.º Contrato) con «Evaluación».</span></>}</td></tr>)}
             {visibles.map(n => (
               <tr key={n.id}>
                 <td><code>{n.codigo_nt}</code></td>

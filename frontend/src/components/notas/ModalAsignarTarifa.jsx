@@ -24,8 +24,8 @@ export default function ModalAsignarTarifa({ idNt, items, periodo = 12, cupsInic
     periodo, periodicidad: f.frec_gpc, poblacion: f.poblacion_esperada,
     tarifa, serviciosHabilitados: f.servicios_habilitados,
   });
-  // Valor de las filas en el período de la NT (Σ Costo total × período) con una tarifa dada
-  const valorFilas = (filas, tarifa) => filas.reduce((a, f) => a + calc(f, tarifa ?? f.tarifa).valor_periodo, 0);
+  // Valor de las filas en la NT (Σ Costo total, como el Excel) con una tarifa dada
+  const valorFilas = (filas, tarifa) => filas.reduce((a, f) => a + calc(f, tarifa ?? f.tarifa).costo_total, 0);
   // CUPS presentes en la NT con sus filas, tarifas actuales y costo
   const grupos = useMemo(() => {
     const m = new Map();
@@ -162,8 +162,8 @@ export default function ModalAsignarTarifa({ idNt, items, periodo = 12, cupsInic
                 {/* Etiqueta arriba y valor abajo: así el valor nunca se corta */}
                 {[
                   ['Filas que cambian', num(g.filas.length, 0), ''],
-                  [`Valor actual (${periodo} m)`, cop(g.costo), ''],
-                  [`Valor nuevo (${periodo} m)`, cop(costoNuevo), 'fw-semibold'],
+                  ['Costo total actual', cop(g.costo), ''],
+                  ['Costo total nuevo', cop(costoNuevo), 'fw-semibold'],
                   ['Diferencia en la NT', `${diferencia >= 0 ? '+' : '−'}${cop(Math.abs(diferencia))}`,
                     diferencia > 0 ? 'text-danger fw-semibold' : diferencia < 0 ? 'text-success fw-semibold' : ''],
                 ].map(([lbl, val, cls]) => (

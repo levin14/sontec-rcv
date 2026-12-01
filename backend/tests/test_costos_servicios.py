@@ -10,7 +10,7 @@ COD = "522240091401"
 
 
 def _valor_esperado(db, id_nt):
-    """Σ valor del período de cada servicio, recalculado aquí con la función única."""
+    """Σ COSTO TOTAL de cada servicio (como el =SUM(N…) del Excel), recalculado con la función única."""
     p = db.execute(text("SELECT periodo_meses FROM nt_cv_datos_basicos WHERE id_nota_tecnica = :i"), {"i": id_nt}).scalar()
     filas = db.execute(text("""SELECT c.frec_gpc, c.servicios_habilitados, s.poblacion_esperada, s.tarifa, s.costo_total
         FROM nt_cv_servicios_nt s JOIN nt_cv_catalogo_servicios c ON c.id = s.id_catalogo
@@ -19,7 +19,7 @@ def _valor_esperado(db, id_nt):
     for gpc, hab, pob, tar, costo in filas:
         r = calcular_servicio(p, gpc, pob, tar, hab)
         assert costo == r["costo_total"], "la columna COSTO TOTAL debe ser N = tarifa × cum. mensual × serv. habilitados"
-        total += r["valor_periodo"]
+        total += r["costo_total"]
     return total
 
 
@@ -54,7 +54,7 @@ def test_listado_de_servicios_trae_columnas_calculadas(client, h_admin, nt_nueva
     assert d["periodo_meses"] == 12
     s = next(x for x in d["items"] if x["poblacion_esperada"] > 0)
     r = calcular_servicio(12, s["frec_gpc"], s["poblacion_esperada"], s["tarifa"], s["servicios_habilitados"])
-    for k in ("frec_anual", "frec_mensual", "cumplimiento_anual", "cumplimiento_mensual", "costo_total", "valor_periodo"):
+    for k in ("frec_anual", "frec_mensual", "cumplimiento_anual", "cumplimiento_mensual", "costo_total"):
         assert s[k] == pytest.approx(r[k]), k
 
 
@@ -206,3 +206,39 @@ def test_guardar_mismo_cups_campo_no_permitido_422_sin_cambios(client, db, h_adm
 
 def test_editar_servicio_inexistente_404(client, h_admin):
     assert_estandar(client.put("/api/catalogos/servicios/99999999", headers=h_admin, json=_svc()), 404)
+
+
+# ───────── Editar NT · «Agregar Servicio / Tecnología» (formulario único con el catálogo) ─────────
+def test_agregar_servicio_calcula_poblacion_y_no_duplica(client, db, h_admin, nt_nueva):
+    """Pob.Esp. con la población de la NT (misma regla que Nueva NT), tarifa del catálogo y 409 si ya está."""
+    items = assert_estandar(client.get(f"/api/notas/{nt_nueva}/servicios", headers=h_admin), 200)["data"]["items"]
+    s = next(x for x in items if x["poblacion_esperada"] > 0)
+    # Se quita de la NT y se vuelve a agregar con el formulario
+    assert_estandar(client.delete(f"/api/notas/{nt_nueva}/servicios/{s['id']}", headers=h_admin), 200)
+    info = assert_estandar(client.get(f"/api/notas/{nt_nueva}/poblacion-servicio", headers=h_admin,
+                                      params={"id_catalogo": s["id_catalogo"]}), 200)["data"]
+    tarifa_cat = db.execute(text("SELECT tarifa_referencia FROM nt_cv_catalogo_servicios WHERE id = :i"),
+                            {"i": s["id_catalogo"]}).scalar()
+    assert info == {"id_catalogo": s["id_catalogo"], "poblacion_esperada": s["poblacion_esperada"],
+                    "tarifa": int(tarifa_cat), "ya_en_nt": False}
+    # Sin población ni tarifa: el backend usa la calculada y la del catálogo
+    assert_estandar(client.post(f"/api/notas/{nt_nueva}/servicios", headers=h_admin,
+                                json={"id_catalogo": s["id_catalogo"]}), 200)
+    fila = db.execute(text("SELECT poblacion_esperada, tarifa FROM nt_cv_servicios_nt "
+                           "WHERE id_nota_tecnica = :n AND id_catalogo = :c"),
+                      {"n": nt_nueva, "c": s["id_catalogo"]}).one()
+    assert tuple(fila) == (s["poblacion_esperada"], int(tarifa_cat))
+    # Repetir el mismo servicio: 409 (antes se sobrescribía en silencio)
+    assert_estandar(client.post(f"/api/notas/{nt_nueva}/servicios", headers=h_admin,
+                                json={"id_catalogo": s["id_catalogo"]}), 409)
+    assert _get_ya(client, h_admin, nt_nueva, s["id_catalogo"]) is True
+
+
+def _get_ya(client, h, id_nt, id_cat):
+    return client.get(f"/api/notas/{id_nt}/poblacion-servicio", headers=h,
+                      params={"id_catalogo": id_cat}).json()["data"]["ya_en_nt"]
+
+
+def test_poblacion_servicio_catalogo_inexistente_422(client, h_admin, nt_nueva):
+    assert_estandar(client.get(f"/api/notas/{nt_nueva}/poblacion-servicio", headers=h_admin,
+                               params={"id_catalogo": 99999999}), 422)

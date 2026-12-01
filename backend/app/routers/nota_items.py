@@ -20,8 +20,8 @@ router = APIRouter(prefix="/api/notas", tags=["Ítems de la NT"])
 # ── Esquemas de entrada ──
 class ServicioAddIn(BaseModel):
     id_catalogo: int
-    poblacion_esperada: int = 0
-    tarifa: int | None = None
+    poblacion_esperada: int | None = None   # sin valor → se calcula con la población de la NT
+    tarifa: int | None = None               # sin valor → tarifa de referencia del catálogo
 
 
 class ServicioEditIn(BaseModel):
@@ -55,6 +55,13 @@ def listar_servicios(id_nt: int, db: Session = Depends(get_db)):
 def agregar_servicio(id_nt: int, body: ServicioAddIn, db: Session = Depends(get_db)):
     r = NotaItemsService(db).agregar_servicio(id_nt, body.id_catalogo, body.poblacion_esperada, body.tarifa)
     return ok(r, "Servicio agregado a la NT.")
+
+
+# Formulario «Agregar Servicio / Tecnología»: Pob.Esp. calculada, tarifa y si ya está en la NT.
+# (Ruta propia, fuera de /servicios/{id_item}, para no chocar con el id numérico de la fila.)
+@router.get("/{id_nt}/poblacion-servicio", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
+def poblacion_servicio(id_nt: int, id_catalogo: int, db: Session = Depends(get_db)):
+    return ok(NotaItemsService(db).poblacion_servicio(id_nt, id_catalogo), "Población del servicio en la NT.")
 
 
 @router.put("/{id_nt}/servicios/{id_item}", dependencies=[Depends(require_permiso("nt_cv", "editar"))])

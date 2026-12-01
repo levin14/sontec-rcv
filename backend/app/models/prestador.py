@@ -20,7 +20,7 @@ class Prestador(Base):
     telefono = Column(String(40))
     email = Column(String(120))
     representante_legal = Column(String(150))
-    zona = Column(String(20))   # 'Rural' | 'Urbano'
+    zona = Column(String(20))   # 'AMBAS' | 'RURAL' | 'URBANA' (services/zona.py)
     # Plantilla Excel de NT asignada: 'PLANTILLA 1' | 'PLANTILLA 2' | 'PLANTILLA 3' (NULL = sin asignar)
     plantilla = Column(String(20))
     id_usuario = Column(Integer)

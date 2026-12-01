@@ -69,6 +69,19 @@ def municipios(departamento: str) -> list[str]:
     return list(entry[1].values()) if entry else []
 
 
+def nombre_departamento(valor: str | None) -> str | None:
+    """Nombre del catálogo para un departamento escrito de cualquier forma ('Nariño' → 'NARIÑO');
+    None si no está en el catálogo."""
+    entry = _indice().get(norm(valor))
+    return entry[0] if entry else None
+
+
+def nombre_municipio(departamento: str | None, municipio: str | None) -> str | None:
+    """Nombre del catálogo para un municipio del departamento ('Túquerres' → 'TUQUERRES'); None si no está."""
+    entry = _indice().get(norm(departamento))
+    return entry[1].get(norm(municipio)) if entry else None
+
+
 def existe_departamento(departamento: str) -> bool:
     return norm(departamento) in _indice()
 

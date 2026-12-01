@@ -6,7 +6,9 @@ Así la lógica de filtrado vive en un solo lugar.
 """
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from app.services import geo_catalogo
 from app.services.geo_catalogo import sql_norm
+from app.services.zona import codigos_zona_poblacion
 
 from app.core.anio_nt import anio_valido, sql_anio_codigo
 
@@ -29,7 +31,8 @@ class PoblacionRepository:
     def _where(self, f: dict, estado: str = "pendiente") -> tuple[str, dict]:
         """Arma el WHERE combinando los filtros presentes.
 
-        f admite: cod, depto, mun, regimen, id_carga, identificacion.
+        f admite: cod, depto, mun, regimen, zona (RURAL/URBANA), modalidad_pago, id_carga,
+        identificacion, anio.
         estado: pendiente | asignada | concertada.
         Devuelve (sql_where, params).
         """
@@ -63,6 +66,11 @@ class PoblacionRepository:
             cond.append("id_carga = :id_carga"); params["id_carga"] = int(f["id_carga"])
         if f.get("regimen"):
             cond.append("LOWER(TRIM(regimen)) = LOWER(TRIM(:regimen))"); params["regimen"] = f["regimen"]
+        # Filtro por ZONA (Nueva NT RCV): RURAL → R1, R2 · URBANA → U1, U2 (mapeo único en services/zona).
+        # Vacío / AMBAS → sin filtro. (Sin " AND " en la condición: consultar() parte el WHERE por ahí.)
+        zonas = codigos_zona_poblacion(f.get("zona"))
+        if zonas:
+            cond.append("UPPER(TRIM(zona)) = ANY(:zonas)"); params["zonas"] = list(zonas)
         # Filtro por modalidad de pago (columna "ModalidadPago", con mayúsculas → comillas dobles)
         if f.get("modalidad_pago"):
             # Sin distinguir mayúsculas NI tildes: la NT guarda 'CÁPITA' o 'CAPITA' y la población 'Cápita'
@@ -213,12 +221,8 @@ class PoblacionRepository:
         for s in sexo:
             s["k"] = {"F": "Femenino", "M": "Masculino"}.get(s["k"].upper(), s["k"])
 
-        # Municipio (top 10 por población) con asignada / pendiente para la barra apilada;
-        # «n» = total, para que la tabla y el orden sigan iguales
-        por_mun = _q(f"""SELECT COALESCE(NULLIF(TRIM(municipio), ''), 'Sin dato') AS k, COUNT(*) AS n,
-                                COUNT(*) FILTER (WHERE {asig})     AS asignada,
-                                COUNT(*) FILTER (WHERE NOT {asig}) AS pendiente
-                         FROM {T} WHERE {where} GROUP BY 1 ORDER BY n DESC, k LIMIT 10""")
+        # (Se quitó «por_municipio» — top 10: los municipios salen de graficas_geo(), drill-down
+        #  departamento → municipio)
 
         # Prestadores (IPS) con MÁS población pendiente por asignar a una NT (top 10)
         por_pss = _q(f"""SELECT COALESCE(NULLIF(MAX(TRIM(razon_social)), ''), TRIM(cod_habilitacion)) AS k,
@@ -237,9 +241,43 @@ class PoblacionRepository:
             "por_curso_vida": por_cv,
             "por_sexo": sexo,
             "por_regimen": _dist("regimen"),
-            "por_municipio": por_mun,                  # top 10, con asignada / pendiente
             "por_prestador_pendiente": por_pss,        # top 10 por pendiente
         }
+
+    # ── Gráfica geográfica con drill-down (departamento → municipio) ──
+    def graficas_geo(self, f: dict) -> dict:
+        """Población susceptible agrupada por nivel geográfico, con asignada / pendiente:
+          · sin f['depto'] → un valor por DEPARTAMENTO;
+          · con f['depto'] → un valor por cada MUNICIPIO de ese departamento (todos, no un top).
+        Agrupa con la normalización del sistema (sin tildes ni mayúsculas: 'Nariño' = 'NARIÑO') y
+        muestra el nombre del catálogo único. Respeta año, prestador y régimen; el filtro de municipio
+        NO se aplica aquí (si no, la gráfica tendría una sola barra: el frontend lo resalta)."""
+        depto = f.get("depto") or None
+        base = {k: v for k, v in f.items() if k != "mun"}
+        w, params = self._where(base, "pendiente")
+        partes = w.split(" AND ", 1)          # quitar la condición de estado (la primera)
+        where = partes[1] if len(partes) > 1 else "1=1"
+        asig = "(user_asignado IS NOT NULL AND user_asignado <> '')"
+        col = "municipio" if depto else "departamento"
+        filas = self.db.execute(text(f"""
+            SELECT {sql_norm(col)} AS clave, MAX(TRIM({col})) AS nombre, COUNT(*) AS n,
+                   COUNT(*) FILTER (WHERE {asig})     AS asignada,
+                   COUNT(*) FILTER (WHERE NOT {asig}) AS pendiente
+            FROM {self.TABLA} WHERE {where} GROUP BY 1 ORDER BY n DESC, 1"""), params).mappings().all()
+        # Nombre del catálogo único (el mismo de los selectores); si no está, el valor tal cual
+        dep_cat = geo_catalogo.nombre_departamento(depto) if depto else None
+        datos = []
+        for r in filas:
+            if not r["clave"]:
+                k = "Sin dato"
+            elif depto:
+                k = geo_catalogo.nombre_municipio(dep_cat or depto, r["nombre"]) or r["nombre"]
+            else:
+                k = geo_catalogo.nombre_departamento(r["nombre"]) or r["nombre"]
+            datos.append({"k": k, "n": int(r["n"]), "asignada": int(r["asignada"]), "pendiente": int(r["pendiente"])})
+        return {"nivel": "municipio" if depto else "departamento",
+                "departamento": (dep_cat or depto) if depto else None,
+                "total": sum(d["n"] for d in datos), "data": datos}
 
     # ── Catálogos de filtros (distintos valores presentes en la población) ──
     def departamentos(self) -> list[str]:
@@ -266,7 +304,10 @@ class PoblacionRepository:
         sql = text(
             f"SELECT cod_habilitacion, MAX(razon_social) AS razon_social, "
             f"MAX(nit_prestador) AS nit, MAX(departamento) AS departamento, "
-            f"MAX(municipio) AS municipio, COUNT(*) AS total "
+            f"MAX(municipio) AS municipio, COUNT(*) AS total, "
+            # n_municipios: en cuántos municipios tiene población (Consulta Población solo
+            # completa Departamento/Municipio al elegir el prestador si es uno solo)
+            f"COUNT(DISTINCT {sql_norm('municipio')}) AS n_municipios "
             f"FROM {self.TABLA} WHERE {' AND '.join(cond)} "
             f"GROUP BY cod_habilitacion ORDER BY razon_social"
         )

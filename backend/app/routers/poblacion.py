@@ -56,6 +56,18 @@ def graficas(cod: str | None = None, depto: str | None = None, mun: str | None =
     return ok(PoblacionRepository(db).graficas(f))
 
 
+@router.get("/graficas/geo", dependencies=[Depends(require_permiso("graficas_poblacion", "ver"))])
+def graficas_geo(depto: str | None = None, cod: str | None = None, regimen: str | None = None,
+                 anio: int | None = None, db: Session = Depends(get_db)):
+    """Gráfica geográfica con drill-down: sin `depto` → población por DEPARTAMENTO; con `depto` →
+    población por MUNICIPIO de ese departamento. Cada barra: asignada / pendiente / total.
+    Respeta prestador, régimen y año (misma regla de año que el resto del módulo)."""
+    f = {"depto": depto, "cod": cod, "regimen": regimen, "anio": anio}
+    data = PoblacionRepository(db).graficas_geo(f)
+    nivel = f"municipios de {data['departamento']}" if data["nivel"] == "municipio" else "departamentos"
+    return ok(data, f"Población por {nivel}.")
+
+
 @router.get("/consulta", dependencies=[Depends(require_permiso("consulta_poblacion", "ver"))])
 def consulta(cod: str | None = None, depto: str | None = None, mun: str | None = None,
              regimen: str | None = None, id_carga: int | None = None,

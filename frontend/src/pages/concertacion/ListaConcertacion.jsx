@@ -40,7 +40,7 @@ const COLUMNAS = [
   { t: 'Fecha fin', w: 92 },
   { t: 'Costo Total', w: 112, cls: 'text-end' },
   { t: 'Estado', w: 158 },   // la etapa del ciclo queda oculta (se ve al pasar el mouse)
-  { t: 'Acciones', w: 258 },   // cabe [Revisar][Devolver][Asignar contrato] o [Revisar][Enviar a evaluación]
+  { t: 'Acciones', w: 258 },   // cabe [Revisar][Devolver][Contrato] o [Revisar][Evaluación]
 ];
 const ANCHO_TABLA = COLUMNAS.reduce((s, c) => s + c.w, 0);   // 1837 px
 
@@ -171,19 +171,24 @@ export default function ListaConcertacion() {
                     {/* Revisar la NT en la vista de Contrataciones (?origen=concertacion) */}
                     <button className="btn btn-xs btn-outline-secondary" title="Revisar" onClick={() => navigate(`/notas/${n.id}?origen=concertacion`)}>
                       <i className="fas fa-eye"></i></button>
-                    {/* Ciclo ② → ③: la NT «Concertada» (con contrato) pasa a Evaluación NT (se confirma antes) */}
+                    {/* Ciclo ② → ③: la NT «Concertada» pasa a Evaluación NT (se confirma antes).
+                        Solo con N.º Contrato: sin él, el botón queda deshabilitado (el backend también lo exige).
+                        El <span> lleva el tooltip, porque un botón deshabilitado no muestra el suyo. */}
                     {n.estado === 'CONCERTADA' && puede('concertacion', 'editar') && (
-                      <button className="btn btn-xs btn-primary" title="Pasar la NT a la etapa de Evaluación NT"
-                              onClick={() => setModal({ tipo: 'evaluacion', nt: n })}>
-                        <i className="fas fa-share-from-square me-1"></i>Enviar a evaluación</button>)}
-                    {/* Devolver / Asignar contrato: solo en «Concertación» (EDITABLE_EN.CONCERTACION) */}
+                      <span title={n.numero_contrato ? 'Pasar la NT a la etapa de Evaluación NT'
+                                                     : 'Primero asigne el N.º de contrato para pasarla a Evaluación'}>
+                        <button className="btn btn-xs btn-primary" disabled={!n.numero_contrato}
+                                onClick={() => setModal({ tipo: 'evaluacion', nt: n })}>
+                          <i className="fas fa-share-from-square me-1"></i>Evaluación</button>
+                      </span>)}
+                    {/* Devolver / Contrato: solo en «Concertación» (EDITABLE_EN.CONCERTACION) */}
                     {EDITABLE_EN.CONCERTACION.includes(n.estado) && (<>
                       <button className="btn btn-xs btn-outline-danger" title="Devolver con observaciones"
                               onClick={() => setModal({ tipo: 'devolver', nt: n })}>
                         <i className="fas fa-rotate-left me-1"></i>Devolver</button>
-                      <button className="btn btn-xs btn-success" title="Asignar contrato (aprobar)"
+                      <button className="btn btn-xs btn-success" title="Contrato: asignar número y vigencia (aprueba la NT)"
                               onClick={() => setModal({ tipo: 'contrato', nt: n })}>
-                        <i className="fas fa-file-contract me-1"></i>Asignar contrato</button>
+                        <i className="fas fa-file-contract me-1"></i>Contrato</button>
                     </>)}
                   </div>
                 </td>
@@ -206,7 +211,7 @@ export default function ListaConcertacion() {
   );
 }
 
-/* Confirmación de ENVIAR A EVALUACIÓN (ciclo ② Concertación → ③ Evaluación NT) */
+/* Confirmación de «Evaluación» (ciclo ② Concertación → ③ Evaluación NT); requiere N.º Contrato */
 function ModalEnviarEvaluacion({ nt, onCerrar, onHecho, onError }) {
   const [proc, setProc] = useState(false);
   async function confirmar() {
@@ -221,10 +226,10 @@ function ModalEnviarEvaluacion({ nt, onCerrar, onHecho, onError }) {
   return (
     <div className="modal-backdrop-sontec">
       <div className="modal-sontec" style={{ maxWidth: 520 }} role="dialog" aria-modal="true">
-        <div className="modal-sontec-head"><strong><i className="fas fa-share-from-square me-2"></i>Enviar a evaluación · {nt.codigo_nt}</strong>
+        <div className="modal-sontec-head"><strong><i className="fas fa-share-from-square me-2"></i>Evaluación · {nt.codigo_nt}</strong>
           <button className="btn-close" onClick={onCerrar} aria-label="Cerrar"></button></div>
         <div className="modal-sontec-body small">
-          <p className="mb-2">La NT pasará de <strong>Concertación</strong> a la etapa <strong>Evaluación NT</strong>,
+          <p className="mb-2">La NT (contrato <strong>{nt.numero_contrato}</strong>) pasará de <strong>Concertación</strong> a la etapa <strong>Evaluación NT</strong>,
             donde el rol Seguimiento evaluará su cumplimiento (programado frente a lo ejecutado en RIPS).</p>
           <div className="alert alert-warning py-2 mb-0">
             <i className="fas fa-lock me-1"></i>Desde ese momento Concertación ya no podrá modificarla.
@@ -232,8 +237,8 @@ function ModalEnviarEvaluacion({ nt, onCerrar, onHecho, onError }) {
         </div>
         <div className="modal-sontec-foot">
           <button className="btn btn-sm btn-secondary" onClick={onCerrar}>Cancelar</button>
-          <button className="btn btn-sm btn-primary" disabled={proc} onClick={confirmar}>
-            <i className="fas fa-share-from-square me-1"></i>{proc ? 'Enviando…' : 'Enviar a evaluación'}</button>
+          <button className="btn btn-sm btn-primary" disabled={proc || !nt.numero_contrato} onClick={confirmar}>
+            <i className="fas fa-share-from-square me-1"></i>{proc ? 'Enviando…' : 'Evaluación'}</button>
         </div>
       </div>
     </div>
@@ -300,7 +305,7 @@ function ModalContrato({ nt, onCerrar, onHecho, onError }) {
   return (
     <div className="modal-backdrop-sontec" onClick={onCerrar}>
       <div className="modal-sontec" onClick={e => e.stopPropagation()} style={{ maxWidth: 560 }}>
-        <div className="modal-sontec-head"><strong><i className="fas fa-file-contract me-2"></i>Asignar contrato · {nt.codigo_nt}</strong>
+        <div className="modal-sontec-head"><strong><i className="fas fa-file-contract me-2"></i>Contrato · {nt.codigo_nt}</strong>
           <button className="btn-close" onClick={onCerrar}></button></div>
         <div className="modal-sontec-body">
           {/* Advertencia explícita: acción irreversible */}

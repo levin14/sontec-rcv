@@ -10,16 +10,23 @@ class DashboardRepository:
     def _scalar(self, sql: str, params: dict | None = None) -> int:
         return int(self.db.execute(text(sql), params or {}).scalar() or 0)
 
+    # NT con contrato: ya salieron de concertación (Concertada, En evaluación, Evaluada) más los
+    # estados del flujo anterior. «Contratada» (CONTRATO_ASIGNADO) se unificó con CONCERTADA.
+    ESTADOS_CON_CONTRATO = ("CONCERTADA", "EN_EVALUACION", "EVALUADA", "ENVIADO_IPS", "LIQUIDADA")
+
     def totales_nt(self) -> dict:
-        total = self._scalar("SELECT COUNT(*) FROM notas_tecnicas")
-        # NT que ya salieron de concertación con contrato (Concertada, En evaluación, Evaluada)
-        # más los estados del flujo anterior. «Contratada» (CONTRATO_ASIGNADO) se unificó con CONCERTADA.
-        concertadas = self._scalar(
-            "SELECT COUNT(*) FROM notas_tecnicas WHERE estado IN "
-            "('CONCERTADA','EN_EVALUACION','EVALUADA','ENVIADO_IPS','LIQUIDADA')")
-        costo = self._scalar(
-            "SELECT COALESCE(SUM(valor_total_servicios + valor_total_medicamentos),0) FROM notas_tecnicas")
-        return {"total_nt": total, "nt_concertadas": concertadas, "costo_total": costo}
+        """Conteo de NT y su valor (servicios + medicamentos del período de cada NT), en UNA consulta:
+          · costo_total: todas las NT (incluye las que aún están en proyección o concertación);
+          · costo_contrato: solo las NT con contrato (lo efectivamente contratado)."""
+        r = self.db.execute(text("""
+            SELECT COUNT(*) AS total,
+                   COUNT(*) FILTER (WHERE estado = ANY(:con)) AS con_contrato,
+                   COALESCE(SUM(COALESCE(valor_total_servicios, 0) + COALESCE(valor_total_medicamentos, 0)), 0) AS costo,
+                   COALESCE(SUM(COALESCE(valor_total_servicios, 0) + COALESCE(valor_total_medicamentos, 0))
+                            FILTER (WHERE estado = ANY(:con)), 0) AS costo_contrato
+            FROM notas_tecnicas"""), {"con": list(self.ESTADOS_CON_CONTRATO)}).mappings().one()
+        return {"total_nt": int(r["total"]), "nt_concertadas": int(r["con_contrato"]),
+                "costo_total": int(r["costo"]), "costo_contrato": int(r["costo_contrato"])}
 
     def por_estado(self) -> list[dict]:
         rows = self.db.execute(text(

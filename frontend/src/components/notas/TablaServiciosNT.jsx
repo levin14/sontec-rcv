@@ -1,10 +1,12 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
-  listarServiciosNT, agregarServicioNT, editarServicioNT, eliminarServicioNT, catalogoServicios,
+  listarServiciosNT, agregarServicioNT, eliminarServicioNT, catalogoServicios, poblacionServicioNT,
 } from '../../api/notas';
+// Formulario ÚNICO de servicio (el mismo de «Nuevo servicio» de Modificar Tecnologías)
+import FormServicio, { AvisosForm } from '../FormServicio';
 import ModalAsignarTarifa from './ModalAsignarTarifa';
 // Cálculo ÚNICO de servicios (fórmulas de la plantilla NT_RCV)
-import { calcularServicio } from '../../utils/calculoServicio';
+import { calcularServicio, PCT_CUMPLIMIENTO_ANUAL } from '../../utils/calculoServicio';
 
 const cop = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
 // Números con el formato del resto de la tabla (separador de miles y decimales fijos)
@@ -31,83 +33,34 @@ const ANCHO_TOTAL = COLUMNAS.reduce((a, [, w]) => a + w, 0);
 const ANCHO_ACC = 104;   // columna de acciones (cuando la tabla es editable)
 
 /**
- * Tabla "Servicios y Tecnologías" de una NT (modo edición).
- * Permite agregar (desde catálogo), editar población/tarifa y eliminar; tras
- * cada cambio informa el resumen de costos al padre (onResumen).
+ * Tabla "Servicios y Tecnologías" COMPARTIDA (solo presentación): filtros + tabla con las columnas
+ * de la plantilla. La usan las TRES vistas para que se vean y se comporten igual:
+ *   · Nueva Nota Técnica RCV (servicios en memoria, aún sin guardar)       → FormNota
+ *   · Editar NT (Proyección) y Concertación (servicios guardados de la NT) → TablaServiciosNT
  *
- * enConcertacion (vista de Contrataciones): en lugar de "Agregar tecnología" se
- * muestra "Asignar tarifa", que aplica una tarifa a TODAS las filas con el mismo CUPS.
- *
- * periodo: meses con que se calculan las columnas (en Concertación, el período que se está
- *   simulando con «Calcular»); si no se indica, el período guardado de la NT.
- * onTotalPeriodo(total): valor de los servicios en ese período (Σ Costo total × período),
- *   calculado con la función única calcularServicio, para el resumen de costos.
+ * filas:    servicios { id, patologia, estadio, codigo_cups, descripcion, desc_agrupador, frec_gpc,
+ *           poblacion_esperada, tarifa, servicios_habilitados }
+ * calc:     columnas calculadas de cada fila con la función única (mismo orden que `filas`)
+ * periodo:  meses del período (para las frecuencias)
+ *           Tarifa y Pob.Esp. son SIEMPRE texto (solo lectura) en Nueva NT, Editar NT y
+ *           Concertación. En Concertación la tarifa se cambia con «Asignar tarifa» (modal).
+ * acciones(fila): botones de la columna «Acc.» (si no se indica, la columna no aparece)
+ * barra:    botones extra a la derecha de los filtros · cargando / vacio: estados de la tabla
  */
-export default function TablaServiciosNT({ idNt, editable = true, onResumen, enConcertacion = false,
-                                           periodo, onTotalPeriodo }) {
-  const [items, setItems] = useState([]);
-  const [cargando, setCargando] = useState(false);
-  const [error, setError] = useState('');
+export function TablaServicios({ filas, calc, periodo, acciones = null, barra = null,
+                                 cargando = false, vacio = 'Sin servicios.' }) {
   const [fPat, setFPat] = useState('');
   const [fEst, setFEst] = useState('');     // filtro por ESTADIO
   const [fCups, setFCups] = useState('');   // filtro por código CUPS
   const [fGpc, setFGpc] = useState('');     // filtro por Frec.GPC
   const [fQ, setFQ] = useState('');
-  const [modal, setModal] = useState(false);
-  const [tarifaCups, setTarifaCups] = useState(null);   // null | '' (elegir CUPS) | código CUPS preseleccionado
-  const [aviso, setAviso] = useState('');
-  const [periodoNt, setPeriodoNt] = useState(12);     // período guardado de la NT (lo envía el backend)
 
-  const cargar = useCallback(() => {
-    setCargando(true); setError('');
-    listarServiciosNT(idNt)
-      .then(r => {
-        if (r.success) {
-          setItems(r.data.items || []); setPeriodoNt(r.data.periodo_meses || 12); onResumen?.(r.data.resumen);
-        }
-        else setError(r.message || 'No se pudieron cargar los servicios.');
-      })
-      .catch(e => setError(e.response?.data?.message || e.message))
-      .finally(() => setCargando(false));
-  }, [idNt, onResumen]);
-  useEffect(() => { cargar(); }, [cargar]);
+  // Opciones de los filtros: valores presentes en los servicios
+  const estadios = ordenarEstadios(filas.map(s => s.estadio));
+  const frecuencias = [...new Set(filas.map(s => s.frec_gpc).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
 
-  async function guardarFila(it) {
-    const r = await editarServicioNT(idNt, it.id, {
-      poblacion_esperada: Math.round(it.poblacion_esperada || 0),
-      tarifa: Math.round(it.tarifa || 0),
-    });
-    if (r.success) { onResumen?.(r.data); cargar(); }
-  }
-  async function borrar(it) {
-    if (!window.confirm('¿Eliminar este servicio de la NT?')) return;
-    const r = await eliminarServicioNT(idNt, it.id);
-    if (r.success) { onResumen?.(r.data); cargar(); }
-  }
-  function setFila(i, campo, val) {
-    setItems(xs => { const c = [...xs]; c[i] = { ...c[i], [campo]: Math.max(0, Number(val) || 0) }; return c; });
-  }
-
-  // Columnas calculadas de cada fila con la función ÚNICA, para el período indicado (o el de la NT).
-  // Se recalculan al editar población o tarifa en la fila, o al cambiar el período en Concertación.
-  const periodoCalc = Number(periodo) || periodoNt;
-  const calc = useMemo(() => items.map(s => calcularServicio({
-    periodo: periodoCalc, periodicidad: s.frec_gpc, poblacion: s.poblacion_esperada,
-    tarifa: s.tarifa, serviciosHabilitados: s.servicios_habilitados,
-  })), [items, periodoCalc]);
-  const totalPeriodo = useMemo(() => calc.reduce((a, r) => a + r.valor_periodo, 0), [calc]);
-  useEffect(() => { if (items.length) onTotalPeriodo?.(totalPeriodo); }, [totalPeriodo, items.length, onTotalPeriodo]);
-
-  // Edición fila por fila (inputs de Pob.Esp. y Tarifa): solo en la vista de Proyección.
-  // En Concertación los valores se muestran como texto; la tarifa se cambia con "Asignar tarifa".
-  const enLinea = editable && !enConcertacion;
-
-  // Opciones de los filtros: valores presentes en los servicios de la NT
-  const estadios = ordenarEstadios(items.map(s => s.estadio));
-  const frecuencias = [...new Set(items.map(s => s.frec_gpc).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
-
-  // Filtro local de la tabla (patología, estadio, CUPS, Frec.GPC y búsqueda)
-  const vis = items.map((s, i) => ({ ...s, _i: i })).filter(s =>
+  // Filtro local (patología, estadio, CUPS, Frec.GPC y búsqueda); «MIXTOS» antiguo = MIXTO
+  const vis = filas.map((s, i) => ({ ...s, _i: i })).filter(s =>
     (!fPat || (s.patologia || '').toUpperCase().replace(/^MIXTOS$/, 'MIXTO') === fPat) &&
     (!fEst || (s.estadio || '') === fEst) &&
     (!fCups || (s.codigo_cups || '').toLowerCase().includes(fCups.trim().toLowerCase())) &&
@@ -115,6 +68,8 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
     (!fQ || (s.codigo_cups || '').toLowerCase().includes(fQ.toLowerCase())
          || (s.descripcion || '').toLowerCase().includes(fQ.toLowerCase())));
   const limpiar = () => { setFPat(''); setFEst(''); setFCups(''); setFGpc(''); setFQ(''); };
+  const conAcc = !!acciones;
+  const nCols = COLUMNAS.length + (conAcc ? 1 : 0);
 
   return (
     <div>
@@ -137,49 +92,31 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
         <input className="form-control form-control-sm" placeholder="🔍 CUPS o descripción…"
                style={{ maxWidth: 220 }} value={fQ} onChange={e => setFQ(e.target.value)} />
         <button className="btn btn-xs btn-outline-secondary" onClick={limpiar}>Limpiar</button>
-        {/* Contrataciones: "Asignar tarifa" (por CUPS). Proyección: "Agregar tecnología" */}
-        {editable && enConcertacion && (
-          <button className="btn btn-xs btn-primary" onClick={() => setTarifaCups('')}
-                  title="Asignar una tarifa a todas las filas con el mismo código CUPS">
-            <i className="fas fa-tags me-1"></i>Asignar tarifa
-          </button>)}
-        {editable && !enConcertacion && (
-          <button className="btn btn-xs btn-outline-info" onClick={() => setModal(true)}>
-            <i className="fas fa-plus me-1"></i>Agregar tecnología
-          </button>)}
+        {barra}
         <span className="ms-auto small text-muted">{vis.length} filas</span>
       </div>
-
-      {aviso && (
-        <div className="alert alert-success py-2 d-flex align-items-center">
-          <i className="fas fa-circle-check me-2"></i>{aviso}
-          <button className="btn-close ms-auto" style={{ fontSize: '.6rem' }} onClick={() => setAviso('')} aria-label="Cerrar"></button>
-        </div>)}
-      {error && <div className="alert alert-danger py-1 px-2" style={{ fontSize: '.76rem' }}>
-        <i className="fas fa-circle-exclamation me-1"></i>{error}</div>}
 
       {/* Tabla ESTABLE al filtrar: table-layout fijo con anchos por columna (<colgroup>) y
           contenedor de alto fijo. Así no cambia de ancho, de alto ni "salta" según las filas visibles. */}
       <div className="tbl-scroll" style={{ height: 460 }}>
-        <table className="table table-hover s-tbl tabla-fija mb-0" style={{ width: ANCHO_TOTAL + (editable ? ANCHO_ACC : 0) }}>
+        <table className="table table-hover s-tbl tabla-fija mb-0" style={{ width: ANCHO_TOTAL + (conAcc ? ANCHO_ACC : 0) }}>
           <colgroup>
             {COLUMNAS.map(([, w], i) => <col key={i} style={{ width: w }} />)}
-            {editable && <col style={{ width: ANCHO_ACC }} />}
+            {conAcc && <col style={{ width: ANCHO_ACC }} />}
           </colgroup>
           <thead><tr>
             {COLUMNAS.map(([t, , cls], i) => <th key={i} className={cls}>{t}</th>)}
-            {editable && <th>Acc.</th>}
+            {conAcc && <th>Acc.</th>}
           </tr></thead>
           <tbody>
-            {cargando && <tr><td colSpan={editable ? 14 : 13} className="text-center py-3 text-muted">Cargando…</td></tr>}
+            {cargando && <tr><td colSpan={nCols} className="text-center py-3 text-muted">Cargando…</td></tr>}
             {!cargando && vis.length === 0 && (
-              <tr><td colSpan={editable ? 14 : 13} className="text-center py-4 text-muted">
-                {items.length > 0 ? 'Ningún servicio coincide con los filtros.'
-                  : enConcertacion ? 'Sin servicios.' : 'Sin servicios. Usa “Agregar tecnología”.'}</td></tr>)}
+              <tr><td colSpan={nCols} className="text-center py-4 text-muted">
+                {filas.length > 0 ? 'Ningún servicio coincide con los filtros.' : vacio}</td></tr>)}
             {vis.map(s => {
               const bc = s.patologia === 'DM' ? '#2980b9' : s.patologia === 'HTA' ? '#c0392b' : '#8e44ad';
               // Columnas de la plantilla calculadas con la función única (H, I, K, L y N)
-              const r = calc[s._i];
+              const r = calc[s._i] || {};
               return (
                 <tr key={s.id}>
                   <td><span className="badge" style={{ background: bc }}>{s.patologia}</span></td>
@@ -191,42 +128,125 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
                   <td><span className="badge bg-light text-dark border" style={{ fontSize: '.64rem' }}>{s.frec_gpc || '—'}</span></td>
                   <td className="text-end tabular">{num(r.frec_anual, 2)}</td>
                   <td className="text-end tabular">{num(r.frec_mensual, 4)}</td>
-                  {/* Pob.Esp.: texto en Concertación; campo editable solo en Proyección */}
-                  <td className="text-end tabular">{enLinea
-                    ? <input type="number" min={0} value={s.poblacion_esperada}
-                             onChange={e => setFila(s._i, 'poblacion_esperada', e.target.value)} />
-                    : num(s.poblacion_esperada, 0)}</td>
+                  {/* Pob.Esp.: SIEMPRE solo lectura (valor calculado por patología/estadio) */}
+                  <td className="text-end tabular" title="Población esperada (calculada)">{num(s.poblacion_esperada, 0)}</td>
                   <td className="text-end tabular">{num(r.cumplimiento_anual, 2)}</td>
                   <td className="text-end tabular">{num(r.cumplimiento_mensual, 4)}</td>
-                  {/* Tarifa: texto en Concertación (se cambia con "Asignar tarifa"); campo solo en Proyección */}
-                  <td className="text-end tabular">{enLinea
-                    ? <input type="number" min={0} value={s.tarifa}
-                             onChange={e => setFila(s._i, 'tarifa', e.target.value)} />
-                    : cop(s.tarifa)}</td>
-                  <td className="text-end tabular" style={{ fontWeight: 600, color: '#155724' }}
-                      title={`Valor en ${periodoCalc} mes(es): ${cop(r.valor_periodo)}`}>{cop(r.costo_total)}</td>
-                  {editable && (
-                    <td className="text-nowrap">
-                      {/* Contrataciones: asignar tarifa tomando el CUPS de esta fila */}
-                      {enConcertacion && (
-                        <button className="btn btn-xs btn-outline-primary me-1" title={`Asignar tarifa a todas las filas del CUPS ${s.codigo_cups}`}
-                                onClick={() => setTarifaCups(s.codigo_cups)}>
-                          <i className="fas fa-tags"></i></button>)}
-                      {/* Guardar fila: solo donde hay campos editables (Proyección) */}
-                      {enLinea && (
-                        <button className="btn btn-xs btn-outline-success me-1" title="Guardar" onClick={() => guardarFila(s)}>
-                          <i className="fas fa-floppy-disk"></i></button>)}
-                      <button className="btn btn-xs btn-outline-danger" title="Eliminar" onClick={() => borrar(s)}>
-                        <i className="fas fa-trash"></i></button>
-                    </td>)}
+                  {/* Tarifa: solo lectura (texto) en todos los módulos */}
+                  <td className="text-end tabular">{cop(s.tarifa)}</td>
+                  <td className="text-end tabular" style={{ fontWeight: 600, color: r.costo_total > 0 ? '#155724' : '#6c757d' }}
+                      title="Tarifa × Cum.Me. × Servicios habilitados (suma al total de la NT)">{cop(r.costo_total)}</td>
+                  {conAcc && <td className="text-nowrap">{acciones(s)}</td>}
                 </tr>);
             })}
           </tbody>
         </table>
       </div>
+    </div>
+  );
+}
 
-      {modal && <ModalAgregarServicio idNt={idNt} onCerrar={() => setModal(false)}
-                   onAgregado={(res) => { setModal(false); onResumen?.(res); cargar(); }} />}
+/**
+ * Tabla "Servicios y Tecnologías" de una NT (modo edición).
+ * Permite agregar (desde catálogo) y eliminar; tras cada cambio informa el resumen de
+ * costos al padre (onResumen). Tarifa y Pob.Esp. son SOLO LECTURA (texto), igual que en
+ * Nueva NT RCV y Concertación; en Concertación la tarifa se cambia con "Asignar tarifa".
+ *
+ * enConcertacion (vista de Contrataciones): en lugar de "Agregar tecnología" se
+ * muestra "Asignar tarifa", que aplica una tarifa a TODAS las filas con el mismo CUPS.
+ *
+ * periodo: meses con que se calculan las columnas (en Concertación, el período que se está
+ *   simulando con «Calcular»); si no se indica, el período guardado de la NT.
+ * onTotalServicios(total): total de servicios de la NT = Σ «Costo total» de las filas (como el
+ *   =SUM(N…) del Excel), con la función única calcularServicio, para el Resumen NT.
+ */
+export default function TablaServiciosNT({ idNt, editable = true, onResumen, enConcertacion = false,
+                                           periodo, onTotalServicios }) {
+  const [items, setItems] = useState([]);
+  const [cargando, setCargando] = useState(false);
+  const [error, setError] = useState('');
+  const [modal, setModal] = useState(false);
+  const [tarifaCups, setTarifaCups] = useState(null);   // null | '' (elegir CUPS) | código CUPS preseleccionado
+  const [aviso, setAviso] = useState('');
+  const [periodoNt, setPeriodoNt] = useState(12);     // período guardado de la NT (lo envía el backend)
+
+  const cargar = useCallback(() => {
+    setCargando(true); setError('');
+    listarServiciosNT(idNt)
+      .then(r => {
+        if (r.success) {
+          setItems(r.data.items || []); setPeriodoNt(r.data.periodo_meses || 12); onResumen?.(r.data.resumen);
+        }
+        else setError(r.message || 'No se pudieron cargar los servicios.');
+      })
+      .catch(e => setError(e.response?.data?.message || e.message))
+      .finally(() => setCargando(false));
+  }, [idNt, onResumen]);
+  useEffect(() => { cargar(); }, [cargar]);
+
+  // (Se quitaron guardarFila y setFila: ya no hay edición en línea de la tarifa en Editar NT)
+  async function borrar(it) {
+    if (!window.confirm('¿Eliminar este servicio de la NT?')) return;
+    const r = await eliminarServicioNT(idNt, it.id);
+    if (r.success) { onResumen?.(r.data); cargar(); }
+  }
+  // Columnas calculadas de cada fila con la función ÚNICA, con la tarifa y la Pob.Esp. guardadas
+  // (las que se muestran), para el período indicado (o el de la NT). Se recalculan al recargar las
+  // filas (agregar, eliminar, asignar tarifa) o al cambiar el período en Concertación.
+  const periodoCalc = Number(periodo) || periodoNt;
+  const calc = useMemo(() => items.map(s => calcularServicio({
+    periodo: periodoCalc, periodicidad: s.frec_gpc, poblacion: s.poblacion_esperada,
+    tarifa: s.tarifa, serviciosHabilitados: s.servicios_habilitados,
+  })), [items, periodoCalc]);
+  // Σ Costo total de las filas = total de servicios de la NT (cuadra con la columna)
+  const totalServicios = useMemo(() => calc.reduce((a, r) => a + r.costo_total, 0), [calc]);
+  useEffect(() => { if (items.length) onTotalServicios?.(totalServicios); }, [totalServicios, items.length, onTotalServicios]);
+
+  // Sin edición en línea (igual que Nueva NT RCV y Concertación): Tarifa y Pob.Esp. son texto.
+  // Pob.Esp. es calculada (población según patología/estadio); la tarifa solo se cambia en
+  // Concertación con "Asignar tarifa".
+
+  return (
+    <div>
+      {aviso && (
+        <div className="alert alert-success py-2 d-flex align-items-center">
+          <i className="fas fa-circle-check me-2"></i>{aviso}
+          <button className="btn-close ms-auto" style={{ fontSize: '.6rem' }} onClick={() => setAviso('')} aria-label="Cerrar"></button>
+        </div>)}
+      {error && <div className="alert alert-danger py-1 px-2" style={{ fontSize: '.76rem' }}>
+        <i className="fas fa-circle-exclamation me-1"></i>{error}</div>}
+
+      <TablaServicios
+        filas={items} calc={calc} periodo={periodoCalc} cargando={cargando}
+        vacio={enConcertacion ? 'Sin servicios.' : 'Sin servicios. Usa “Agregar tecnología”.'}
+        barra={<>
+          {/* Contrataciones: "Asignar tarifa" (por CUPS). Proyección: "Agregar tecnología" */}
+          {editable && enConcertacion && (
+            <button className="btn btn-xs btn-primary" onClick={() => setTarifaCups('')}
+                    title="Asignar una tarifa a todas las filas con el mismo código CUPS">
+              <i className="fas fa-tags me-1"></i>Asignar tarifa
+            </button>)}
+          {editable && !enConcertacion && (
+            <button className="btn btn-xs btn-outline-info" onClick={() => setModal(true)}>
+              <i className="fas fa-plus me-1"></i>Agregar tecnología
+            </button>)}
+        </>}
+        acciones={editable ? (s) => (<>
+          {/* Contrataciones: asignar tarifa tomando el CUPS de esta fila */}
+          {enConcertacion && (
+            <button className="btn btn-xs btn-outline-primary me-1" title={`Asignar tarifa a todas las filas del CUPS ${s.codigo_cups}`}
+                    onClick={() => setTarifaCups(s.codigo_cups)}>
+              <i className="fas fa-tags"></i></button>)}
+          {/* (Se quitó «Guardar» de la fila: ya no hay campos editables en la tabla) */}
+          <button className="btn btn-xs btn-outline-danger" title="Eliminar" onClick={() => borrar(s)}>
+            <i className="fas fa-trash"></i></button>
+        </>) : null} />
+
+      {/* El modal queda abierto tras agregar (mensaje de éxito dentro del formulario); la tabla de
+          fondo se recarga. idsEnNT: servicios que ya están en la NT (no se pueden repetir). */}
+      {modal && <ModalAgregarServicio idNt={idNt} periodo={periodoNt}
+                   idsEnNT={items.map(i => i.id_catalogo)} onCerrar={() => setModal(false)}
+                   onAgregado={(res) => { onResumen?.(res); cargar(); }} />}
       {tarifaCups !== null && (
         <ModalAsignarTarifa idNt={idNt} items={items} periodo={periodoCalc} cupsInicial={tarifaCups} onCerrar={() => setTarifaCups(null)}
           onAsignado={(r) => {
@@ -238,70 +258,118 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
 }
 
 /** Modal para agregar un servicio desde el catálogo nt_cv_catalogo_servicios. */
-function ModalAgregarServicio({ idNt, onCerrar, onAgregado }) {
-  const [cat, setCat] = useState([]);
-  const [sel, setSel] = useState('');
-  const [pob, setPob] = useState(0);
-  const [tarifa, setTarifa] = useState('');
-  const [q, setQ] = useState('');
+/**
+ * «Agregar Servicio / Tecnología» (Editar NT): MISMO formulario que «Nuevo servicio» de Modificar
+ * Tecnologías (FormServicio: campos, orden, cálculo y diseño). Diferencia: el destino. Aquí se ELIGE
+ * un servicio del catálogo (Patología → Estadio → CUPS) y se agrega a ESTA NT; el resto de campos
+ * vienen del catálogo y son de solo lectura (igual que en la tabla: la tarifa no se edita en la NT).
+ * Pob.Esp. (J) = población de la NT con esa patología y estadio (misma regla que Nueva NT), y el
+ * período es el de la NT. El cálculo usa la función única calcularServicio.
+ */
+function ModalAgregarServicio({ idNt, periodo, idsEnNT, onCerrar, onAgregado }) {
+  const [pat, setPat] = useState('DM');
+  const [est, setEst] = useState('1y2');
+  const [opciones, setOpciones] = useState([]);     // servicios activos del catálogo con esa patología/estadio
+  const [idSel, setIdSel] = useState('');
+  const [pob, setPob] = useState(null);             // { poblacion_esperada, tarifa, ya_en_nt } del backend
+  const [agregados, setAgregados] = useState([]);   // agregados en esta apertura del formulario
+  const [msg, setMsg] = useState('');
+  const [exito, setExito] = useState('');
   const [guardando, setGuardando] = useState(false);
 
+  // Catálogo filtrado por patología y estadio (todos los activos: antes se cargaban solo 300 de 564)
   useEffect(() => {
-    catalogoServicios({ q: q || undefined, por_pagina: 300 }).then(r => r.success && setCat(r.data.data));
-  }, [q]);
+    let vigente = true;
+    setOpciones([]); setIdSel(''); setPob(null);
+    catalogoServicios({ patologia: pat, estadio: est, activo: '1', por_pagina: 500 })
+      .then(r => { if (vigente && r.success) setOpciones(r.data.data || []); })
+      .catch(e => vigente && setMsg(e.response?.data?.message || e.message));
+    return () => { vigente = false; };
+  }, [pat, est]);
 
-  const elegido = cat.find(c => String(c.id) === String(sel));
-  useEffect(() => { if (elegido) setTarifa(elegido.tarifa_referencia ?? 0); }, [sel]); // eslint-disable-line
+  // Al elegir el servicio: Pob.Esp. calculada con la población de la NT (backend, regla única)
+  useEffect(() => {
+    if (!idSel) { setPob(null); return; }
+    let vigente = true;
+    poblacionServicioNT(idNt, idSel)
+      .then(r => { if (vigente) { if (r.success) setPob(r.data); else setMsg(r.message); } })
+      .catch(e => vigente && setMsg(e.response?.data?.message || e.message));
+    return () => { vigente = false; };
+  }, [idNt, idSel]);
 
-  async function agregar() {
-    if (!sel) return;
-    setGuardando(true);
+  const enNT = new Set([...(idsEnNT || []), ...agregados].map(Number));
+  const elegido = opciones.find(o => String(o.id) === String(idSel));
+  // Lo que muestra el formulario: el servicio del catálogo elegido (o solo patología/estadio)
+  const servicio = elegido || { patologia: pat, estadio: est };
+  const yaEnNT = !!elegido && enNT.has(Number(elegido.id));
+
+  // Patología / Estadio: filtran el catálogo; los demás campos son de solo lectura
+  function onCampo(k, v) {
+    setMsg(''); setExito('');
+    if (k === 'patologia') setPat(v);
+    if (k === 'estadio') setEst(v);
+  }
+  function onCups(id) { setMsg(''); setExito(''); setIdSel(id); }
+
+  // Validaciones (mismo estilo que el catálogo): obligatorios y que no esté ya en la NT
+  function validar() {
+    const faltan = [['patologia', 'Patología', pat], ['estadio', 'Estadio', est], ['cups', 'CUPS', idSel]]
+      .filter(([, , v]) => !String(v || '').trim()).map(([, t]) => t);
+    if (faltan.length) return `Complete: ${faltan.join(', ')}.`;
+    if (yaEnNT) return `El servicio ${elegido.codigo_cups} ya está en esta NT.`;
+    if (!pob) return 'Espere el cálculo de la población esperada.';
+    return '';
+  }
+
+  async function guardar() {
+    const err = validar();
+    if (err) { setMsg(err); return; }
+    setMsg(''); setExito(''); setGuardando(true);
     try {
-      const r = await agregarServicioNT(idNt, {
-        id_catalogo: Number(sel), poblacion_esperada: Math.round(pob || 0),
-        tarifa: tarifa === '' ? undefined : Math.round(tarifa),
-      });
-      if (r.success) onAgregado(r.data);
-    } finally { setGuardando(false); }
+      // Sin población ni tarifa: el backend usa la Pob.Esp. calculada y la tarifa del catálogo
+      const r = await agregarServicioNT(idNt, { id_catalogo: Number(idSel) });
+      if (r.success) {
+        setAgregados(a => [...a, Number(idSel)]);
+        setExito(`Servicio ${elegido.codigo_cups} agregado a la NT.`);   // dentro del formulario
+        onAgregado(r.data);                                               // recarga la tabla de fondo
+      } else setMsg(r.message);
+    } catch (e) { setMsg(e.response?.data?.message || e.message); }
+    finally { setGuardando(false); }
+  }
+
+  // No se cierra al hacer clic afuera; si eligió un servicio sin agregarlo, pide confirmación
+  function cerrar() {
+    if (idSel && !yaEnNT && !window.confirm('Hay cambios sin guardar. ¿Cerrar y descartarlos?')) return;
+    onCerrar();
   }
 
   return (
-    <div className="modal-backdrop-sontec" onClick={onCerrar}>
-      <div className="modal-sontec" onClick={e => e.stopPropagation()} style={{ maxWidth: 680 }}>
+    <div className="modal-backdrop-sontec">
+      <div className="modal-sontec" style={{ maxWidth: 780 }} role="dialog" aria-modal="true">
         <div className="modal-sontec-head">
-          <strong><i className="fas fa-stethoscope me-2"></i>Agregar Servicio / Tecnología</strong>
-          <button className="btn-close" onClick={onCerrar}></button>
+          <div style={{ minWidth: 0 }}>
+            <strong><i className="fas fa-stethoscope me-2"></i>Agregar Servicio / Tecnología</strong>
+            {elegido && <div className="text-muted mt-1" style={{ fontSize: '.8rem' }}>
+              <code>{elegido.codigo_cups}</code> · ID catálogo {elegido.id}</div>}
+          </div>
+          <button className="btn-close" onClick={cerrar} aria-label="Cerrar"></button>
         </div>
         <div className="modal-sontec-body">
-          <label className="form-label-xs">Buscar en el catálogo</label>
-          <input className="form-control form-control-sm mb-2" placeholder="🔍 CUPS o descripción…"
-                 value={q} onChange={e => setQ(e.target.value)} />
-          <label className="form-label-xs">Servicio / Tecnología</label>
-          <select className="form-select form-select-sm mb-2" value={sel} onChange={e => setSel(e.target.value)}>
-            <option value="">— Seleccionar del catálogo —</option>
-            {cat.map(c => (
-              <option key={c.id} value={c.id}>
-                {c.patologia} · {c.estadio} · {c.codigo_cups} — {c.descripcion}
-              </option>))}
-          </select>
-          <div className="row g-2">
-            <div className="col">
-              <label className="form-label-xs">Población esperada</label>
-              <input type="number" min={0} className="form-control form-control-sm"
-                     value={pob} onChange={e => setPob(e.target.value)} />
-            </div>
-            <div className="col">
-              <label className="form-label-xs">Tarifa (COP)</label>
-              <input type="number" min={0} className="form-control form-control-sm"
-                     value={tarifa} onChange={e => setTarifa(e.target.value)} />
-            </div>
-          </div>
+          <AvisosForm exito={exito} onCerrarExito={() => setExito('')} error={msg} />
+          <FormServicio
+            servicio={servicio} onCampo={onCampo} editables={['patologia', 'estadio']} mostrarEstado={false}
+            cups={{
+              valor: idSel, onChange: onCups,
+              opciones: opciones.map(o => ({ ...o, deshabilitado: enNT.has(Number(o.id)),
+                                              nota: enNT.has(Number(o.id)) ? 'ya en la NT' : '' })),
+            }}
+            sim={{ periodo, poblacion: pob ? pob.poblacion_esperada : null, pct: PCT_CUMPLIMIENTO_ANUAL }}
+            ayudaPoblacion="Población de la NT con esta patología y estadio (misma regla que Nueva NT)" />
         </div>
         <div className="modal-sontec-foot">
-          <button className="btn btn-sm btn-secondary" onClick={onCerrar}>Cancelar</button>
-          <button className="btn btn-sm btn-success" disabled={!sel || guardando} onClick={agregar}>
-            <i className="fas fa-check me-1"></i>Agregar
-          </button>
+          <button className="btn btn-sm btn-secondary" onClick={cerrar}>Cancelar</button>
+          <button className="btn btn-sm btn-success" onClick={guardar} disabled={guardando || yaEnNT}>
+            <i className={`fas ${guardando ? 'fa-spinner fa-spin' : 'fa-floppy-disk'} me-1`}></i>Guardar</button>
         </div>
       </div>
     </div>

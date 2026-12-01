@@ -12,7 +12,9 @@ from app.core.responses import ErrorNegocio
 from app.repositories.nota_items_repository import NotaItemsRepository
 from app.repositories.nota_tecnica_repository import NotaTecnicaRepository
 from app.services import auditoria_service, geo_catalogo
-from app.services.calculo_servicio import calcular_servicio
+from app.services.calculo_servicio import calcular_medicamento, calcular_servicio
+# Regla única de Pob.Esp. por servicio (patología + estadio), la misma de Nueva NT
+from app.services.nota_tecnica_service import poblacion_por_servicio
 
 
 class NotaItemsService:
@@ -46,6 +48,9 @@ class NotaItemsService:
         medicamentos = self.repo.listar_medicamentos(id_nt)
         for m in medicamentos:
             m["costo_anual"] = int(m.get("costo_anual") or 0)
+            # Costo mensual (M = Tot.Mes × costo unitario): lo que suma al valor de la NT, como el Excel
+            m["costo_mensual"] = calcular_medicamento(m.get("poblacion"), m.get("frec_mensual"),
+                                                      m.get("costo_unitario"))["costo_mensual"]
         svc = int(det.get("valor_total_servicios") or 0)
         med = int(det.get("valor_total_medicamentos") or 0)
         return {
@@ -107,11 +112,33 @@ class NotaItemsService:
         return {"items": self._servicios_calculados(id_nt), "resumen": self._resumen(id_nt),
                 "periodo_meses": self.repo.periodo_nt(id_nt)}
 
-    def agregar_servicio(self, id_nt: int, id_cat: int, pob: int, tarifa: int | None) -> dict:
-        self._nt_en_proyeccion(id_nt, "agregar servicios")
+    def _catalogo_o_422(self, id_cat: int) -> dict:
         cat = self.repo.catalogo_servicio(id_cat)
         if not cat:
             raise ErrorNegocio("El servicio del catálogo no existe o está inactivo.", 422)
+        return cat
+
+    def poblacion_servicio(self, id_nt: int, id_cat: int) -> dict:
+        """Formulario «Agregar Servicio / Tecnología» (Editar NT): Pob.Esp. que tendría ese servicio
+        con la población de la NT (misma regla que Nueva NT), su tarifa de referencia y si ya está."""
+        self._nt_o_404(id_nt)
+        cat = self._catalogo_o_422(id_cat)
+        return {"id_catalogo": id_cat,
+                "poblacion_esperada": poblacion_por_servicio(self.repo.filas_poblacion_nt(id_nt), cat),
+                "tarifa": int(cat["tarifa_referencia"] or 0),
+                "ya_en_nt": self.repo.catalogo_en_nt(id_nt, id_cat)}
+
+    def agregar_servicio(self, id_nt: int, id_cat: int, pob: int | None, tarifa: int | None) -> dict:
+        """Agrega un servicio del catálogo a ESTA NT. Sin población → se calcula con la población de
+        la NT (como en Nueva NT); sin tarifa → la de referencia del catálogo. Si ya está → 409
+        (antes se sobrescribía en silencio su población y tarifa)."""
+        self._nt_en_proyeccion(id_nt, "agregar servicios")
+        cat = self._catalogo_o_422(id_cat)
+        if self.repo.catalogo_en_nt(id_nt, id_cat):
+            raise ErrorNegocio(f"El servicio {cat['codigo_cups']} ({cat['patologia']} · estadio "
+                               f"{cat['estadio']}) ya está en esta NT.", 409)
+        if pob is None:
+            pob = poblacion_por_servicio(self.repo.filas_poblacion_nt(id_nt), cat)
         tar = int(tarifa) if tarifa is not None else int(cat["tarifa_referencia"] or 0)
         self.repo.agregar_servicio(id_nt, id_cat, max(0, int(pob or 0)), max(0, tar),
                                    cat["frec_anual"], cat["frec_mensual"])
@@ -160,6 +187,9 @@ class NotaItemsService:
         filas = self.repo.listar_medicamentos(id_nt)
         for m in filas:
             m["costo_anual"] = int(m.get("costo_anual") or 0)
+            # Costo mensual (M = Tot.Mes × costo unitario): lo que suma al valor de la NT, como el Excel
+            m["costo_mensual"] = calcular_medicamento(m.get("poblacion"), m.get("frec_mensual"),
+                                                      m.get("costo_unitario"))["costo_mensual"]
         return {"items": filas, "resumen": self._resumen(id_nt)}
 
     def agregar_medicamento(self, id_nt: int, id_cat: int, pob: int, cu: int | None) -> dict:

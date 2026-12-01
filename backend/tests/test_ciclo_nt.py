@@ -182,6 +182,26 @@ def test_ciclo_completo_hasta_evaluacion(client, db, h_admin, poblacion_pgp):
     assert [h["estado"] for h in s["hitos"]][:4] == ["completado", "completado", "completado", "actual"]
 
 
+def test_evaluacion_exige_numero_de_contrato(client, db, h_admin, poblacion_pgp):
+    """«Asignar contrato» admite el número vacío, pero sin N.º Contrato la NT no puede pasar a
+    Evaluación (422) y sigue «Concertada»; con el número registrado, sí pasa (y queda en auditoría)."""
+    id_nt = assert_estandar(_generar(client, h_admin), 200)["data"]["id"]
+    assert_estandar(client.post(f"/api/notas/{id_nt}/enviar-concertacion", headers=h_admin), 200)
+    assert_estandar(client.post(f"/api/notas/{id_nt}/asignar-contrato", headers=h_admin,
+                                json={"numero_contrato": "  ", "fecha_inicio": "2027-01-01",
+                                      "fecha_fin": "2027-12-31"}), 200)
+    assert _estado(db, id_nt) == "CONCERTADA"
+    r = assert_estandar(client.post(f"/api/notas/{id_nt}/enviar-evaluacion", headers=h_admin), 422)
+    assert "no tiene N.º de contrato" in r["message"]
+    assert _estado(db, id_nt) == "CONCERTADA"
+    # Se registra el número de contrato → ahora sí pasa a Evaluación
+    db.execute(text("UPDATE nt_cv_datos_basicos SET numero_contrato = 'QA-EV-1' WHERE id_nota_tecnica = :i"), {"i": id_nt})
+    assert_estandar(client.post(f"/api/notas/{id_nt}/enviar-evaluacion", headers=h_admin), 200)
+    assert _estado(db, id_nt) == "EN_EVALUACION"
+    assert db.execute(text("SELECT COUNT(*) FROM auditoria_log WHERE tabla = 'notas_tecnicas' AND id_registro = :i "
+                           "AND despues->>'estado' = 'EN_EVALUACION'"), {"i": id_nt}).scalar() >= 1
+
+
 def test_devolver_exige_observaciones_y_vuelve_a_proyeccion(client, db, h_admin, poblacion_pgp):
     id_nt = assert_estandar(_generar(client, h_admin), 200)["data"]["id"]
     client.post(f"/api/notas/{id_nt}/enviar-concertacion", headers=h_admin)

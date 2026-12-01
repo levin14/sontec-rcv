@@ -5,20 +5,17 @@ import {
 } from '../../api/catalogos';
 import { useAuth } from '../../context/AuthContext';
 import TotalFilas from '../../components/TotalFilas';
-import CampoLectura from '../../components/CampoLectura';
+// Formulario ÚNICO de servicio (también lo usa «Agregar Servicio / Tecnología» de Editar NT) y
+// sus constantes compartidas (formatos, patologías, estadios, agrupadores)
+import FormServicio, {
+  AvisosForm, fmtCOP, fmtFrec, PATOLOGIAS, ESTADIOS, AGRUPADORES,
+} from '../../components/FormServicio';
 // Cálculo ÚNICO de servicios (fórmulas de la plantilla NT_RCV)
 import {
-  calcularServicio, frecuenciasReferencia, PERIODICIDADES, PCT_CUMPLIMIENTO_ANUAL,
-  ETIQUETA_PERIODICIDAD, esUnicaVez, normalizarPeriodicidad,
+  frecuenciasReferencia, PCT_CUMPLIMIENTO_ANUAL, ETIQUETA_PERIODICIDAD, normalizarPeriodicidad,
 } from '../../utils/calculoServicio';
 
-const fmtCOP = (n) => '$' + Math.round(Number(n) || 0).toLocaleString('es-CO');
-// Frecuencias: sin ceros de relleno ("4" en vez de "4.0000"), hasta 6 decimales
-const fmtFrec = (n) => Number(n || 0).toLocaleString('es-CO', { maximumFractionDigits: 6 });
 const POR_PAGINA = 25;
-// El catálogo guarda «MIXTO» (la BD solo admite ese valor)
-const PATOLOGIAS = ['DM', 'HTA', 'MIXTO'];
-const ESTADIOS = ['1y2', '2', '3A', '3B', '4', '5', 'SIN ESTADIO'];
 // Color por patología (mismo criterio en todo SONTEC: identidad, no estado)
 const COLOR_PAT = { DM: 'bg-info text-dark', HTA: 'bg-danger', MIXTO: 'bg-primary', MIXTOS: 'bg-primary' };
 
@@ -27,13 +24,6 @@ const svcVacio = {
   agrupador: '', desc_agrupador: '', frec_gpc: 'ANUAL', frec_anual: 1, frec_mensual: 0.083333,
   tarifa_referencia: 0, activo: true,
 };
-// Agrupadores de servicios (columna F de la plantilla) con su código de capítulo CUPS: al elegir
-// la descripción se guarda también el código, para que nunca queden desalineados.
-const AGRUPADORES = [
-  { codigo: '89', nombre: 'CONSULTA, MEDICIONES ANATÓMICAS, FISIOLÓGICAS, EXÁMENES MANUALES Y ANATOMOPATOLÓGICOS' },
-  { codigo: '88', nombre: 'IMAGENOLOGÍA CON OTRAS TÉCNICAS NO RADIOLÓGICAS' },
-  { codigo: '90', nombre: 'LABORATORIO CLÍNICO' },
-];
 // Campos del formulario que se pueden igualar en todos los registros del mismo CUPS
 // (columna = la que se compara en el resumen del backend; ver = cómo se muestra el valor nuevo)
 const CAMPOS_CUPS = {
@@ -372,12 +362,7 @@ export default function Catalogos() {
             </div>
             <div className="modal-sontec-body">
               {/* Confirmación de guardado arriba de los campos: visible sin cerrar el formulario */}
-              {exitoModal && (
-                <div className="alert alert-success py-2 d-flex align-items-center" role="status">
-                  <i className="fas fa-circle-check me-2"></i>{exitoModal}
-                  <button className="btn-close ms-auto" style={{ fontSize: '.6rem' }} onClick={() => setExitoModal('')} aria-label="Cerrar"></button>
-                </div>)}
-              {msg && <div className="alert alert-danger py-2"><i className="fas fa-triangle-exclamation me-2"></i>{msg}</div>}
+              <AvisosForm exito={exitoModal} onCerrarExito={() => setExitoModal('')} error={msg} />
               {modal.en_uso > 0 && (
                 <div className="alert alert-info py-2" style={{ fontSize: '.78rem' }}>
                   <i className="fas fa-circle-info me-2"></i>
@@ -385,98 +370,9 @@ export default function Catalogos() {
                   las NT ya creadas conservan su tarifa y frecuencias.
                 </div>)}
               {svc ? (
-                <>
-                  <div className="sec-label mt-0">Identificación</div>
-                  <div className="row g-2">
-                    <div className="col-md-3"><label className="form-label-xs">Patología *</label>
-                      <select className="form-select form-select-sm" value={modal.patologia} onChange={e => set('patologia', e.target.value)}>
-                        {PATOLOGIAS.map(x => <option key={x}>{x}</option>)}</select></div>
-                    <div className="col-md-3"><label className="form-label-xs">Estadio *</label>
-                      <select className="form-select form-select-sm" value={modal.estadio} onChange={e => set('estadio', e.target.value)}>
-                        {ESTADIOS.map(x => <option key={x}>{x}</option>)}</select></div>
-                    <div className="col-md-3"><label className="form-label-xs">CUPS *</label>
-                      <input className="form-control form-control-sm" value={modal.codigo_cups} onChange={e => set('codigo_cups', e.target.value)} /></div>
-                    <div className="col-md-3"><label className="form-label-xs">Estado</label>
-                      <select className="form-select form-select-sm" value={modal.activo ? '1' : '0'} onChange={e => set('activo', e.target.value === '1')}>
-                        <option value="1">Activo</option><option value="0">Inactivo</option></select></div>
-                    <div className="col-12"><label className="form-label-xs">Descripción *</label>
-                      <input className="form-control form-control-sm" value={modal.descripcion} onChange={e => set('descripcion', e.target.value)} /></div>
-                    <div className="col-12"><label className="form-label-xs" htmlFor="svc-agrupador">Agrupador (F) *</label>
-                      {/* Lista cerrada: los 3 agrupadores de la plantilla (se guarda también su código) */}
-                      <select id="svc-agrupador" className="form-select form-select-sm" value={modal.desc_agrupador || ''}
-                              onChange={e => set('desc_agrupador', e.target.value)}>
-                        <option value="">— Seleccionar —</option>
-                        {/* Conserva un valor antiguo que no esté en la lista (al editar), para no perderlo en silencio */}
-                        {modal.desc_agrupador && !AGRUPADORES.some(a => a.nombre === modal.desc_agrupador) &&
-                          <option value={modal.desc_agrupador}>{modal.desc_agrupador}</option>}
-                        {AGRUPADORES.map(a => <option key={a.codigo} value={a.nombre}>{a.nombre}</option>)}
-                      </select></div>
-                  </div>
-
-                  {/* ── Datos del servicio que se GUARDAN (entradas) ── */}
-                  <div className="sec-label">Frecuencia y tarifa</div>
-                  <div className="row g-2">
-                    <div className="col-md-4"><label className="form-label-xs" htmlFor="svc-gpc">Frec. según GPC (G) *</label>
-                      {/* Periodicidad: define la frecuencia anual (PERIODO ÷ meses del ciclo) */}
-                      <select id="svc-gpc" className="form-select form-select-sm" value={modal.frec_gpc || ''}
-                              onChange={e => set('frec_gpc', e.target.value)}>
-                        {!PERIODICIDADES.includes(modal.frec_gpc) && !esUnicaVez(modal.frec_gpc) &&
-                          <option value="">— Seleccionar —</option>}
-                        {PERIODICIDADES.map(p => <option key={p} value={p}>{ETIQUETA_PERIODICIDAD[p] || p}</option>)}
-                        {/* Control de seguimiento del catálogo («A LOS 3 MESES DE LA PRIMERA»…): se conserva
-                            su texto y se calcula como ÚNICA VEZ */}
-                        {esUnicaVez(modal.frec_gpc) && !PERIODICIDADES.includes(modal.frec_gpc) &&
-                          <option value={modal.frec_gpc}>{modal.frec_gpc} (única vez)</option>}
-                      </select></div>
-                    <div className="col-md-4"><label className="form-label-xs" htmlFor="svc-hab">Servicios habilitados (C) *</label>
-                      <input id="svc-hab" type="number" min={0} step={1} className="form-control form-control-sm"
-                             value={modal.servicios_habilitados} onChange={e => set('servicios_habilitados', e.target.value)} /></div>
-                    <div className="col-md-4"><label className="form-label-xs" htmlFor="svc-tarifa">Tarifa de referencia (M) *</label>
-                      <input id="svc-tarifa" type="number" min={0} className="form-control form-control-sm" value={modal.tarifa_referencia}
-                             onChange={e => set('tarifa_referencia', e.target.value)} />
-                      <small className="text-muted" style={{ fontSize: '.66rem' }}>{fmtCOP(modal.tarifa_referencia)}</small></div>
-                  </div>
-
-                  {/* ── Cálculo con las fórmulas de la plantilla (función única calcularServicio) ──
-                      Período, población y % son de SIMULACIÓN: en cada NT se usan los suyos.
-                      Los valores calculados son de solo lectura y se actualizan al cambiar cualquier entrada. */}
-                  <div className="sec-label">Cálculo según la plantilla</div>
-                  {(() => {
-                    const r = calcularServicio({
-                      periodo: sim.periodo, periodicidad: modal.frec_gpc, poblacion: sim.poblacion,
-                      tarifa: modal.tarifa_referencia, serviciosHabilitados: modal.servicios_habilitados, pctCumplimiento: sim.pct,
-                    });
-                    return (<>
-                      <div className="row g-2 align-items-end">
-                        <div className="col-md-4"><label className="form-label-xs" htmlFor="sim-periodo">Período de la NT (meses)</label>
-                          <select id="sim-periodo" className="form-select form-select-sm" value={sim.periodo}
-                                  onChange={e => setSim(s => ({ ...s, periodo: Number(e.target.value) }))}>
-                            {Array.from({ length: 12 }, (_, i) => i + 1).map(m => <option key={m} value={m}>{m}</option>)}
-                          </select></div>
-                        <div className="col-md-4"><label className="form-label-xs" htmlFor="sim-pob">Población (J)</label>
-                          <input id="sim-pob" type="number" min={0} step={1} className="form-control form-control-sm" value={sim.poblacion}
-                                 onChange={e => setSim(s => ({ ...s, poblacion: e.target.value }))} /></div>
-                        <div className="col-md-4"><label className="form-label-xs" htmlFor="sim-pct">% cumplimiento anual</label>
-                          <input id="sim-pct" type="number" min={0} max={100} step="any" className="form-control form-control-sm" value={sim.pct}
-                                 onChange={e => setSim(s => ({ ...s, pct: e.target.value }))} /></div>
-                      </div>
-                      <div className="row g-2 mt-1">
-                        <div className="col-6 col-md-2"><CampoLectura etiqueta="Frec. anual (H)" valor={fmtFrec(r.frec_anual)}
-                          title="PERIODO ÷ meses del ciclo (ANUAL = 1)" /></div>
-                        <div className="col-6 col-md-2"><CampoLectura etiqueta="Frec. mensual (I)" valor={fmtFrec(r.frec_mensual)}
-                          title="Frec. anual ÷ PERIODO" /></div>
-                        <div className="col-6 col-md-2"><CampoLectura etiqueta="Cumpl. anual (K)" valor={fmtFrec(r.cumplimiento_anual)}
-                          title="Población × Frec. anual × %" /></div>
-                        <div className="col-6 col-md-2"><CampoLectura etiqueta="Cumpl. mensual (L)" valor={fmtFrec(r.cumplimiento_mensual)}
-                          title="Población × Frec. mensual" /></div>
-                        <div className="col-6 col-md-2"><CampoLectura etiqueta="Costo total (N)" valor={fmtCOP(r.costo_total)}
-                          title="Tarifa × Cumpl. mensual × Servicios habilitados (mensual)" /></div>
-                        <div className="col-6 col-md-2"><CampoLectura etiqueta={`Valor ${r.periodo} m`} valor={fmtCOP(r.valor_periodo)}
-                          title="Costo total × PERIODO (valor del servicio en la NT)" /></div>
-                      </div>
-                    </>);
-                  })()}
-                </>
+                /* Formulario ÚNICO de servicio (el mismo de «Agregar Servicio / Tecnología» de Editar NT);
+                   aquí el destino es el CATÁLOGO: todo editable y el cálculo con datos de simulación */
+                <FormServicio servicio={modal} onCampo={set} sim={sim} onSim={setSim} />
               ) : (
                 <>
                   <div className="sec-label mt-0">Identificación</div>

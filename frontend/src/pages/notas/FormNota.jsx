@@ -3,7 +3,7 @@ import { useParams, useNavigate, useSearchParams, useLocation } from 'react-rout
 import { detalleNota, previewNota, generarNota, actualizarNota, enviarConcertacion, guardarAjustesConcertacion,
          getConteos, descargarPoblacionExcel } from '../../api/notas';
 import TablaPrestadores from '../../components/notas/TablaPrestadores';
-import TablaServiciosNT, { ordenarEstadios } from '../../components/notas/TablaServiciosNT';
+import TablaServiciosNT, { TablaServicios } from '../../components/notas/TablaServiciosNT';
 import TablaMedicamentosNT from '../../components/notas/TablaMedicamentosNT';
 import TablaPoblacionNT from '../../components/notas/TablaPoblacionNT';
 import Regimen from '../../components/Regimen';
@@ -12,18 +12,21 @@ import TotalFilas from '../../components/TotalFilas';
 // Campo de solo lectura (etiqueta + valor como texto) para los datos que no se editan
 import CampoLectura from '../../components/CampoLectura';
 // Cálculo ÚNICO de servicios (fórmulas de la plantilla NT_RCV)
-import { calcularServicio } from '../../utils/calculoServicio';
+import { calcularServicio, calcularMedicamento } from '../../utils/calculoServicio';
 import { OPCIONES_REGIMEN, regimenSelect } from '../../utils/regimen';
+// Zona de la población: RURAL (R1, R2) / URBANA (U1, U2)
+import { OPCIONES_ZONA_POBLACION, AYUDA_ZONA, zonaDeNT, zonaPrestadorSelect } from '../../utils/zona';
 
 /* ════════════════════════════════════════════════════════════════════
    Nueva Nota Técnica RCV
      Servicio:     fórmulas de la plantilla NT_RCV con la función ÚNICA calcularServicio
                    (utils/calculoServicio.js): Frec. anual = P / ciclo · Frec. mensual = Frec. anual / P ·
                    Cum.An. = Pob × Frec. anual · Cum.Me. = Pob × Frec. mensual ·
-                   Costo total (mensual) = Tarifa × Cum.Me. × Servicios habilitados ·
-                   valor en la NT = Costo total × P
-     Medicamento:  tot = pob × frec_mensual × periodo ; costo = tot × costo_unitario
-     Total NT = Σ valores de servicios en el período + Σ costos medicamentos
+                   Costo total = Tarifa × Cum.Me. × Servicios habilitados (Excel =M*L*C)
+     Medicamento:  función ÚNICA calcularMedicamento: Tot.Mes = frec. mensual × población ·
+                   Costo mensual = Tot.Mes × costo unitario
+     Total NT = Σ Costo total de servicios + Σ Costo mensual de medicamentos (como el Excel:
+                =SUM(N…) de servicios y =SUM(M…) de medicamentos), sin multiplicar por el período
    ════════════════════════════════════════════════════════════════════ */
 
 const cop = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
@@ -75,6 +78,9 @@ export default function FormNota() {
   const [prestador, setPrestador] = useState({ razon_social: '', nit: '', codigo_habilitacion: '', departamento: '', municipio: '' });
   // Régimen de la NT (select S / C): filtra la población, igual que la modalidad de pago
   const [regimen, setRegimen] = useState('Subsidiado');
+  // Zona de la población (AMBAS = todas · RURAL → R1, R2 · URBANA → U1, U2): filtra igual que el
+  // régimen. Se precarga con la zona del prestador (prestadores.zona).
+  const [zona, setZona] = useState('AMBAS');
   const [pob, setPob] = useState(null);               // totales/geo/tipo/sexo/curso_vida/estadios
   const [svcRows, setSvcRows] = useState([]);          // servicios editables
   const [medRows, setMedRows] = useState([]);          // medicamentos editables
@@ -91,8 +97,9 @@ export default function FormNota() {
   const onResumenEd = useCallback((r) => r && setResumenEd(r), []);
   // Valor de los servicios en el período, calculado por la tabla con la función única
   // (en Concertación, para el período que se está simulando con «Calcular»)
-  const [svcPeriodoEd, setSvcPeriodoEd] = useState(null);
-  const onTotalPeriodoEd = useCallback((t) => setSvcPeriodoEd(t), []);
+  // Total de servicios que informa la tabla (Σ Costo total) en edición / Concertación
+  const [svcTotalEd, setSvcTotalEd] = useState(null);
+  const onTotalServiciosEd = useCallback((t) => setSvcTotalEd(t), []);
   // Conteos de población en vivo (de la pestaña Susceptible) para el Resumen NT
   const onConteosSus = useCallback((c) => {
     if (!c) return;
@@ -103,8 +110,7 @@ export default function FormNota() {
     } : prev);
   }, []);
 
-  // Filtros de la tabla de servicios
-  const [fSvc, setFSvc] = useState({ pat: '', est: '', cups: '', gpc: '', q: '' });   // + filtros CUPS y Frec.GPC
+  // (Los filtros de la tabla de servicios viven en el componente compartido TablaServicios)
   const [fMed, setFMed] = useState('');
 
   // ───────────────────── Carga en modo edición ─────────────────────
@@ -120,6 +126,7 @@ export default function FormNota() {
         // Normaliza la modalidad guardada ('CÁPITA'/'CAPITA'/'PGP') a las opciones del selector
         setModalidad(/pgp/i.test(db.modalidad_pago || '') ? 'PGP' : 'Cápita');
         setRegimen(regimenSelect(db.regimen));   // 'SUBSIDIADO' guardado → opción «S»
+        setZona(zonaDeNT(db));                   // la NT no guarda la zona: se deduce de U1/U2/R1/R2
         setPrestador({
           razon_social: d.razon_social || '', nit: d.nit || '',
           codigo_habilitacion: d.codigo_habilitacion || '',
@@ -185,6 +192,7 @@ export default function FormNota() {
   // por «Modalidad Pago», la NT arranca con esa modalidad (se puede cambiar antes de generar).
   function onCrearNT(p, modalidadFiltro) {
     if (modalidadFiltro) setModalidad(modalidadFiltro);
+    setZona(zonaPrestadorSelect(p.zona));   // zona del prestador (AMBAS si no tiene)
     setFiltros({ cod: p.codigo_habilitacion, depto: p.departamento || '', mun: p.municipio || '' });
     setPrestador({
       razon_social: p.razon_social || '', nit: p.nit || '',
@@ -221,14 +229,15 @@ export default function FormNota() {
 
     setProc(true); setMsg('');
     try {
-      // La población se filtra además por el régimen y la modalidad de pago seleccionados
-      const r = await previewNota({ filtros: { ...filtros, regimen, modalidad_pago: modalidad }, periodo_meses: Number(periodo) });
+      // La población se filtra además por el régimen, la zona y la modalidad de pago seleccionados
+      const r = await previewNota({ filtros: { ...filtros, regimen, zona, modalidad_pago: modalidad }, periodo_meses: Number(periodo) });
       if (!r.success) { setMsg(r.message); return; }
       const d = r.data;
       // Si no hay población pendiente, avisar y no continuar
       if (d.sin_datos || (d.totales?.susceptible || 0) === 0) {
         setMsg(`No hay población pendiente por asignar para generar la NT (prestador con régimen `
-          + `${regimen === 'Contributivo' ? 'C' : 'S'} y modalidad ${modalidad}): ya tiene Código NT o no está cargada.`);
+          + `${regimen === 'Contributivo' ? 'C' : 'S'}, zona ${zona} y modalidad ${modalidad}): `
+          + 'ya tiene Código NT o no está cargada.');
         return;
       }
       setPrestador({
@@ -280,7 +289,7 @@ export default function FormNota() {
     setProc(true); setMsg('');
     try {
       const payload = {
-        filtros: { ...filtros, regimen, modalidad_pago: modalidad },
+        filtros: { ...filtros, regimen, zona, modalidad_pago: modalidad },
         periodo_meses: Number(periodo), modalidad_pago: modalidad,
         servicios: svcRows.map(s => ({ id_catalogo: s.id, poblacion: Math.round(s.pob), tarifa: Math.round(s.tarifa) })),
         medicamentos: medRows.map(m => ({ id_catalogo: m.id, poblacion: Math.round(m.pob), costo_unitario: Math.round(m.costo_unitario) })),
@@ -371,49 +380,34 @@ export default function FormNota() {
     serviciosHabilitados: s.servicios_habilitados,
   })), [svcRows, periodo]);
 
-  const medCalc = useMemo(() => medRows.map(m => {
-    const tot = m.pob * m.frec_mensual * periodo;
-    const costo = tot * m.costo_unitario;
-    return { tot, costo };
-  }), [medRows, periodo]);
+  // Medicamentos: función ÚNICA (Tot.Mes y Costo mensual, como el Excel)
+  const medCalc = useMemo(() => medRows.map(m => calcularMedicamento({
+    poblacion: m.pob, frecMensual: m.frec_mensual, costoUnitario: m.costo_unitario, periodo,
+  })), [medRows, periodo]);
 
-  const totSvc = useMemo(() => svcCalc.reduce((a, c) => a + c.valor_periodo, 0), [svcCalc]);
-  const totMed = useMemo(() => medCalc.reduce((a, c) => a + c.costo, 0), [medCalc]);
+  // Totales como el Excel: Σ Costo total (servicios) + Σ Costo mensual (medicamentos)
+  const totSvc = useMemo(() => svcCalc.reduce((a, c) => a + c.costo_total, 0), [svcCalc]);
+  const totMed = useMemo(() => medCalc.reduce((a, c) => a + c.costo_mensual, 0), [medCalc]);
   const totalNT = totSvc + totMed;
 
-  // En edición los valores guardados ya son del PERÍODO de la NT. Servicios: el valor que calcula
-  // la tabla con la función única (en Concertación, para los meses simulados); si aún no lo informó,
-  // el guardado. Medicamentos: el guardado, escalado a los meses simulados (lineal por mes).
-  const periodoGuardado = Number(nt?.datos_basicos?.periodo_meses) || 12;
-  const totSvcEd = svcPeriodoEd ?? Number(resumenEd?.valor_total_servicios || 0);
-  const totMedEd = Number(resumenEd?.valor_total_medicamentos || 0) * (enConcertacion ? mesesCalc / periodoGuardado : 1);
+  // Edición: servicios = Σ Costo total que informa la tabla (en Concertación, para los meses simulados);
+  // medicamentos = el guardado (el costo mensual no depende del período: ya no se escala)
+  const totSvcEd = svcTotalEd ?? Number(resumenEd?.valor_total_servicios || 0);
+  const totMedEd = Number(resumenEd?.valor_total_medicamentos || 0);
   const totSvcView = esEdicion ? totSvcEd : totSvc;
   const totMedView = esEdicion ? totMedEd : totMed;
   const totalView = totSvcView + totMedView;
 
   // Filtros de las tablas
-  const svcVis = useMemo(() => svcRows.map((s, i) => ({ ...s, _i: i })).filter(s =>
-    (!fSvc.pat || (s.patologia || '').toUpperCase() === fSvc.pat) &&
-    (!fSvc.est || (s.estadio || '').toUpperCase() === fSvc.est.toUpperCase()) &&
-    // Filtros por CUPS y Frec.GPC
-    (!fSvc.cups || (s.codigo_cups || '').toLowerCase().includes(fSvc.cups.trim().toLowerCase())) &&
-    (!fSvc.gpc || (s.frec_gpc || '') === fSvc.gpc) &&
-    (!fSvc.q || (s.codigo_cups || '').toLowerCase().includes(fSvc.q.toLowerCase()) ||
-      (s.descripcion || '').toLowerCase().includes(fSvc.q.toLowerCase()))
-  ), [svcRows, fSvc]);
-  // Opciones de los filtros de servicios: valores presentes en la NT
-  const svcEstadios = useMemo(() => ordenarEstadios(svcRows.map(s => s.estadio)), [svcRows]);
-  const svcFrecuencias = useMemo(() => [...new Set(svcRows.map(s => s.frec_gpc).filter(Boolean))]
-    .sort((a, b) => a.localeCompare(b, 'es')), [svcRows]);
+  // Filas para la tabla compartida: «pob» (población calculada al generar) = Pob.Esp.
+  const svcFilas = useMemo(() => svcRows.map(s => ({ ...s, poblacion_esperada: s.pob })), [svcRows]);
 
   const medVis = useMemo(() => medRows.map((m, i) => ({ ...m, _i: i })).filter(m =>
     !fMed || (`${m.codigo_cum}${m.nombre}${m.principio_activo}`).toLowerCase().includes(fMed.toLowerCase())
   ), [medRows, fMed]);
 
   // Helpers de edición de filas
-  const setSvc = useCallback((i, campo, val) => setSvcRows(rs => {
-    const c = [...rs]; c[i] = { ...c[i], [campo]: Math.max(0, Number(val) || 0) }; return c;
-  }), []);
+  // (Se quitó setSvc: en Nueva NT la Tarifa de servicios ya no se edita; era su único uso)
   const setMed = useCallback((i, campo, val) => setMedRows(rs => {
     const c = [...rs]; c[i] = { ...c[i], [campo]: Math.max(0, Number(val) || 0) }; return c;
   }), []);
@@ -502,8 +496,9 @@ export default function FormNota() {
               está en el Resumen NT.) */}
 
           {/* ── Fila 1: datos del PRESTADOR y de la NT (solo consulta → texto, no input).
-                 Prestador 1/4 + NIT, Código, Departamento, Municipio, Régimen y Fase 1/8 cada uno
-                 (.nt-col-8) = 100 %. La fila 2 usa las mismas medidas para quedar alineada. ── */}
+                 Prestador 1/4 + NIT, Código, Departamento, Municipio, Zona y Fase 1/8 cada uno
+                 (.nt-col-8) = 100 %. La fila 2 usa las mismas medidas para quedar alineada.
+                 En móvil cada campo ocupa media fila (col-6). ── */}
           <div className="row g-2">
             <div className="col-12 col-md-3">
               <CampoLectura etiqueta="Prestador NT" requerido valor={prestador.razon_social}
@@ -513,27 +508,28 @@ export default function FormNota() {
             <div className="col-6 nt-col-8"><CampoLectura etiqueta="Código Habilitación" valor={prestador.codigo_habilitacion} /></div>
             <div className="col-6 nt-col-8"><CampoLectura etiqueta="Departamento" valor={prestador.departamento} /></div>
             <div className="col-6 nt-col-8"><CampoLectura etiqueta="Municipio" valor={prestador.municipio} /></div>
-            {/* Régimen, a la derecha de Municipio: select con S y C (el valor enviado es el nombre
-                completo, que es como lo guarda la carga de población). Filtra la población igual que
-                Modalidad Pago; si cambia, hay que volver a generar. Bloqueado en una NT ya creada. */}
+            {/* Zona, a la derecha de Municipio: se precarga con la zona del prestador (AMBAS por
+                defecto) y filtra la población por base_pob_suceptible.zona (RURAL → R1, R2 · URBANA →
+                U1, U2 · AMBAS = sin filtro). Se combina con prestador, régimen y modalidad; si cambia,
+                hay que volver a generar. Bloqueada en una NT ya creada (muestra la zona de su población). */}
             <div className="col-6 nt-col-8">
-              <label className="form-label" htmlFor="nt-regimen">Régimen</label>
-              <select id="nt-regimen" className="form-select form-select-sm" value={regimen} disabled={esEdicion}
-                      title={regimen} onChange={e => { setRegimen(e.target.value); setGenerado(false); setPob(null); }}>
-                {/* NT antigua con un régimen distinto de S/C: se muestra vacío en lugar de inventar uno */}
-                {!regimen && <option value="">—</option>}
-                {OPCIONES_REGIMEN.map(o => <option key={o.valor} value={o.valor}>{o.etiqueta}</option>)}
+              <label className="form-label" htmlFor="nt-zona">Zona</label>
+              <select id="nt-zona" className="form-select form-select-sm" value={zona} disabled={esEdicion}
+                      title={AYUDA_ZONA[zona]}
+                      onChange={e => { setZona(e.target.value); setGenerado(false); setPob(null); }}>
+                {OPCIONES_ZONA_POBLACION.map(z => <option key={z} value={z}>{z}</option>)}
               </select>
             </div>
-            {/* Fase de atención, a la derecha de Régimen: solo consulta (texto). Se sigue enviando el
+            {/* Fase de atención, a la derecha de Zona: solo consulta (texto). Se sigue enviando el
                 valor actual al generar / actualizar la NT y en los ajustes de Concertación. */}
             <div className="col-6 nt-col-8"><CampoLectura etiqueta="Fase Atención" valor={fase} /></div>
           </div>
 
-          {/* ── Fila 2: contrato, período y modalidad.
-                 N.º contrato 1/4 (bajo Prestador) + Fecha inicio, Fecha fin, Período y Modalidad 1/8 cada
-                 uno (alineados bajo NIT, Código, Departamento y Municipio). Los bloqueos por etapa no
-                 cambian: Período y Modalidad se bloquean en una NT ya creada (salvo Período en Concertación). ── */}
+          {/* ── Fila 2: contrato, régimen, período y modalidad.
+                 N.º contrato 1/4 (bajo Prestador) + Fecha inicio, Fecha fin, Régimen, Período y Modalidad
+                 1/8 cada uno (alineados bajo NIT, Código, Departamento, Municipio y Zona). Los bloqueos por
+                 etapa no cambian: Régimen, Período y Modalidad se bloquean en una NT ya creada (salvo
+                 Período en Concertación). ── */}
           <div className="row g-2 align-items-end nt-fila-sep">
             {/* Datos del contrato (solo consulta): se registran al asignar el contrato en Concertación */}
             <div className="col-6 col-md-3">
@@ -544,6 +540,18 @@ export default function FormNota() {
             </div>
             <div className="col-6 nt-col-8">
               <CampoLectura etiqueta="Fecha fin" valor={fechaCorta(nt?.datos_basicos?.fecha_fin)} />
+            </div>
+            {/* Régimen, a la derecha de Fecha fin: select con S y C (el valor enviado es el nombre
+                completo, que es como lo guarda la carga de población). Filtra la población igual que
+                Modalidad Pago; si cambia, hay que volver a generar. Bloqueado en una NT ya creada. */}
+            <div className="col-6 nt-col-8">
+              <label className="form-label" htmlFor="nt-regimen">Régimen</label>
+              <select id="nt-regimen" className="form-select form-select-sm" value={regimen} disabled={esEdicion}
+                      title={regimen} onChange={e => { setRegimen(e.target.value); setGenerado(false); setPob(null); }}>
+                {/* NT antigua con un régimen distinto de S/C: se muestra vacío en lugar de inventar uno */}
+                {!regimen && <option value="">—</option>}
+                {OPCIONES_REGIMEN.map(o => <option key={o.valor} value={o.valor}>{o.etiqueta}</option>)}
+              </select>
             </div>
             {/* Período, a la derecha de Fecha fin: meses de la NT (1 a 12). Editable al crear la NT y
                 en Concertación (meses a contratar) */}
@@ -710,7 +718,7 @@ export default function FormNota() {
             <div style={{ display: tab === 'svc' ? 'block' : 'none' }}>
               {/* En la vista de Contrataciones la tabla muestra "Asignar tarifa" en lugar de "Agregar tecnología" */}
               <TablaServiciosNT idNt={nt.id} editable={ntEditable} onResumen={onResumenEd} enConcertacion={enConcertacion}
-                                periodo={enConcertacion ? mesesCalc : undefined} onTotalPeriodo={onTotalPeriodoEd} />
+                                periodo={enConcertacion ? mesesCalc : undefined} onTotalServicios={onTotalServiciosEd} />
             </div>
             <div style={{ display: tab === 'med' ? 'block' : 'none' }}>
               {/* Medicamentos: se editan solo en ① Proyección; en Concertación quedan en solo lectura */}
@@ -742,62 +750,12 @@ export default function FormNota() {
           </ul>
 
           <div className="px-3 pb-3">
-            {/* TAB SERVICIOS */}
-            {tab === 'svc' && (<>
-              <div className="d-flex gap-2 py-2 flex-wrap align-items-center">
-                <select className="form-select form-select-sm w-auto" value={fSvc.pat} onChange={e => setFSvc({ ...fSvc, pat: e.target.value })}>
-                  <option value="">Todas las patologías</option><option value="DM">DM</option><option value="HTA">HTA</option><option value="MIXTOS">MIXTOS</option>
-                </select>
-                {/* Filtros por ESTADIO, CUPS y Frec.GPC (a la derecha de la patología) */}
-                <select className="form-select form-select-sm w-auto" value={fSvc.est} onChange={e => setFSvc({ ...fSvc, est: e.target.value })} aria-label="Estadio">
-                  <option value="">Estadio: todos</option>
-                  {svcEstadios.map(e => <option key={e} value={e}>{e}</option>)}
-                </select>
-                <input type="text" className="form-control form-control-sm" placeholder="CUPS" style={{ width: 110 }}
-                       value={fSvc.cups || ''} onChange={e => setFSvc({ ...fSvc, cups: e.target.value })} aria-label="Código CUPS" />
-                <select className="form-select form-select-sm w-auto" value={fSvc.gpc || ''} onChange={e => setFSvc({ ...fSvc, gpc: e.target.value })} aria-label="Frecuencia GPC">
-                  <option value="">Frec.GPC: todas</option>
-                  {svcFrecuencias.map(g => <option key={g} value={g}>{g}</option>)}
-                </select>
-                <input type="text" className="form-control form-control-sm" placeholder="🔍 CUPS o descripción…"
-                       style={{ maxWidth: 220 }} value={fSvc.q} onChange={e => setFSvc({ ...fSvc, q: e.target.value })} />
-                <button className="btn btn-xs btn-outline-secondary" onClick={() => setFSvc({ pat: '', est: '', cups: '', gpc: '', q: '' })}>Limpiar</button>
-                {/* Total de filas mostradas (con los filtros de patología y búsqueda aplicados) */}
-                <TotalFilas total={svcVis.length} />
-              </div>
-              {/* Alto FIJO (tabla-scroll, el mismo en todas las tablas): igual con pocas o muchas filas; scroll interno y encabezado fijo */}
-              <div className="tbl-scroll tabla-scroll">
-                <table className="table table-bordered s-tbl" style={{ minWidth: 1080 }}>
-                  <thead><tr>
-                    <th>PAT</th><th>ESTADIO</th><th>CUPS</th><th>Servicio / Tecnología</th><th>Agrupador</th>
-                    {/* «Costo total» = N de la plantilla (allí rotulada como un segundo «TARIFA») */}
-                    <th>Frec.GPC</th><th>F.Anual</th><th>F.Mens.</th><th>Pob.Esp.</th><th>Cum.An.</th><th>Cum.Me.</th><th>Tarifa</th><th>Costo total</th>
-                  </tr></thead>
-                  <tbody>
-                    {svcVis.map(s => {
-                      const c = svcCalc[s._i] || {};
-                      const bc = s.patologia === 'DM' ? '#2980b9' : s.patologia === 'HTA' ? '#c0392b' : '#8e44ad';
-                      return (<tr key={s.id}>
-                        <td><span className="badge" style={{ background: bc }}>{s.patologia}</span></td>
-                        <td><span className="badge bg-secondary" style={{ fontSize: '.65rem' }}>{s.estadio}</span></td>
-                        <td><code style={{ fontSize: '.67rem' }}>{s.codigo_cups}</code></td>
-                        <td style={{ fontSize: '.67rem', minWidth: 200 }}>{s.descripcion}</td>
-                        <td style={{ fontSize: '.65rem' }}>{s.desc_agrupador || ''}</td>
-                        <td><span className="badge bg-light text-dark border" style={{ fontSize: '.64rem' }}>{s.frec_gpc || '—'}</span></td>
-                        <td className="text-center">{c.frec_anual % 1 === 0 ? c.frec_anual : (c.frec_anual || 0).toFixed(4)}</td>
-                        <td className="text-center">{(c.frec_mensual || 0).toFixed(4)}</td>
-                        <td><input type="number" min={0} value={s.pob} onChange={e => setSvc(s._i, 'pob', e.target.value)} /></td>
-                        <td className="text-center">{(c.cumplimiento_anual || 0).toFixed(2)}</td>
-                        <td className="text-center">{(c.cumplimiento_mensual || 0).toFixed(4)}</td>
-                        <td><input type="number" min={0} value={s.tarifa} onChange={e => setSvc(s._i, 'tarifa', e.target.value)} /></td>
-                        <td style={{ fontWeight: 600, color: c.costo_total > 0 ? '#155724' : '#6c757d' }}
-                            title={`Valor en ${periodo} mes(es): ${cop(c.valor_periodo)}`}>{cop(c.costo_total)}</td>
-                      </tr>);
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </>)}
+            {/* TAB SERVICIOS: MISMA tabla que Editar NT y Concertación (componente compartido).
+                Todo es solo lectura: Pob.Esp. (calculada) y Tarifa (la del catálogo, como texto; sin
+                onTarifa no hay input). El Costo total se calcula con esa misma tarifa (svcCalc). */}
+            {tab === 'svc' && (
+              <TablaServicios filas={svcFilas} calc={svcCalc} periodo={periodo} />
+            )}
 
             {/* TAB MEDICAMENTOS */}
             {tab === 'med' && (<>
@@ -813,7 +771,8 @@ export default function FormNota() {
                 <table className="table table-bordered s-tbl" style={{ minWidth: 985 }}>
                   <thead><tr>
                     <th>Cód. CUM</th><th>Nombre</th><th>Principio Activo</th><th>Concentración</th><th>Vía</th>
-                    <th>F.Día</th><th>F.Mes</th><th>Pob.</th><th>Tot.Año</th><th>Costo U.</th><th>Costo An.</th>
+                    {/* Tot.Mes = F.Mes × Pob. (J) · Costo Mes = Tot.Mes × Costo U. (M): suma al total de la NT */}
+                    <th>F.Día</th><th>F.Mes</th><th>Pob.</th><th>Tot.Mes</th><th>Costo U.</th><th>Costo Mes</th>
                   </tr></thead>
                   <tbody>
                     {medVis.map(m => {
@@ -827,9 +786,9 @@ export default function FormNota() {
                         <td className="text-center">{m.frec_diaria}</td>
                         <td className="text-center">{m.frec_mensual}</td>
                         <td><input type="number" min={0} value={m.pob} onChange={e => setMed(m._i, 'pob', e.target.value)} /></td>
-                        <td className="text-center">{Math.round(c.tot || 0)}</td>
+                        <td className="text-center">{Math.round(c.total_mensual || 0)}</td>
                         <td><input type="number" min={0} value={m.costo_unitario} onChange={e => setMed(m._i, 'costo_unitario', e.target.value)} /></td>
-                        <td style={{ fontWeight: 600, color: c.costo > 0 ? '#0d3b6e' : '#6c757d' }}>{cop(c.costo)}</td>
+                        <td style={{ fontWeight: 600, color: c.costo_mensual > 0 ? '#0d3b6e' : '#6c757d' }}>{cop(c.costo_mensual)}</td>
                       </tr>);
                     })}
                   </tbody>
