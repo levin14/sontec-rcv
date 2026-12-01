@@ -12,6 +12,7 @@ Cada acción valida el estado actual (no se saltan etapas), registra bitácora
 """
 from datetime import date
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core import ciclo_nt
@@ -20,6 +21,7 @@ from app.repositories.nota_items_repository import NotaItemsRepository
 from app.repositories.nota_tecnica_repository import NotaTecnicaRepository
 from app.repositories.poblacion_repository import PoblacionRepository
 from app.services import auditoria_service
+from app.services.zona import zona_de_nt
 
 
 class ConcertacionService:
@@ -33,6 +35,69 @@ class ConcertacionService:
         if not nt:
             raise ErrorNegocio(f"Nota técnica #{id_nt} no encontrada.", 404)
         return nt
+
+    def resumen_envio(self, id_nt: int) -> dict:
+        """Detalle de la NT para el MODAL de confirmación «Enviar a concertación» (Notas Técnicas
+        RCV). Solo lectura. `puede_enviar` / `motivo` usan la MISMA validación del ciclo de vida que
+        el envío real (el backend vuelve a validarla al confirmar)."""
+        nt = self.nts.por_id_detalle(id_nt)
+        if not nt:
+            raise ErrorNegocio(f"Nota técnica #{id_nt} no encontrada.", 404)
+        try:
+            ciclo_nt.validar_transicion(nt, "enviar_concertacion")
+            puede, motivo = True, ""
+        except ErrorNegocio as e:
+            puede, motivo = False, e.message
+        b = nt.get("datos_basicos") or {}
+        n_svc = self.db.execute(text("SELECT COUNT(*) FROM nt_cv_servicios_nt WHERE id_nota_tecnica = :i"),
+                                {"i": id_nt}).scalar()
+        n_med = self.db.execute(text("SELECT COUNT(*) FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :i"),
+                                {"i": id_nt}).scalar()
+        svc, med = int(nt.get("valor_total_servicios") or 0), int(nt.get("valor_total_medicamentos") or 0)
+        return {
+            "id": id_nt, "codigo_nt": nt["codigo_nt"],
+            "estado": nt["estado"], "estado_destino": "REVISION_PSS",
+            "puede_enviar": puede, "motivo": motivo,
+            "prestador": nt.get("razon_social"), "codigo_habilitacion": nt.get("codigo_habilitacion"),
+            "nit": nt.get("nit"), "departamento": nt.get("pss_departamento"), "municipio": nt.get("pss_municipio"),
+            "regimen": b.get("regimen"), "modalidad_pago": b.get("modalidad_pago"),
+            "zona": zona_de_nt(b) or "AMBAS", "periodo_meses": b.get("periodo_meses"),
+            "fase_atencion": b.get("fase_atencion"),
+            "pob_total": int(b.get("pob_total") or 0), "pob_susceptible": int(b.get("pob_susceptible") or 0),
+            "pob_objeto": int(b.get("pob_objeto") or 0),
+            "poblacion_asignada": self.pob.contar_asignados(nt["codigo_nt"]),
+            "servicios": int(n_svc or 0), "medicamentos": int(n_med or 0),
+            "valor_total_servicios": svc, "valor_total_medicamentos": med, "valor_total": svc + med,
+            "created_at": nt.get("created_at"),
+            "poblacion_pat_estadio": self._poblacion_pat_estadio(id_nt),
+        }
+
+    # Orden fijo del desglose del modal (patologías del catálogo y estadios de ERC)
+    PATOLOGIAS_DESGLOSE = ("DM", "HTA", "MIXTO")
+    ESTADIOS_DESGLOSE = ("1", "2", "3A", "3B", "4", "5", "SIN ESTADIO")
+
+    def _poblacion_pat_estadio(self, id_nt: int) -> dict:
+        """Población de la NT (nt_cv_base_susceptible) por PATOLOGÍA × ESTADIO, para el modal de envío.
+        'MIXTOS' cuenta como MIXTO y el estadio vacío / 'NA' como SIN ESTADIO. Un estadio fuera de la
+        lista se agrega como columna propia (no se pierde ningún registro)."""
+        filas = self.db.execute(text("""
+            SELECT CASE WHEN UPPER(TRIM(patologia)) IN ('MIXTO','MIXTOS') THEN 'MIXTO'
+                        ELSE UPPER(TRIM(patologia)) END AS pat,
+                   CASE WHEN COALESCE(TRIM(estadio), '') IN ('', 'NA') THEN 'SIN ESTADIO'
+                        ELSE UPPER(TRIM(estadio)) END AS est,
+                   COUNT(*) AS n
+            FROM nt_cv_base_susceptible WHERE id_nota_tecnica = :i GROUP BY 1, 2"""), {"i": id_nt}).all()
+        pats = list(self.PATOLOGIAS_DESGLOSE) + sorted({f.pat for f in filas if f.pat not in self.PATOLOGIAS_DESGLOSE})
+        ests = list(self.ESTADIOS_DESGLOSE) + sorted({f.est for f in filas if f.est not in self.ESTADIOS_DESGLOSE})
+        conteos = {p: {e: 0 for e in ests} for p in pats}
+        for f in filas:
+            conteos[f.pat][f.est] += int(f.n)
+        return {
+            "patologias": pats, "estadios": ests, "conteos": conteos,
+            "total_patologia": {p: sum(conteos[p].values()) for p in pats},
+            "total_estadio": {e: sum(conteos[p][e] for p in pats) for e in ests},
+            "total": sum(int(f.n) for f in filas),
+        }
 
     def enviar_a_concertacion(self, id_nt: int, usuario: int) -> dict:
         """① → ②: desde En proyección o Devuelta (reenvío tras corregir)."""

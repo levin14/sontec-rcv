@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
-  listarServiciosNT, agregarServicioNT, eliminarServicioNT, catalogoServicios, poblacionServicioNT,
+  listarServiciosNT, agregarServicioNT, catalogoServicios, poblacionServicioNT,
 } from '../../api/notas';
 // Formulario ÚNICO de servicio (el mismo de «Nuevo servicio» de Modificar Tecnologías)
 import FormServicio, { AvisosForm } from '../FormServicio';
@@ -45,10 +45,11 @@ const ANCHO_ACC = 104;   // columna de acciones (cuando la tabla es editable)
  *           Tarifa y Pob.Esp. son SIEMPRE texto (solo lectura) en Nueva NT, Editar NT y
  *           Concertación. En Concertación la tarifa se cambia con «Asignar tarifa» (modal).
  * acciones(fila): botones de la columna «Acc.» (si no se indica, la columna no aparece)
+ * eliminados: ids de filas marcadas para eliminar (pendientes de «Guardar»): se ven tachadas
  * barra:    botones extra a la derecha de los filtros · cargando / vacio: estados de la tabla
  */
 export function TablaServicios({ filas, calc, periodo, acciones = null, barra = null,
-                                 cargando = false, vacio = 'Sin servicios.' }) {
+                                 cargando = false, vacio = 'Sin servicios.', eliminados = null }) {
   const [fPat, setFPat] = useState('');
   const [fEst, setFEst] = useState('');     // filtro por ESTADIO
   const [fCups, setFCups] = useState('');   // filtro por código CUPS
@@ -117,8 +118,11 @@ export function TablaServicios({ filas, calc, periodo, acciones = null, barra = 
               const bc = s.patologia === 'DM' ? '#2980b9' : s.patologia === 'HTA' ? '#c0392b' : '#8e44ad';
               // Columnas de la plantilla calculadas con la función única (H, I, K, L y N)
               const r = calc[s._i] || {};
+              // Fila marcada para eliminar (pendiente hasta «Guardar»): tachada y atenuada
+              const tachada = eliminados?.includes(s.id);
               return (
-                <tr key={s.id}>
+                <tr key={s.id} style={tachada ? { opacity: .45, textDecoration: 'line-through' } : undefined}
+                    title={tachada ? 'Se eliminará al guardar la NT' : undefined}>
                   <td><span className="badge" style={{ background: bc }}>{s.patologia}</span></td>
                   <td><span className="badge bg-secondary" style={{ fontSize: '.65rem' }}>{s.estadio}</span></td>
                   <td><code style={{ fontSize: '.67rem' }}>{s.codigo_cups}</code></td>
@@ -158,10 +162,13 @@ export function TablaServicios({ filas, calc, periodo, acciones = null, barra = 
  * periodo: meses con que se calculan las columnas (en Concertación, el período que se está
  *   simulando con «Calcular»); si no se indica, el período guardado de la NT.
  * onTotalServicios(total): total de servicios de la NT = Σ «Costo total» de las filas (como el
- *   =SUM(N…) del Excel), con la función única calcularServicio, para el Resumen NT.
+ *   =SUM(N…) del Excel), con la función única calcularServicio, para el Resumen NT. No cuenta las
+ *   filas marcadas para eliminar.
+ * eliminados / onEliminar(id) / onRestaurar(id): Editar NT (Proyección). «Eliminar» ya no borra al
+ *   instante: MARCA la fila (tachada, con «Deshacer»); se borra al pulsar «Guardar» de la NT.
  */
 export default function TablaServiciosNT({ idNt, editable = true, onResumen, enConcertacion = false,
-                                           periodo, onTotalServicios }) {
+                                           periodo, onTotalServicios, eliminados = [], onEliminar, onRestaurar }) {
   const [items, setItems] = useState([]);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState('');
@@ -185,11 +192,7 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
   useEffect(() => { cargar(); }, [cargar]);
 
   // (Se quitaron guardarFila y setFila: ya no hay edición en línea de la tarifa en Editar NT)
-  async function borrar(it) {
-    if (!window.confirm('¿Eliminar este servicio de la NT?')) return;
-    const r = await eliminarServicioNT(idNt, it.id);
-    if (r.success) { onResumen?.(r.data); cargar(); }
-  }
+  // (Se quitó «borrar» inmediato: la eliminación queda pendiente y la persiste «Guardar» de la NT)
   // Columnas calculadas de cada fila con la función ÚNICA, con la tarifa y la Pob.Esp. guardadas
   // (las que se muestran), para el período indicado (o el de la NT). Se recalculan al recargar las
   // filas (agregar, eliminar, asignar tarifa) o al cambiar el período en Concertación.
@@ -199,7 +202,8 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
     tarifa: s.tarifa, serviciosHabilitados: s.servicios_habilitados,
   })), [items, periodoCalc]);
   // Σ Costo total de las filas = total de servicios de la NT (cuadra con la columna)
-  const totalServicios = useMemo(() => calc.reduce((a, r) => a + r.costo_total, 0), [calc]);
+  const totalServicios = useMemo(() => calc.reduce(
+    (a, r, i) => a + (eliminados.includes(items[i]?.id) ? 0 : r.costo_total), 0), [calc, items, eliminados]);
   useEffect(() => { if (items.length) onTotalServicios?.(totalServicios); }, [totalServicios, items.length, onTotalServicios]);
 
   // Sin edición en línea (igual que Nueva NT RCV y Concertación): Tarifa y Pob.Esp. son texto.
@@ -217,7 +221,7 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
         <i className="fas fa-circle-exclamation me-1"></i>{error}</div>}
 
       <TablaServicios
-        filas={items} calc={calc} periodo={periodoCalc} cargando={cargando}
+        filas={items} calc={calc} periodo={periodoCalc} cargando={cargando} eliminados={eliminados}
         vacio={enConcertacion ? 'Sin servicios.' : 'Sin servicios. Usa “Agregar tecnología”.'}
         barra={<>
           {/* Contrataciones: "Asignar tarifa" (por CUPS). Proyección: "Agregar tecnología" */}
@@ -238,8 +242,13 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
                     onClick={() => setTarifaCups(s.codigo_cups)}>
               <i className="fas fa-tags"></i></button>)}
           {/* (Se quitó «Guardar» de la fila: ya no hay campos editables en la tabla) */}
-          <button className="btn btn-xs btn-outline-danger" title="Eliminar" onClick={() => borrar(s)}>
-            <i className="fas fa-trash"></i></button>
+          {/* Proyección: Eliminar MARCA la fila (pendiente de «Guardar»); Deshacer la desmarca.
+              En Concertación no se eliminan servicios (el backend solo lo permite en Proyección). */}
+          {!enConcertacion && (eliminados.includes(s.id)
+            ? <button className="btn btn-xs btn-outline-secondary" title="Deshacer: no eliminar"
+                      onClick={() => onRestaurar?.(s.id)}><i className="fas fa-rotate-left"></i></button>
+            : <button className="btn btn-xs btn-outline-danger" title="Eliminar (se aplica al Guardar)"
+                      onClick={() => onEliminar?.(s.id)}><i className="fas fa-trash"></i></button>)}
         </>) : null} />
 
       {/* El modal queda abierto tras agregar (mensaje de éxito dentro del formulario); la tabla de

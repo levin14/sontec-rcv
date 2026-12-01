@@ -226,3 +226,26 @@ def test_nt_en_concertacion_no_edita_servicios(client, db, h_admin, poblacion_pg
                                        "(routers/notas.py usa ok(None, …, 404) en vez de fail)")
 def test_nt_inexistente_404(client, h_admin):
     assert_estandar(client.get("/api/notas/99999999", headers=h_admin), 404)
+
+
+def test_resumen_envio_detalle_y_validacion(client, db, h_admin, poblacion_pgp):
+    """Modal «Enviar a concertación»: detalle de la NT y si el ciclo permite enviarla (misma validación)."""
+    d = assert_estandar(_generar(client, h_admin), 200)["data"]
+    r = assert_estandar(client.get(f"/api/notas/{d['id']}/resumen-envio", headers=h_admin), 200)["data"]
+    assert (r["codigo_nt"], r["estado"], r["estado_destino"], r["puede_enviar"]) == \
+        (d["codigo_nt"], "EN_CREACION", "REVISION_PSS", True)
+    assert r["codigo_habilitacion"] == COD and r["pob_susceptible"] == 3 and r["poblacion_asignada"] == 3
+    assert r["valor_total"] == r["valor_total_servicios"] + r["valor_total_medicamentos"]
+    # Desglose patología × estadio (fixture: HTA estadio 1, DM estadio 2, MIXTO sin estadio)
+    pe = r["poblacion_pat_estadio"]
+    assert pe["patologias"] == ["DM", "HTA", "MIXTO"]
+    assert pe["estadios"] == ["1", "2", "3A", "3B", "4", "5", "SIN ESTADIO"]
+    assert (pe["conteos"]["HTA"]["1"], pe["conteos"]["DM"]["2"], pe["conteos"]["MIXTO"]["SIN ESTADIO"]) == (1, 1, 1)
+    assert pe["total"] == 3 == sum(pe["total_patologia"].values()) == sum(pe["total_estadio"].values())
+    # Enviada: el detalle indica que ya no se puede y el envío repetido se rechaza en el backend
+    assert_estandar(client.post(f"/api/notas/{d['id']}/enviar-concertacion", headers=h_admin), 200)
+    r2 = assert_estandar(client.get(f"/api/notas/{d['id']}/resumen-envio", headers=h_admin), 200)["data"]
+    assert r2["puede_enviar"] is False and r2["motivo"]
+    assert client.post(f"/api/notas/{d['id']}/enviar-concertacion", headers=h_admin).json()["success"] is False
+    assert db.execute(text("SELECT COUNT(*) FROM auditoria_log WHERE tabla = 'notas_tecnicas' AND id_registro = :i "
+                           "AND accion = 'ENVIAR_CONCERTACION'"), {"i": d["id"]}).scalar() == 1

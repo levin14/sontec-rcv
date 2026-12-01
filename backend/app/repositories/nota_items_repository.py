@@ -73,12 +73,6 @@ class NotaItemsRepository:
             RETURNING id
         """), {"id": id_nt, "cat": id_cat, "pob": pob, "tar": tarifa, "fa": fa, "fm": fm}).scalar())
 
-    def actualizar_servicio(self, id_nt: int, id_item: int, pob: int, tarifa: int) -> None:
-        self.db.execute(text("""
-            UPDATE nt_cv_servicios_nt SET poblacion_esperada = :pob, tarifa = :tar
-            WHERE id = :it AND id_nota_tecnica = :id
-        """), {"pob": pob, "tar": tarifa, "it": id_item, "id": id_nt})
-
     def asignar_tarifa_cups(self, id_nt: int, codigo_cups: str, tarifa: int) -> int:
         """Asigna la misma tarifa a TODAS las filas de servicios de ESTA NT cuyo
         catálogo tenga el código CUPS indicado (el costo se recalcula después con

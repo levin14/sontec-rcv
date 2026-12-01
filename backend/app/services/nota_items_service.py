@@ -73,29 +73,6 @@ class NotaItemsService:
             "UPDATE notas_tecnicas SET snapshot_enviado = CAST(:j AS JSONB) WHERE id = :id"),
             {"j": json.dumps(detalle, default=str), "id": id_nt})
 
-    def version(self, id_nt: int, tipo: str) -> dict:
-        """Devuelve la NT en la versión pedida:
-          - 'contratada' (por defecto): estado vivo actual (con ajustes de concertación).
-          - 'enviada': el snapshot guardado al enviar a concertación; si no existe
-            (NT aún no enviada) se devuelve el estado vivo como referencia."""
-        self._nt_o_404(id_nt)
-        if tipo == "enviada":
-            row = self.db.execute(text(
-                "SELECT snapshot_enviado FROM notas_tecnicas WHERE id = :id"), {"id": id_nt}).first()
-            snap = row[0] if row else None
-            if snap:
-                # psycopg2 devuelve JSONB ya como dict; si viniera texto, parsear
-                if isinstance(snap, str):
-                    import json
-                    snap = json.loads(snap)
-                snap["version"] = "enviada"
-                return snap
-            det = self.construir_detalle(id_nt); det["version"] = "enviada"
-            det["_sin_snapshot"] = True
-            return det
-        det = self.construir_detalle(id_nt); det["version"] = "contratada"
-        return det
-
     # ─────────────── SERVICIOS Y TECNOLOGÍAS ───────────────
     def _servicios_calculados(self, id_nt: int) -> list[dict]:
         """Servicios de la NT con las columnas de la plantilla calculadas por la función ÚNICA
@@ -142,13 +119,6 @@ class NotaItemsService:
         tar = int(tarifa) if tarifa is not None else int(cat["tarifa_referencia"] or 0)
         self.repo.agregar_servicio(id_nt, id_cat, max(0, int(pob or 0)), max(0, tar),
                                    cat["frec_anual"], cat["frec_mensual"])
-        return self._commit_y_resumen(id_nt)
-
-    def editar_servicio(self, id_nt: int, id_item: int, pob: int, tarifa: int) -> dict:
-        self._nt_en_proyeccion(id_nt, "editar servicios")
-        if not self.repo.servicio_en_nt(id_nt, id_item):
-            raise ErrorNegocio("El servicio no pertenece a esta NT.", 404)
-        self.repo.actualizar_servicio(id_nt, id_item, max(0, int(pob or 0)), max(0, int(tarifa or 0)))
         return self._commit_y_resumen(id_nt)
 
     def asignar_tarifa_cups(self, id_nt: int, codigo_cups: str, tarifa: int, usuario: int) -> dict:
@@ -213,6 +183,45 @@ class NotaItemsService:
         if self.repo.eliminar_medicamento(id_nt, id_item) == 0:
             raise ErrorNegocio("El medicamento no pertenece a esta NT.", 404)
         return self._commit_y_resumen(id_nt)
+
+    # ─────────────── GUARDAR (Editar NT en ① Proyección) ───────────────
+    def guardar_proyeccion(self, id_nt: int, eliminar_servicios: list[int], eliminar_medicamentos: list[int],
+                           medicamentos: list[dict], usuario: int | None) -> dict:
+        """Botón «Guardar» de Editar NT: aplica TODOS los ajustes pendientes de la vista en UNA
+        transacción acotada a ESTA NT: elimina servicios y medicamentos, actualiza población /
+        costo unitario de medicamentos, recalcula los costos (Resumen NT) y audita.
+        Solo en ① Proyección (En proyección / Devuelta). Si una fila no es de esta NT → 404 y no se
+        guarda nada (todo o nada)."""
+        nt = self._nt_en_proyeccion(id_nt, "guardar la NT")
+        antes = self._resumen(id_nt)
+        svc_ids = sorted({int(i) for i in eliminar_servicios or []})
+        med_ids = sorted({int(i) for i in eliminar_medicamentos or []})
+        # Validación previa: toda fila indicada debe pertenecer a esta NT
+        ajenos = [f"servicio #{i}" for i in svc_ids if not self.repo.servicio_en_nt(id_nt, i)]
+        ajenos += [f"medicamento #{i}" for i in med_ids if not self.repo.medicamento_en_nt(id_nt, i)]
+        ajenos += [f"medicamento #{m['id']}" for m in medicamentos or []
+                   if int(m["id"]) not in med_ids and not self.repo.medicamento_en_nt(id_nt, int(m["id"]))]
+        if ajenos:
+            self.db.rollback()
+            raise ErrorNegocio(f"No pertenecen a la NT {nt['codigo_nt']}: {', '.join(ajenos)}. "
+                               "No se guardó ningún cambio.", 404)
+        for i in svc_ids:
+            self.repo.eliminar_servicio(id_nt, i)
+        for i in med_ids:
+            self.repo.eliminar_medicamento(id_nt, i)
+        editados = [m for m in medicamentos or [] if int(m["id"]) not in med_ids]   # los eliminados no se editan
+        for m in editados:
+            self.repo.actualizar_medicamento(id_nt, int(m["id"]), max(0, int(m.get("poblacion") or 0)),
+                                             max(0, int(m.get("costo_unitario") or 0)))
+        despues = self.repo.recalcular_totales(id_nt)
+        auditoria_service.registrar(
+            self.db, usuario, "notas_tecnicas", id_nt, "GUARDAR_PROYECCION",
+            antes=antes,
+            despues={**despues, "codigo_nt": nt["codigo_nt"], "servicios_eliminados": svc_ids,
+                     "medicamentos_eliminados": med_ids, "medicamentos_editados": [int(m["id"]) for m in editados]})
+        self.db.commit()
+        return {**despues, "servicios_eliminados": len(svc_ids), "medicamentos_eliminados": len(med_ids),
+                "medicamentos_editados": len(editados)}
 
     # ─────────────── EXCEL de población: PLANTILLA OFICIAL de Nota Técnica ───────────────
     def excel_poblacion(self, id_nt: int) -> tuple[bytes, str]:

@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { listarNotas, enviarConcertacion } from '../../api/notas';
+import { listarNotas } from '../../api/notas';
+// Confirmación del envío a concertación con el detalle de la NT (reemplaza el confirm nativo)
+import ModalEnviarConcertacion from '../../components/notas/ModalEnviarConcertacion';
 import ModalDevoluciones from '../../components/notas/ModalDevoluciones';
 import Regimen from '../../components/Regimen';
 import TotalFilas from '../../components/TotalFilas';
@@ -10,6 +12,7 @@ import CeldaPrestador from '../../components/CeldaPrestador';
 import EstadoNT from '../../components/ciclo/EstadoNT';
 import FiltroEstadoNT from '../../components/ciclo/FiltroEstadoNT';
 import { EDITABLE_EN } from '../../utils/cicloNT';
+import { useAuth } from '../../context/AuthContext';
 
 const fmtCOP = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
 // Etiquetas, etapas y estados editables vienen del ciclo de vida compartido (utils/cicloNT)
@@ -19,23 +22,23 @@ const EDITABLES = EDITABLE_EN.PROYECCION;
 // Página de listado de NT-RCV con filtros y acciones.
 export default function ListaNotas() {
   const navigate = useNavigate();
+  const { puede } = useAuth();
   const [notas, setNotas] = useState([]);
   // Año por defecto: 2027 (año del código NT); '' = «Todos»
   const [f, setF] = useState({ codigo: '', estado: '', depto: '', mun: '', anio: ANIO_INICIAL });
   const [cargando, setCargando] = useState(false);
   const [msg, setMsg] = useState('');
   const [verDevolucion, setVerDevolucion] = useState(null);   // NT cuyas observaciones de devolución se muestran
+  const [enviar, setEnviar] = useState(null);                 // NT a enviar a concertación (modal abierto)
+  const [aviso, setAviso] = useState('');                     // confirmación de envío (en la página, no alert)
 
   // Envía la NT a Concertación (pide confirmación). Solo desde EN_CREACION o DEVUELTA.
-  async function onEnviar(n) {
-    if (!window.confirm(`¿Enviar la NT ${n.codigo_nt} a concertación?\n`
-      + 'Quedará bloqueada para edición mientras esté en concertación.')) return;
-    setMsg('');
-    try {
-      const r = await enviarConcertacion(n.id);
-      if (r.success) { alert(`✅ NT ${n.codigo_nt} enviada a Concertación.`); cargar(); }
-      else setMsg(r.message);
-    } catch (e) { setMsg(e.response?.data?.message || e.message); }
+  // Enviar a concertación: abre el MODAL con el detalle de la NT (antes: confirm nativo del navegador)
+  function onEnviar(n) { setMsg(''); setAviso(''); setEnviar(n); }
+  function onEnviada(n) {
+    setEnviar(null);
+    setAviso(`NT ${n.codigo_nt} enviada a Concertación: queda bloqueada para edición.`);
+    cargar();
   }
 
   const cargar = useCallback(() => {
@@ -57,6 +60,11 @@ export default function ListaNotas() {
       </div>
 
       {msg && <div className="alert alert-warning py-2" style={{ fontSize: '.8rem' }}>{msg}</div>}
+      {aviso && (
+        <div className="alert alert-success py-2 d-flex align-items-center" role="status" style={{ fontSize: '.8rem' }}>
+          <i className="fas fa-circle-check me-2"></i>{aviso}
+          <button className="btn-close ms-auto" style={{ fontSize: '.6rem' }} onClick={() => setAviso('')} aria-label="Cerrar"></button>
+        </div>)}
 
       {/* Barra de filtros: TODOS los controles en UNA SOLA FILA, centrados verticalmente
           y con espaciado uniforme (gap-2). Responsive: en pantallas pequeñas los
@@ -129,14 +137,22 @@ export default function ListaNotas() {
                 {/* Estado (la etapa del ciclo queda oculta; se ve al pasar el mouse) */}
                 <td className="text-nowrap"><EstadoNT estado={n.estado} /></td>
                 <td className="text-center text-nowrap">
-                  {/* Se eliminó el botón «Ver / Editar» (lápiz): a pedido del usuario, no es necesario */}
-                  {/* Ver NT contratada: SIEMPRE visible (con contrato o sin asignar).
-                      Abre la NT en pantalla completa en modo SOLO LECTURA (?ver=1). */}
-                  <button className="btn btn-xs btn-outline-success me-1"
-                          title={n.numero_contrato ? 'Ver NT contratada (con ajustes)' : 'Ver NT (sin asignar)'}
-                          onClick={() => navigate(`/notas/${n.id}?ver=1`)}>
-                    <i className="fas fa-file-contract"></i>
-                  </button>
+                  {/* UN solo botón según el estado (misma pantalla FormNota, distinto modo):
+                      · En proyección / Devuelta (y con permiso de editar) → «Editar NT» (lápiz)
+                      · Cualquier otro estado → «Ver NT» en SOLO LECTURA (?ver=1)
+                      El backend rechaza cualquier cambio fuera de ① Proyección. */}
+                  {EDITABLES.includes(n.estado) && puede('nt_cv', 'editar') ? (
+                    <button className="btn btn-xs btn-outline-primary me-1" title="Editar NT"
+                            onClick={() => navigate(`/notas/${n.id}`)}>
+                      <i className="fas fa-pen"></i>
+                    </button>
+                  ) : (
+                    <button className="btn btn-xs btn-outline-success me-1"
+                            title={n.numero_contrato ? 'Ver NT contratada (solo lectura)' : 'Ver NT (solo lectura)'}
+                            onClick={() => navigate(`/notas/${n.id}?ver=1`)}>
+                      <i className="fas fa-file-contract"></i>
+                    </button>
+                  )}
                   {/* Enviar a concertación: solo si es editable (EN_CREACION/DEVUELTA);
                       deshabilitado cuando ya fue enviada o aprobada */}
                   {EDITABLES.includes(n.estado) ? (
@@ -171,6 +187,9 @@ export default function ListaNotas() {
 
       {/* Observaciones de devolución desde Concertación (solo lectura) */}
       {verDevolucion && <ModalDevoluciones nota={verDevolucion} onCerrar={() => setVerDevolucion(null)} />}
+      {/* Enviar a concertación: ÚNICO punto de envío (ya no está en Editar NT) */}
+      {enviar && <ModalEnviarConcertacion nota={enviar} onCerrar={() => setEnviar(null)}
+                                          onEnviada={() => onEnviada(enviar)} />}
     </div>
   );
 }

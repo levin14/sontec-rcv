@@ -1,13 +1,14 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useSearchParams, useLocation } from 'react-router-dom';
 import { detalleNota, previewNota, generarNota, actualizarNota, enviarConcertacion, guardarAjustesConcertacion,
-         getConteos, descargarPoblacionExcel } from '../../api/notas';
+         getConteos, descargarPoblacionExcel, guardarNT } from '../../api/notas';
 import TablaPrestadores from '../../components/notas/TablaPrestadores';
 import TablaServiciosNT, { TablaServicios } from '../../components/notas/TablaServiciosNT';
 import TablaMedicamentosNT from '../../components/notas/TablaMedicamentosNT';
 import TablaPoblacionNT from '../../components/notas/TablaPoblacionNT';
 import Regimen from '../../components/Regimen';
 import { EDITABLE_EN, etiquetaEstado } from '../../utils/cicloNT';
+import { useAuth } from '../../context/AuthContext';
 import TotalFilas from '../../components/TotalFilas';
 // Campo de solo lectura (etiqueta + valor como texto) para los datos que no se editan
 import CampoLectura from '../../components/CampoLectura';
@@ -49,8 +50,9 @@ const PATS = [['dm', 'DM', '#2980b9'], ['hta', 'HTA', '#c0392b'], ['mixtos', 'MI
 export default function FormNota() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { puede } = useAuth();
   const esEdicion = !!id;
-  // ?ver=1 → abrir la NT en modo SOLO LECTURA (botón "Ver NT contratada")
+  // ?ver=1 → abrir la NT en modo SOLO LECTURA (botón «Ver NT»); ver «MODO ÚNICO» más abajo
   const [sp] = useSearchParams();
   const soloLectura = sp.get('ver') === '1';
   // ?origen=concertacion → vista de Contrataciones (botón "Revisar" del módulo Concertación).
@@ -100,6 +102,22 @@ export default function FormNota() {
   // Total de servicios que informa la tabla (Σ Costo total) en edición / Concertación
   const [svcTotalEd, setSvcTotalEd] = useState(null);
   const onTotalServiciosEd = useCallback((t) => setSvcTotalEd(t), []);
+  // Total de medicamentos que informa la tabla (con los cambios pendientes)
+  const [medTotalEd, setMedTotalEd] = useState(null);
+  const onTotalMedicamentosEd = useCallback((t) => setMedTotalEd(t), []);
+
+  // ── Ajustes PENDIENTES de Editar NT (se persisten juntos con «Guardar») ──
+  //   svc / med: ids marcados para eliminar · medCambios: { id: { poblacion, costo_unitario } }
+  const PEND_VACIO = { svc: [], med: [], medCambios: {} };
+  const [pend, setPend] = useState(PEND_VACIO);
+  const [recarga, setRecarga] = useState(0);   // al cambiar, las tablas vuelven a leer de la BD
+  const hayPendientes = pend.svc.length > 0 || pend.med.length > 0 || Object.keys(pend.medCambios).length > 0;
+  const marcar = useCallback((tipo, id, si) => setPend(p => ({
+    ...p, [tipo]: si ? [...new Set([...p[tipo], id])] : p[tipo].filter(x => x !== id),
+  })), []);
+  const onCambioMed = useCallback((id, campo, valor) => setPend(p => ({
+    ...p, medCambios: { ...p.medCambios, [id]: { ...p.medCambios[id], [campo]: Math.max(0, Number(valor) || 0) } },
+  })), []);
   // Conteos de población en vivo (de la pestaña Susceptible) para el Resumen NT
   const onConteosSus = useCallback((c) => {
     if (!c) return;
@@ -214,6 +232,8 @@ export default function FormNota() {
   //  · NT abierta desde el listado o desde Concertación → vuelve a ese módulo (sin cambios)
   function volver() {
     if (!esEdicion && filtros) { volverATabla(); refrescarConteos(); return; }
+    // «Volver» es la forma de salir SIN guardar: si hay ajustes pendientes, se confirma descartarlos
+    if (hayPendientes && !window.confirm('Hay cambios sin guardar en la NT. ¿Salir y descartarlos?')) return;
     navigate(vieneDeNueva ? '/notas/nueva' : rutaVolver);
   }
 
@@ -326,7 +346,11 @@ export default function FormNota() {
       if ((chk.data.nuevos || 0) === 0) { window.alert(`ℹ️ ${chk.data.mensaje}`); return; }
       if (!window.confirm(`Se encontraron ${chk.data.nuevos} registros nuevos (actuales: ${chk.data.total_anterior}).\n¿Agregarlos a la NT?`)) return;
       const ap = await actualizarNota(id, true);
-      if (ap.success) { window.alert(`✅ ${ap.data.resumen}`); detalleNota(id).then(r => r.success && setNt(r.data)); }
+      if (ap.success) {
+        window.alert(`✅ ${ap.data.resumen}`);
+        detalleNota(id).then(r => r.success && setNt(r.data));
+        setRecarga(n => n + 1);   // las tablas muestran la población actualizada (los pendientes se conservan)
+      }
       else setMsg(ap.message);
     } catch (e) { setMsg(e.response?.data?.message || e.message); }
     finally { setProc(false); }
@@ -362,16 +386,33 @@ export default function FormNota() {
     } finally { setProc(false); }
   }
 
-  async function onEnviarConcertacion() {
-    if (!window.confirm('¿Enviar esta NT a concertación? No podrás editar la población luego.')) return;
+  // ───────────────────── Guardar (Editar NT, ① Proyección) ─────────────────────
+  // Persiste TODOS los ajustes pendientes de la vista en una sola transacción del backend (eliminar
+  // servicios / medicamentos, población y costo unitario de medicamentos), que además recalcula los
+  // costos (Resumen NT) y registra la auditoría. Devuelve true si se guardó.
+  async function onGuardarNT() {
     setProc(true); setMsg('');
     try {
-      const r = await enviarConcertacion(id);
-      if (r.success) { window.alert('✅ ' + r.message); detalleNota(id).then(x => x.success && setNt(x.data)); }
-      else setMsg(r.message);
-    } catch (e) { setMsg(e.response?.data?.message || e.message); }
+      const r = await guardarNT(id, {
+        eliminar_servicios: pend.svc, eliminar_medicamentos: pend.med,
+        medicamentos: Object.entries(pend.medCambios).map(([mid, c]) => ({ id: Number(mid), ...c })),
+      });
+      if (!r.success) { setMsg(r.message); return false; }
+      setPend(PEND_VACIO); setSvcTotalEd(null); setMedTotalEd(null);
+      setResumenEd({ valor_total_servicios: r.data.valor_total_servicios,
+                     valor_total_medicamentos: r.data.valor_total_medicamentos, valor_total: r.data.valor_total });
+      setRecarga(n => n + 1);                     // las tablas leen lo guardado
+      const d = r.data;
+      window.alert(`✅ ${r.message}\nServicios eliminados: ${d.servicios_eliminados} · Medicamentos eliminados: `
+        + `${d.medicamentos_eliminados} · Medicamentos actualizados: ${d.medicamentos_editados}\n`
+        + `Valor NT: ${cop(d.valor_total)}`);
+      return true;
+    } catch (e) { setMsg(e.response?.data?.message || e.message); return false; }
     finally { setProc(false); }
   }
+
+  // (Se quitó onEnviarConcertacion: el envío a concertación SOLO se hace desde el listado de
+  //  Notas Técnicas RCV, con el modal de confirmación que muestra el detalle de la NT)
 
   // ───────────────────── Cálculos en vivo ─────────────────────
   // Servicios: función ÚNICA (H, I, K, L, N y valor en el período = N × P)
@@ -393,7 +434,8 @@ export default function FormNota() {
   // Edición: servicios = Σ Costo total que informa la tabla (en Concertación, para los meses simulados);
   // medicamentos = el guardado (el costo mensual no depende del período: ya no se escala)
   const totSvcEd = svcTotalEd ?? Number(resumenEd?.valor_total_servicios || 0);
-  const totMedEd = Number(resumenEd?.valor_total_medicamentos || 0);
+  // Medicamentos: lo que informa la tabla (con cambios pendientes); si aún no informa, lo guardado
+  const totMedEd = medTotalEd ?? Number(resumenEd?.valor_total_medicamentos || 0);
   const totSvcView = esEdicion ? totSvcEd : totSvc;
   const totMedView = esEdicion ? totMedEd : totMed;
   const totalView = totSvcView + totMedView;
@@ -412,16 +454,23 @@ export default function FormNota() {
     const c = [...rs]; c[i] = { ...c[i], [campo]: Math.max(0, Number(val) || 0) }; return c;
   }), []);
 
-  // Bloqueo por ETAPA del ciclo de vida (el backend aplica la misma regla):
-  //   · desde Notas Técnicas RCV → editable solo en ① Proyección (En proyección / Devuelta)
-  //   · desde Concertación       → editable solo en ② «Concertación» (una NT «Concertada» ya tiene contrato)
-  // Al avanzar de etapa, la anterior queda en solo lectura.
-  const etapaPantalla = enConcertacion ? 'CONCERTACION' : 'PROYECCION';
-  const ntEditable = !soloLectura && (!esEdicion || EDITABLE_EN[etapaPantalla].includes(nt?.estado));
-  // Con contrato asignado (número registrado o estado de aprobación/posterior)
-  // la NT ya no se modifica: el botón "Actualizar datos" no se renderiza.
-  const tieneContrato = !!String(nt?.datos_basicos?.numero_contrato ?? '').trim() ||
-    ['CONCERTADA', 'EN_EVALUACION', 'EVALUADA', 'ENVIADO_IPS', 'LIQUIDADA'].includes(nt?.estado);
+  // ═══ MODO ÚNICO de la pantalla (una sola vista para crear, editar, revisar y ver la NT) ═══
+  //   · 'nueva'        → /notas/nueva
+  //   · 'concertacion' → /notas/:id?origen=concertacion («Revisar» de Concertación)
+  //   · 'editar'       → /notas/:id, SOLO si la NT está en ① Proyección (En proyección / Devuelta)
+  //                      y el usuario tiene permiso de editar NT
+  //   · 'ver'          → /notas/:id?ver=1, o una NT que ya avanzó de etapa (aunque se abra sin ?ver=1),
+  //                      o sin permiso de edición: SOLO LECTURA
+  // Bloqueo por ETAPA del ciclo de vida: el backend aplica la misma regla en cada endpoint.
+  const editableProyeccion = EDITABLE_EN.PROYECCION.includes(nt?.estado) && puede('nt_cv', 'editar');
+  const modo = !esEdicion ? 'nueva'
+    : enConcertacion ? 'concertacion'
+    : (!soloLectura && editableProyeccion) ? 'editar' : 'ver';
+  const ntEditable = modo === 'nueva' || modo === 'editar'
+    || (modo === 'concertacion' && EDITABLE_EN.CONCERTACION.includes(nt?.estado));
+  // Título según el modo (antes «Editar NT» también en «Ver NT», lo que confundía)
+  const tituloModo = { nueva: 'Nueva Nota Técnica RCV', editar: 'Editar NT', ver: 'Ver NT',
+                       concertacion: ntEditable ? 'Revisar NT' : 'Ver NT' }[modo];
 
   const cv = pob?.curso_vida || {};
   const est = pob?.estadios || {};
@@ -438,8 +487,12 @@ export default function FormNota() {
       <div className="d-flex align-items-center mb-2">
         <h5 className="fw-bold mb-0">
           <i className="fas fa-heart-pulse me-2 text-danger"></i>
-          {esEdicion ? `Editar NT · ${nt?.codigo_nt || ''}` : 'Nueva Nota Técnica RCV'}
+          {esEdicion ? `${tituloModo} · ${nt?.codigo_nt || ''}` : tituloModo}
           {esEdicion && nt?.estado ? ` · ${etiquetaEstado(nt.estado)}` : ''}
+          {/* Distintivo de solo lectura, para que «Ver NT» no se confunda con «Editar NT» */}
+          {esEdicion && nt && !ntEditable && (
+            <span className="badge bg-secondary-subtle text-secondary border ms-2 align-middle" style={{ fontSize: '.7rem' }}>
+              <i className="fas fa-lock me-1"></i>Solo lectura</span>)}
         </h5>
         {/* (El número de contrato ahora se muestra en el campo "N.º Contrato" del formulario) */}
         <div className="ms-auto d-flex align-items-center gap-2">
@@ -450,10 +503,10 @@ export default function FormNota() {
                     onClick={onCalcular} title={`Calcular el valor para ${periodo} mes(es)`}>
               <i className="fas fa-calculator me-1"></i>Calcular
             </button>
-          ) : esEdicion ? (!tieneContrato && (
+          ) : esEdicion ? (modo === 'editar' && (
+            // «Actualizar datos»: solo en modo Editar (① Proyección). En «Ver NT» no se muestra.
             <button type="button" className="btn btn-sm btn-warning"
-                    onClick={onActualizar} disabled={proc || !ntEditable}
-                    title={ntEditable ? 'Actualizar datos' : 'NT en concertación: edición bloqueada'}>
+                    onClick={onActualizar} disabled={proc} title="Actualizar datos">
               <i className="fas fa-rotate me-1"></i>{proc ? '…' : 'Actualizar datos'}
             </button>
           )) : filtros && (
@@ -512,13 +565,15 @@ export default function FormNota() {
                 defecto) y filtra la población por base_pob_suceptible.zona (RURAL → R1, R2 · URBANA →
                 U1, U2 · AMBAS = sin filtro). Se combina con prestador, régimen y modalidad; si cambia,
                 hay que volver a generar. Bloqueada en una NT ya creada (muestra la zona de su población). */}
-            <div className="col-6 nt-col-8">
-              <label className="form-label" htmlFor="nt-zona">Zona</label>
-              <select id="nt-zona" className="form-select form-select-sm" value={zona} disabled={esEdicion}
-                      title={AYUDA_ZONA[zona]}
-                      onChange={e => { setZona(e.target.value); setGenerado(false); setPob(null); }}>
-                {OPCIONES_ZONA_POBLACION.map(z => <option key={z} value={z}>{z}</option>)}
-              </select>
+            {/* En una NT ya creada (cualquier modo) es texto: la zona no se cambia después de crearla */}
+            <div className="col-6 nt-col-8">{esEdicion
+              ? <CampoLectura etiqueta="Zona" valor={zona} title={AYUDA_ZONA[zona]} />
+              : <><label className="form-label" htmlFor="nt-zona">Zona</label>
+                  <select id="nt-zona" className="form-select form-select-sm" value={zona}
+                          title={AYUDA_ZONA[zona]}
+                          onChange={e => { setZona(e.target.value); setGenerado(false); setPob(null); }}>
+                    {OPCIONES_ZONA_POBLACION.map(z => <option key={z} value={z}>{z}</option>)}
+                  </select></>}
             </div>
             {/* Fase de atención, a la derecha de Zona: solo consulta (texto). Se sigue enviando el
                 valor actual al generar / actualizar la NT y en los ajustes de Concertación. */}
@@ -544,35 +599,40 @@ export default function FormNota() {
             {/* Régimen, a la derecha de Fecha fin: select con S y C (el valor enviado es el nombre
                 completo, que es como lo guarda la carga de población). Filtra la población igual que
                 Modalidad Pago; si cambia, hay que volver a generar. Bloqueado en una NT ya creada. */}
-            <div className="col-6 nt-col-8">
-              <label className="form-label" htmlFor="nt-regimen">Régimen</label>
-              <select id="nt-regimen" className="form-select form-select-sm" value={regimen} disabled={esEdicion}
-                      title={regimen} onChange={e => { setRegimen(e.target.value); setGenerado(false); setPob(null); }}>
-                {/* NT antigua con un régimen distinto de S/C: se muestra vacío en lugar de inventar uno */}
-                {!regimen && <option value="">—</option>}
-                {OPCIONES_REGIMEN.map(o => <option key={o.valor} value={o.valor}>{o.etiqueta}</option>)}
-              </select>
+            {/* En una NT ya creada es texto (S / C; vacío si es un régimen antiguo distinto de S/C) */}
+            <div className="col-6 nt-col-8">{esEdicion
+              ? <CampoLectura etiqueta="Régimen" centrado title={regimen || undefined}
+                              valor={OPCIONES_REGIMEN.find(o => o.valor === regimen)?.etiqueta} />
+              : <><label className="form-label" htmlFor="nt-regimen">Régimen</label>
+                  <select id="nt-regimen" className="form-select form-select-sm" value={regimen}
+                          title={regimen} onChange={e => { setRegimen(e.target.value); setGenerado(false); setPob(null); }}>
+                    {!regimen && <option value="">—</option>}
+                    {OPCIONES_REGIMEN.map(o => <option key={o.valor} value={o.valor}>{o.etiqueta}</option>)}
+                  </select></>}
             </div>
             {/* Período, a la derecha de Fecha fin: meses de la NT (1 a 12). Editable al crear la NT y
                 en Concertación (meses a contratar) */}
-            <div className="col-6 nt-col-8">
-              <label className="form-label" htmlFor="nt-periodo">Período (m)</label>
-              <select id="nt-periodo" className="form-select form-select-sm" value={periodo}
-                      title={enConcertacion ? 'Meses a contratar' : 'Meses de la nota técnica'}
-                      disabled={!enConcertacion && esEdicion}
-                      onChange={e => setPeriodo(Number(e.target.value))}>
-                {Array.from({ length: 12 }, (_, i) => i + 1).map(m => <option key={m} value={m}>{m}</option>)}
-              </select>
+            {/* Editar / Ver: texto (el período solo se cambia al crear y en Concertación) */}
+            <div className="col-6 nt-col-8">{esEdicion && !enConcertacion
+              ? <CampoLectura etiqueta="Período (m)" valor={periodo} centrado title="Meses de la nota técnica" />
+              : <><label className="form-label" htmlFor="nt-periodo">Período (m)</label>
+                  <select id="nt-periodo" className="form-select form-select-sm" value={periodo}
+                          title={enConcertacion ? 'Meses a contratar' : 'Meses de la nota técnica'}
+                          onChange={e => setPeriodo(Number(e.target.value))}>
+                    {Array.from({ length: 12 }, (_, i) => i + 1).map(m => <option key={m} value={m}>{m}</option>)}
+                  </select></>}
             </div>
             {/* Modalidad, a la derecha de Período: solo Cápita y PGP. Además filtra la población por
                 ModalidadPago. Bloqueada en una NT ya creada. */}
-            <div className="col-6 nt-col-8">
-              <label className="form-label" htmlFor="nt-modalidad">Modalidad Pago</label>
-              <select id="nt-modalidad" className="form-select form-select-sm" value={modalidad} disabled={esEdicion}
-                      onChange={e => { setModalidad(e.target.value); setGenerado(false); setPob(null); }}>
-                <option value="Cápita">Cápita</option>
-                <option value="PGP">PGP</option>
-              </select>
+            {/* En una NT ya creada es texto */}
+            <div className="col-6 nt-col-8">{esEdicion
+              ? <CampoLectura etiqueta="Modalidad Pago" valor={modalidad} />
+              : <><label className="form-label" htmlFor="nt-modalidad">Modalidad Pago</label>
+                  <select id="nt-modalidad" className="form-select form-select-sm" value={modalidad}
+                          onChange={e => { setModalidad(e.target.value); setGenerado(false); setPob(null); }}>
+                    <option value="Cápita">Cápita</option>
+                    <option value="PGP">PGP</option>
+                  </select></>}
             </div>
           </div>
         </div>
@@ -717,12 +777,20 @@ export default function FormNota() {
             {/* Se mantienen montadas con display:none para no perder datos al cambiar de pestaña */}
             <div style={{ display: tab === 'svc' ? 'block' : 'none' }}>
               {/* En la vista de Contrataciones la tabla muestra "Asignar tarifa" en lugar de "Agregar tecnología" */}
-              <TablaServiciosNT idNt={nt.id} editable={ntEditable} onResumen={onResumenEd} enConcertacion={enConcertacion}
-                                periodo={enConcertacion ? mesesCalc : undefined} onTotalServicios={onTotalServiciosEd} />
+              {/* key={recarga}: tras «Guardar» o «Actualizar datos» la tabla vuelve a leer de la BD.
+                  Eliminar marca la fila (pendiente); «Guardar» la borra. */}
+              <TablaServiciosNT key={`svc-${recarga}`} idNt={nt.id} editable={ntEditable} onResumen={onResumenEd}
+                                enConcertacion={enConcertacion}
+                                periodo={enConcertacion ? mesesCalc : undefined} onTotalServicios={onTotalServiciosEd}
+                                eliminados={pend.svc} onEliminar={i => marcar('svc', i, true)}
+                                onRestaurar={i => marcar('svc', i, false)} />
             </div>
             <div style={{ display: tab === 'med' ? 'block' : 'none' }}>
               {/* Medicamentos: se editan solo en ① Proyección; en Concertación quedan en solo lectura */}
-              <TablaMedicamentosNT idNt={nt.id} editable={ntEditable && !enConcertacion} onResumen={onResumenEd} />
+              <TablaMedicamentosNT key={`med-${recarga}`} idNt={nt.id} editable={ntEditable && !enConcertacion}
+                                   onResumen={onResumenEd} onTotalMedicamentos={onTotalMedicamentosEd}
+                                   eliminados={pend.med} cambios={pend.medCambios} onCambio={onCambioMed}
+                                   onEliminar={i => marcar('med', i, true)} onRestaurar={i => marcar('med', i, false)} />
             </div>
             <div style={{ display: tab === 'sus' ? 'block' : 'none' }}>
               <TablaPoblacionNT idNt={nt.id} tipo="sus" onConteos={onConteosSus} />
@@ -850,21 +918,24 @@ export default function FormNota() {
       )}
 
       {/* ═══ BARRA SUBMIT ═══
-          Solo se muestra si hay alguna ACCIÓN (guardar / enviar). Si únicamente quedaría «Cancelar»
-          (p. ej. Ver NT contratada o una NT que ya no se edita) se oculta: el botón «Volver» de
-          arriba ya cumple esa función y el valor está en «TOTAL NT» del panel Resumen NT. */}
+          Solo se muestra si hay alguna ACCIÓN (guardar / enviar): Nueva NT, Editar NT (Proyección) y
+          Concertación editable. En «Ver NT» se oculta: «Volver» de arriba sale y el valor está en
+          «TOTAL NT» del panel Resumen NT. */}
       {(!esEdicion
         || (enConcertacion && ntEditable)
-        || (!soloLectura && !enConcertacion && ['EN_CREACION', 'DEVUELTA'].includes(nt?.estado))) && (
+        || modo === 'editar') && (
       <div className="sbar">
         <div className="text-dark small">
           <i className="fas fa-calculator me-1"></i>Valor NT{enConcertacion ? ` (${mesesCalc} ${mesesCalc === 1 ? 'mes' : 'meses'})` : ''}:{' '}
           <strong className="text-danger">{cop(totalView)}</strong>
         </div>
         <div className="ms-auto d-flex gap-2">
-          <button className="btn btn-sm btn-outline-secondary" onClick={() => navigate(rutaVolver)}>
-            <i className="fas fa-xmark me-1"></i>Cancelar
-          </button>
+          {/* «Cancelar» solo en Nueva NT (sale al listado; «Volver» regresa a elegir prestador).
+              En Editar NT y Concertación se quitó: repetía «Volver», que es la forma de salir sin guardar. */}
+          {!esEdicion && (
+            <button className="btn btn-sm btn-outline-secondary" onClick={() => navigate(rutaVolver)}>
+              <i className="fas fa-xmark me-1"></i>Cancelar
+            </button>)}
           {/* Contrataciones: guardar los ajustes de la NT (solo mientras está pendiente, sin contrato) */}
           {/* Sin estilo en línea: el radio y el color #5F9EA0 vienen del tema (sontec.css) */}
           {enConcertacion && ntEditable && (
@@ -875,12 +946,20 @@ export default function FormNota() {
             </button>
           )}
           {esEdicion ? (
-            // "Enviar a concertación" es del rol de Proyección: no se muestra en la vista de Contrataciones
-            !soloLectura && !enConcertacion && ['EN_CREACION', 'DEVUELTA'].includes(nt?.estado) && (
-              <button className="btn btn-success flex-fill fw-bold" onClick={onEnviarConcertacion} disabled={proc}>
-                <i className="fas fa-paper-plane me-1"></i>Enviar a concertación
+            // Editar NT (① Proyección): solo [ Guardar ] («Volver», arriba, sale sin guardar).
+            // «Enviar a concertación» ya NO está aquí: se hace desde el listado de Notas Técnicas RCV.
+            // En otro estado la vista es solo lectura (modo 'ver') y no se muestra.
+            modo === 'editar' && (<>
+              {/* Guardar: persiste los ajustes pendientes (eliminaciones y cambios) y recalcula costos */}
+              <button className="btn btn-warning flex-fill fw-bold" onClick={() => onGuardarNT()} disabled={proc}
+                      title={hayPendientes ? 'Guardar los cambios pendientes de la NT' : 'Guardar la NT (recalcula los costos)'}>
+                {proc ? <><span className="spinner-border spinner-border-sm me-1"></span>Guardando…</>
+                      : <><i className="fas fa-floppy-disk me-1"></i>Guardar</>}
+                {hayPendientes && !proc && (
+                  <span className="badge bg-danger ms-2" title="Cambios pendientes">
+                    {pend.svc.length + pend.med.length + Object.keys(pend.medCambios).length}</span>)}
               </button>
-            )
+            </>)
           ) : (<>
             <button className="btn btn-warning flex-fill fw-bold" disabled={proc || !generado}
                     onClick={() => onGuardar(false)}>

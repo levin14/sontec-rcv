@@ -13,8 +13,6 @@ export const listarPlantillasNT = () => api.get('/notas/plantillas').then(r => r
 export const descargarPlantillaNT = (nombre) =>
   api.get(`/notas/plantillas/${encodeURIComponent(nombre)}`, { responseType: 'blob' });
 export const previewNota   = (payload)=> api.post('/notas/preview', payload).then(r => r.data);
-// Versión de la NT: tipo='enviada' (snapshot) | 'contratada' (estado vivo con ajustes)
-export const versionNota   = (id, tipo) => api.get(`/notas/${id}/version`, { params: { tipo } }).then(r => r.data);
 // Descarga (blob) del Excel de población (susceptible + objeto) de la NT
 export const descargarPoblacionExcel = (id) =>
   api.get(`/notas/${id}/poblacion-excel`, { responseType: 'blob' });
@@ -34,6 +32,8 @@ export const getCargas        = (cod)    => api.get('/poblacion/cargas', { param
 export const getConteos       = (f)      => api.get('/poblacion/conteos', { params: f }).then(r => r.data);
 
 // ── Fase 3: Concertación y flujo de estados ──
+// Detalle de la NT para el modal de confirmación del envío (incluye si el ciclo lo permite)
+export const resumenEnvioNT = (id) => api.get(`/notas/${id}/resumen-envio`).then(r => r.data);
 export const enviarConcertacion = (id) => api.post(`/notas/${id}/enviar-concertacion`).then(r => r.data);
 // (Se eliminaron concertar() y enviarIps(): la NT queda «Concertada» solo al asignar el contrato
 //  y de ahí pasa a Evaluación NT.)
@@ -49,6 +49,9 @@ export const enviarAEvaluacion  = (id) => api.post(`/notas/${id}/enviar-evaluaci
 // Historial de observaciones de devolución de una NT (solo lectura, para Notas Técnicas RCV)
 export const getDevoluciones    = (id) => api.get(`/notas/${id}/devoluciones`).then(r => r.data);
 // Ajustes de Contrataciones sobre la NT en Concertación: { periodo_meses, fase_atencion }
+// Editar NT (Proyección) · «Guardar»: eliminaciones de servicios/medicamentos y cambios de
+// medicamentos en UNA transacción; el backend recalcula los costos y audita
+export const guardarNT = (id, payload) => api.post(`/notas/${id}/guardar`, payload).then(r => r.data);
 export const guardarAjustesConcertacion = (id, ajustes) =>
   api.put(`/notas/${id}/ajustes-concertacion`, ajustes).then(r => r.data);
 // Asignar contrato / aprobar NT (marca userAsignado)
@@ -65,7 +68,6 @@ export const listarServiciosNT = (id)            => api.get(`/notas/${id}/servic
 export const agregarServicioNT = (id, payload)   => api.post(`/notas/${id}/servicios`, payload).then(r => r.data);
 // Pob.Esp. calculada con la población de la NT + tarifa del catálogo + si ya está en la NT
 export const poblacionServicioNT = (id, idCat)   => api.get(`/notas/${id}/poblacion-servicio`, { params: { id_catalogo: idCat } }).then(r => r.data);
-export const editarServicioNT  = (id, it, p)     => api.put(`/notas/${id}/servicios/${it}`, p).then(r => r.data);
 export const eliminarServicioNT= (id, it)        => api.delete(`/notas/${id}/servicios/${it}`).then(r => r.data);
 // Concertación: asigna una tarifa a TODAS las filas de la NT con ese código CUPS
 export const asignarTarifaCups = (id, codigo_cups, tarifa) =>

@@ -1,8 +1,5 @@
-import { useState, useEffect, useCallback } from 'react';
-import {
-  listarMedicamentosNT, agregarMedicamentoNT, editarMedicamentoNT,
-  eliminarMedicamentoNT, catalogoMedicamentos,
-} from '../../api/notas';
+import { useState, useEffect, useCallback, useMemo } from 'react';
+import { listarMedicamentosNT, agregarMedicamentoNT, catalogoMedicamentos } from '../../api/notas';
 // Cálculo ÚNICO de medicamentos (fórmulas de la plantilla NT_RCV)
 import { calcularMedicamento } from '../../utils/calculoServicio';
 
@@ -10,21 +7,28 @@ const cop = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
 
 /**
  * Tabla "Medicamentos" de una NT (modo edición).
- * Agregar desde catálogo, editar población/costo unitario y eliminar; informa
- * el resumen de costos al padre tras cada cambio.
+ * Agregar desde catálogo (se guarda al instante, con su modal). Editar población / costo unitario y
+ * eliminar quedan PENDIENTES (la fila cambiada se resalta y la eliminada se tacha, con «Deshacer»)
+ * y se guardan todos juntos con el botón «Guardar» de la NT (Editar NT, ① Proyección).
+ *
+ * eliminados: ids marcados para eliminar · cambios: { id: { poblacion, costo_unitario } }
+ * onEliminar(id) / onRestaurar(id) / onCambio(id, campo, valor): los maneja la NT (FormNota)
+ * onTotalMedicamentos(total): Σ costo mensual con los cambios pendientes (sin los eliminados)
  */
-export default function TablaMedicamentosNT({ idNt, editable = true, onResumen }) {
+export default function TablaMedicamentosNT({ idNt, editable = true, onResumen, eliminados = [], cambios = {},
+                                              onEliminar, onRestaurar, onCambio, onTotalMedicamentos }) {
   const [items, setItems] = useState([]);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState('');
   const [fQ, setFQ] = useState('');
   const [modal, setModal] = useState(false);
+  const [listo, setListo] = useState(false);   // ya se leyó la tabla al menos una vez
 
   const cargar = useCallback(() => {
     setCargando(true); setError('');
     listarMedicamentosNT(idNt)
       .then(r => {
-        if (r.success) { setItems(r.data.items || []); onResumen?.(r.data.resumen); }
+        if (r.success) { setItems(r.data.items || []); setListo(true); onResumen?.(r.data.resumen); }
         else setError(r.message || 'No se pudieron cargar los medicamentos.');
       })
       .catch(e => setError(e.response?.data?.message || e.message))
@@ -32,22 +36,17 @@ export default function TablaMedicamentosNT({ idNt, editable = true, onResumen }
   }, [idNt, onResumen]);
   useEffect(() => { cargar(); }, [cargar]);
 
-  async function guardarFila(it) {
-    const r = await editarMedicamentoNT(idNt, it.id, {
-      poblacion: Math.round(it.poblacion || 0), costo_unitario: Math.round(it.costo_unitario || 0),
-    });
-    if (r.success) { onResumen?.(r.data); cargar(); }
-  }
-  async function borrar(it) {
-    if (!window.confirm('¿Eliminar este medicamento de la NT?')) return;
-    const r = await eliminarMedicamentoNT(idNt, it.id);
-    if (r.success) { onResumen?.(r.data); cargar(); }
-  }
-  function setFila(i, campo, val) {
-    setItems(xs => { const c = [...xs]; c[i] = { ...c[i], [campo]: Math.max(0, Number(val) || 0) }; return c; });
-  }
+  // (Se quitaron guardarFila / borrar inmediatos: los cambios se guardan con «Guardar» de la NT)
+  // Filas con los cambios pendientes aplicados (lo que se ve y lo que suma al Resumen NT)
+  const filas = useMemo(() => items.map(m => ({ ...m, ...(cambios[m.id] || {}) })), [items, cambios]);
+  const totalMedicamentos = useMemo(() => filas.reduce((a, m) => a + (eliminados.includes(m.id) ? 0
+    : calcularMedicamento({ poblacion: m.poblacion, frecMensual: m.frec_mensual, costoUnitario: m.costo_unitario })
+        .costo_mensual), 0), [filas, eliminados]);
+  // Solo después de la primera lectura (antes informaría 0 y el Resumen NT parpadearía)
+  useEffect(() => { if (listo) onTotalMedicamentos?.(totalMedicamentos); },
+    [totalMedicamentos, listo, onTotalMedicamentos]);
 
-  const vis = items.map((m, i) => ({ ...m, _i: i })).filter(m =>
+  const vis = filas.map((m, i) => ({ ...m, _i: i })).filter(m =>
     !fQ || (`${m.codigo_cum}${m.nombre}${m.principio_activo}`).toLowerCase().includes(fQ.toLowerCase()));
 
   return (
@@ -81,8 +80,13 @@ export default function TablaMedicamentosNT({ idNt, editable = true, onResumen }
                 Sin medicamentos. Usa “Agregar medicamento”.</td></tr>)}
             {vis.map(m => {
               const c = calcularMedicamento({ poblacion: m.poblacion, frecMensual: m.frec_mensual, costoUnitario: m.costo_unitario });
+              const tachada = eliminados.includes(m.id);
+              const cambiada = !!cambios[m.id] && !tachada;
               return (
-                <tr key={m.id}>
+                // Pendientes de «Guardar»: eliminada → tachada · cambiada → resaltada
+                <tr key={m.id} className={cambiada ? 'table-warning' : undefined}
+                    style={tachada ? { opacity: .45, textDecoration: 'line-through' } : undefined}
+                    title={tachada ? 'Se eliminará al guardar la NT' : cambiada ? 'Cambio pendiente de guardar' : undefined}>
                   <td><code style={{ fontSize: '.67rem' }}>{m.codigo_cum}</code></td>
                   <td style={{ fontSize: '.67rem' }}>{m.nombre}</td>
                   <td style={{ fontSize: '.67rem' }}>{m.principio_activo || '—'}</td>
@@ -90,22 +94,24 @@ export default function TablaMedicamentosNT({ idNt, editable = true, onResumen }
                   <td style={{ fontSize: '.67rem' }}>{m.via_administracion || '—'}</td>
                   <td className="text-center">{m.frec_diaria}</td>
                   <td className="text-center">{m.frec_mensual}</td>
-                  <td>{editable
+                  <td>{editable && !tachada
                     ? <input type="number" min={0} value={m.poblacion}
-                             onChange={e => setFila(m._i, 'poblacion', e.target.value)} />
+                             onChange={e => onCambio?.(m.id, 'poblacion', e.target.value)} />
                     : m.poblacion}</td>
                   <td className="text-center">{Math.round(c.total_mensual)}</td>
-                  <td>{editable
+                  <td>{editable && !tachada
                     ? <input type="number" min={0} value={m.costo_unitario}
-                             onChange={e => setFila(m._i, 'costo_unitario', e.target.value)} />
+                             onChange={e => onCambio?.(m.id, 'costo_unitario', e.target.value)} />
                     : cop(m.costo_unitario)}</td>
                   <td style={{ fontWeight: 600, color: '#0d3b6e' }}>{cop(c.costo_mensual)}</td>
                   {editable && (
                     <td className="text-nowrap">
-                      <button className="btn btn-xs btn-outline-success me-1" title="Guardar" onClick={() => guardarFila(m)}>
-                        <i className="fas fa-floppy-disk"></i></button>
-                      <button className="btn btn-xs btn-outline-danger" title="Eliminar" onClick={() => borrar(m)}>
-                        <i className="fas fa-trash"></i></button>
+                      {/* Eliminar MARCA la fila (se aplica al «Guardar» de la NT); Deshacer la desmarca */}
+                      {tachada
+                        ? <button className="btn btn-xs btn-outline-secondary" title="Deshacer: no eliminar"
+                                  onClick={() => onRestaurar?.(m.id)}><i className="fas fa-rotate-left"></i></button>
+                        : <button className="btn btn-xs btn-outline-danger" title="Eliminar (se aplica al Guardar)"
+                                  onClick={() => onEliminar?.(m.id)}><i className="fas fa-trash"></i></button>}
                     </td>)}
                 </tr>);
             })}

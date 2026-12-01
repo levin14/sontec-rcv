@@ -242,3 +242,70 @@ def _get_ya(client, h, id_nt, id_cat):
 def test_poblacion_servicio_catalogo_inexistente_422(client, h_admin, nt_nueva):
     assert_estandar(client.get(f"/api/notas/{nt_nueva}/poblacion-servicio", headers=h_admin,
                                params={"id_catalogo": 99999999}), 422)
+
+
+def test_nt_enviada_queda_en_solo_lectura_en_el_backend(client, db, h_admin, nt_nueva):
+    """«Ver NT» = solo lectura: enviada a Concertación, la API rechaza (409) toda edición de Proyección,
+    aunque se llame directamente (el frontend ya no ofrece «Editar NT» en ese estado)."""
+    items = assert_estandar(client.get(f"/api/notas/{nt_nueva}/servicios", headers=h_admin), 200)["data"]["items"]
+    assert_estandar(client.post(f"/api/notas/{nt_nueva}/enviar-concertacion", headers=h_admin), 200)
+    rutas = [
+        ("post", f"/api/notas/{nt_nueva}/servicios", {"id_catalogo": items[0]["id_catalogo"]}),
+        ("delete", f"/api/notas/{nt_nueva}/servicios/{items[0]['id']}", None),
+        ("post", f"/api/notas/{nt_nueva}/actualizar", {"confirmar": True}),
+    ]
+    for metodo, ruta, cuerpo in rutas:
+        r = getattr(client, metodo)(ruta, headers=h_admin, **({"json": cuerpo} if cuerpo else {}))
+        assert_estandar(r, 409)
+    # Las rutas retiradas ya no existen
+    assert client.get(f"/api/notas/{nt_nueva}/version", headers=h_admin).status_code in (404, 405)
+    assert client.put(f"/api/notas/{nt_nueva}/servicios/{items[0]['id']}", headers=h_admin,
+                      json={"poblacion_esperada": 1, "tarifa": 1}).status_code in (404, 405)
+
+
+# ───────── Editar NT · botón «Guardar» (ajustes pendientes en una transacción) ─────────
+def _guardar(client, h, id_nt, **body):
+    return client.post(f"/api/notas/{id_nt}/guardar", headers=h, json=body)
+
+
+def test_guardar_nt_aplica_pendientes_recalcula_y_audita(client, db, h_admin, nt_nueva):
+    svc = assert_estandar(client.get(f"/api/notas/{nt_nueva}/servicios", headers=h_admin), 200)["data"]["items"]
+    # 2 medicamentos de prueba en la NT (el catálogo de desarrollo puede estar vacío; se revierten al final)
+    for cum in ("QA-CUM-1", "QA-CUM-2"):
+        cat = db.execute(text("INSERT INTO nt_cv_catalogo_medicamentos (codigo_cum, nombre) VALUES (:c, :c) "
+                              "RETURNING id"), {"c": cum}).scalar()
+        db.execute(text("INSERT INTO nt_cv_medicamentos_nt (id_nota_tecnica, id_catalogo, poblacion, costo_unitario) "
+                        "VALUES (:n, :c, 3, 100)"), {"n": nt_nueva, "c": cat})
+    meds = assert_estandar(client.get(f"/api/notas/{nt_nueva}/medicamentos", headers=h_admin), 200)["data"]["items"]
+    assert len(meds) >= 2
+    cuerpo = {"eliminar_servicios": [svc[0]["id"]], "eliminar_medicamentos": [meds[0]["id"]],
+              "medicamentos": [{"id": meds[1]["id"], "poblacion": 7, "costo_unitario": 1234}]}
+    d = assert_estandar(_guardar(client, h_admin, nt_nueva, **cuerpo), 200)["data"]
+    assert (d["servicios_eliminados"], d["medicamentos_eliminados"], d["medicamentos_editados"]) == (1, 1, 1)
+    # Persistido y acotado a la NT
+    assert db.execute(text("SELECT COUNT(*) FROM nt_cv_servicios_nt WHERE id = :i"), {"i": svc[0]["id"]}).scalar() == 0
+    assert db.execute(text("SELECT COUNT(*) FROM nt_cv_medicamentos_nt WHERE id = :i"),
+                      {"i": meds[0]["id"]}).scalar() == 0
+    assert tuple(db.execute(text("SELECT poblacion, costo_unitario FROM nt_cv_medicamentos_nt WHERE id = :i"),
+                            {"i": meds[1]["id"]}).one()) == (7, 1234)
+    # Medicamentos recalculados como el Excel: costo mensual = 30 × 7 × 1.234 (frec. mensual por defecto 30)
+    assert d["valor_total_medicamentos"] == 30 * 7 * 1234
+    # Recalculado: el valor de servicios guardado = Σ de su columna «Costo total»
+    s, m = _valor_nt(db, nt_nueva)
+    assert s == db.execute(text("SELECT COALESCE(SUM(costo_total),0) FROM nt_cv_servicios_nt "
+                                "WHERE id_nota_tecnica = :n"), {"n": nt_nueva}).scalar()
+    assert d["valor_total_servicios"] == s
+    # Auditoría
+    assert db.execute(text("SELECT COUNT(*) FROM auditoria_log WHERE tabla = 'notas_tecnicas' AND id_registro = :n "
+                           "AND accion = 'GUARDAR_PROYECCION'"), {"n": nt_nueva}).scalar() == 1
+
+
+def test_guardar_nt_todo_o_nada_con_fila_ajena(client, db, h_admin, nt_nueva):
+    svc = assert_estandar(client.get(f"/api/notas/{nt_nueva}/servicios", headers=h_admin), 200)["data"]["items"]
+    assert_estandar(_guardar(client, h_admin, nt_nueva, eliminar_servicios=[svc[0]["id"], 99999999]), 404)
+    assert db.execute(text("SELECT COUNT(*) FROM nt_cv_servicios_nt WHERE id = :i"), {"i": svc[0]["id"]}).scalar() == 1
+
+
+def test_guardar_nt_bloqueado_fuera_de_proyeccion(client, h_admin, nt_nueva):
+    assert_estandar(client.post(f"/api/notas/{nt_nueva}/enviar-concertacion", headers=h_admin), 200)
+    assert_estandar(_guardar(client, h_admin, nt_nueva), 409)

@@ -36,6 +36,12 @@ class AsignarContratoIn(BaseModel):
 
 
 # ── Transiciones de estado (EPS) ──
+# Detalle de la NT para el modal de confirmación del envío (solo lectura)
+@router.get("/notas/{id_nt}/resumen-envio", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
+def resumen_envio(id_nt: int, db: Session = Depends(get_db)):
+    return ok(ConcertacionService(db).resumen_envio(id_nt), "Resumen de la NT a enviar.")
+
+
 @router.post("/notas/{id_nt}/enviar-concertacion",
              dependencies=[Depends(require_permiso("nt_cv", "editar"))])
 def enviar_concertacion(id_nt: int, claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
