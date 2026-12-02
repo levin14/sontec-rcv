@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { listarConcertacion, devolverNota, asignarContrato, enviarAEvaluacion } from '../../api/notas';
+import { listarConcertacion, devolverNota, asignarContrato, enviarAEvaluacion, resumenEnvioNT } from '../../api/notas';
+// Detalle de la NT (mismo diseño del modal «Enviar a concertación»)
+import { EncabezadoNT, CondicionesNT, PoblacionNT, CostosNT, Dato } from '../../components/notas/DetalleNT';
 import { useAuth } from '../../context/AuthContext';
 import Regimen from '../../components/Regimen';
 import TotalFilas from '../../components/TotalFilas';
@@ -40,9 +42,10 @@ const COLUMNAS = [
   { t: 'Fecha fin', w: 92 },
   { t: 'Costo Total', w: 112, cls: 'text-end' },
   { t: 'Estado', w: 158 },   // la etapa del ciclo queda oculta (se ve al pasar el mouse)
-  { t: 'Acciones', w: 258 },   // cabe [Revisar][Devolver][Contrato] o [Revisar][Evaluación]
+  // Botones solo con ícono: el caso más largo [👁][↺][📄] ≈ 3 × 26 px + 2 separaciones + relleno de la celda.
+  { t: 'Acciones', w: 110 },
 ];
-const ANCHO_TABLA = COLUMNAS.reduce((s, c) => s + c.w, 0);   // 1837 px
+const ANCHO_TABLA = COLUMNAS.reduce((s, c) => s + c.w, 0);   // 1689 px
 
 /**
  * Módulo Concertación — BANDEJA DE ENTRADA (inbox).
@@ -166,7 +169,7 @@ export default function ListaConcertacion() {
                 {/* Estado (la etapa del ciclo queda oculta; se ve al pasar el mouse) */}
                 <td className="celda-corta"><EstadoNT estado={n.estado} /></td>
                 <td>
-                  {/* Acciones en una sola línea (con el tema nuevo no caben apiladas) */}
+                  {/* Acciones en una sola línea, solo íconos (el nombre va en el tooltip y en aria-label) */}
                   <div className="d-flex gap-1 flex-nowrap">
                     {/* Revisar la NT en la vista de Contrataciones (?origen=concertacion) */}
                     <button className="btn btn-xs btn-outline-secondary" title="Revisar" onClick={() => navigate(`/notas/${n.id}?origen=concertacion`)}>
@@ -177,18 +180,18 @@ export default function ListaConcertacion() {
                     {n.estado === 'CONCERTADA' && puede('concertacion', 'editar') && (
                       <span title={n.numero_contrato ? 'Pasar la NT a la etapa de Evaluación NT'
                                                      : 'Primero asigne el N.º de contrato para pasarla a Evaluación'}>
-                        <button className="btn btn-xs btn-primary" disabled={!n.numero_contrato}
+                        <button className="btn btn-xs btn-primary" disabled={!n.numero_contrato} aria-label="Evaluación"
                                 onClick={() => setModal({ tipo: 'evaluacion', nt: n })}>
-                          <i className="fas fa-share-from-square me-1"></i>Evaluación</button>
+                          <i className="fas fa-share-from-square"></i></button>
                       </span>)}
                     {/* Devolver / Contrato: solo en «Concertación» (EDITABLE_EN.CONCERTACION) */}
                     {EDITABLE_EN.CONCERTACION.includes(n.estado) && (<>
-                      <button className="btn btn-xs btn-outline-danger" title="Devolver con observaciones"
+                      <button className="btn btn-xs btn-outline-danger" title="Devolver con observaciones" aria-label="Devolver"
                               onClick={() => setModal({ tipo: 'devolver', nt: n })}>
-                        <i className="fas fa-rotate-left me-1"></i>Devolver</button>
+                        <i className="fas fa-rotate-left"></i></button>
                       <button className="btn btn-xs btn-success" title="Contrato: asignar número y vigencia (aprueba la NT)"
-                              onClick={() => setModal({ tipo: 'contrato', nt: n })}>
-                        <i className="fas fa-file-contract me-1"></i>Contrato</button>
+                              aria-label="Contrato" onClick={() => setModal({ tipo: 'contrato', nt: n })}>
+                        <i className="fas fa-file-contract"></i></button>
                     </>)}
                   </div>
                 </td>
@@ -281,13 +284,26 @@ function ModalDevolver({ nt, onCerrar, onHecho, onError }) {
   );
 }
 
-/* Modal de ASIGNAR CONTRATO con resumen y confirmación */
+/* Modal de ASIGNAR CONTRATO con el DETALLE de la NT y confirmación.
+   El detalle (habilitación, NIT, ubicación, condiciones, población susceptible y objeto y
+   costos servicios + medicamentos = total) sale de GET /api/notas/{id}/resumen-envio: los mismos
+   datos y diseño del modal «Enviar a concertación». Cuenta solo lo VIGENTE (lo excluido en
+   Concertación se informa aparte y no suma). */
 function ModalContrato({ nt, onCerrar, onHecho, onError }) {
   const [numero, setNumero] = useState('');
   // Vigencia del contrato
   const [fInicio, setFInicio] = useState('');
   const [fFin, setFFin] = useState('');
   const [proc, setProc] = useState(false);
+  const [d, setD] = useState(null);            // detalle de la NT
+  const [errDetalle, setErrDetalle] = useState('');
+  useEffect(() => {
+    let vigente = true;                         // evita escribir el estado si el modal ya se cerró
+    resumenEnvioNT(nt.id)
+      .then(r => { if (vigente) { if (r.success) setD(r.data); else setErrDetalle(r.message); } })
+      .catch(e => vigente && setErrDetalle(e.response?.data?.message || e.message));
+    return () => { vigente = false; };
+  }, [nt.id]);
   // Fechas en formato AAAA-MM-DD: la comparación de texto equivale a la de fechas
   const fechasCompletas = !!fInicio && !!fFin;
   const fechasInvalidas = fechasCompletas && fFin < fInicio;
@@ -304,12 +320,57 @@ function ModalContrato({ nt, onCerrar, onHecho, onError }) {
   }
   return (
     <div className="modal-backdrop-sontec" onClick={onCerrar}>
-      <div className="modal-sontec" onClick={e => e.stopPropagation()} style={{ maxWidth: 560 }}>
-        <div className="modal-sontec-head"><strong><i className="fas fa-file-contract me-2"></i>Contrato · {nt.codigo_nt}</strong>
-          <button className="btn-close" onClick={onCerrar}></button></div>
+      {/* Modal amplio (820 px) como «Enviar a concertación»: encabezado → condiciones → población
+          (susceptible y objeto) → costos → datos del contrato → advertencia */}
+      <div className="modal-sontec" onClick={e => e.stopPropagation()} style={{ maxWidth: 820 }}
+           role="dialog" aria-modal="true" aria-labelledby="titulo-contrato">
+        <div className="modal-sontec-head">
+          <strong id="titulo-contrato"><i className="fas fa-file-contract me-2"></i>Contrato · {nt.codigo_nt}</strong>
+          <button className="btn-close" onClick={onCerrar} aria-label="Cerrar"></button></div>
         <div className="modal-sontec-body">
-          {/* Advertencia explícita: acción irreversible */}
-          <div className="alert alert-warning py-2" style={{ fontSize: '.78rem' }}>
+          {errDetalle && <div className="alert alert-danger py-2" style={{ fontSize: '.8rem' }}>
+            <i className="fas fa-triangle-exclamation me-2"></i>No se pudo cargar el detalle de la NT: {errDetalle}</div>}
+          {!d && !errDetalle && (
+            <div className="text-center text-muted py-3"><span className="spinner-border spinner-border-sm me-2"></span>
+              Cargando el detalle de la NT…</div>)}
+
+          {d && (<>
+            {/* Prestador | NIT, código de habilitación (debajo del NIT), departamento, municipio.
+                Sin el código NT: ya está en el título del modal. */}
+            <EncabezadoNT d={d} habilitacionDerecha sinCodigo />
+            {/* Régimen, modalidad, período, zona, servicios y medicamentos vigentes (+ excluidos) y,
+                además, fecha de envío y estado actual (sin «Fase» ni el título «Condiciones de la NT») */}
+            <CondicionesNT d={d} sinTitulo extra={<>
+              <Dato e="Enviada" v={fecha(nt.updated_at)} col ancho={95} />
+              <Dato e="Estado" v={<EstadoNT estado={nt.estado} />} title="" col ancho={95} />
+            </>} />
+            {/* Población: solo susceptible y objeto (sin la tabla por patología × estadio) */}
+            <PoblacionNT d={d} />
+            {/* Servicios + medicamentos = valor del contrato (solo lo vigente) */}
+            <CostosNT d={d} etiquetaTotal="Total a contratar" />
+          </>)}
+
+          {/* Datos del contrato: número y vigencia en una sola fila, ENCIMA de la advertencia */}
+          <div className="row g-2 mt-2">
+            <div className="col-md-4">
+              <label className="form-label-xs">Número de contrato</label>
+              <input className="form-control form-control-sm" value={numero}
+                     onChange={e => setNumero(e.target.value)} placeholder="Ej. 2027000001114" />
+            </div>
+            <div className="col-md-4">
+              <label className="form-label-xs">Fecha inicio *</label>
+              <input type="date" className="form-control form-control-sm" value={fInicio}
+                     max={fFin || undefined} onChange={e => setFInicio(e.target.value)} />
+            </div>
+            <div className="col-md-4">
+              <label className="form-label-xs">Fecha fin *</label>
+              <input type="date" className={`form-control form-control-sm${fechasInvalidas ? ' is-invalid' : ''}`}
+                     value={fFin} min={fInicio || undefined} onChange={e => setFFin(e.target.value)} />
+              {fechasInvalidas && <div className="invalid-feedback">La fecha fin no puede ser anterior a la fecha inicio.</div>}
+            </div>
+          </div>
+          {/* Advertencia explícita: acción irreversible (debajo de los datos del contrato) */}
+          <div className="alert alert-warning py-2 mt-3 mb-0" style={{ fontSize: '.78rem' }}>
             <i className="fas fa-triangle-exclamation me-1"></i>
             <strong>Atención:</strong> una vez asignado el número de contrato:
             <ul className="mb-0 mt-1 ps-3">
@@ -317,33 +378,6 @@ function ModalContrato({ nt, onCerrar, onHecho, onError }) {
               <li>La población susceptible quedará <strong>asignada</strong> y
                   <strong> no podrá reasignarse</strong> a otro prestador ni a otra NT.</li>
             </ul>
-          </div>
-          {/* Resumen de la NT */}
-          <table className="table table-sm s-tbl mb-2">
-            <tbody>
-              <tr><td className="text-muted">Prestador</td><td>{nt.prestador}</td></tr>
-              <tr><td className="text-muted">Régimen</td><td><Regimen valor={nt.regimen} /></td></tr>
-              <tr><td className="text-muted">Modalidad</td><td>{nt.modalidad_pago || '—'}</td></tr>
-              <tr><td className="text-muted">Población susceptible</td><td>{(nt.pob_susceptible || 0).toLocaleString('es-CO')}</td></tr>
-              <tr><td className="text-muted">Costo total</td><td>{fmtCOP(nt.costo_total)}</td></tr>
-            </tbody>
-          </table>
-          <label className="form-label-xs">Número de contrato</label>
-          <input className="form-control form-control-sm" value={numero}
-                 onChange={e => setNumero(e.target.value)} placeholder="Ej. CTO-2026-001" />
-          {/* Vigencia del contrato */}
-          <div className="row g-2 mt-1">
-            <div className="col-6">
-              <label className="form-label-xs">Fecha inicio *</label>
-              <input type="date" className="form-control form-control-sm" value={fInicio}
-                     max={fFin || undefined} onChange={e => setFInicio(e.target.value)} />
-            </div>
-            <div className="col-6">
-              <label className="form-label-xs">Fecha fin *</label>
-              <input type="date" className={`form-control form-control-sm${fechasInvalidas ? ' is-invalid' : ''}`}
-                     value={fFin} min={fInicio || undefined} onChange={e => setFFin(e.target.value)} />
-              {fechasInvalidas && <div className="invalid-feedback">La fecha fin no puede ser anterior a la fecha inicio.</div>}
-            </div>
           </div>
         </div>
         <div className="modal-sontec-foot">

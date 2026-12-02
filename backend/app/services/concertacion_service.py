@@ -49,10 +49,14 @@ class ConcertacionService:
         except ErrorNegocio as e:
             puede, motivo = False, e.message
         b = nt.get("datos_basicos") or {}
-        n_svc = self.db.execute(text("SELECT COUNT(*) FROM nt_cv_servicios_nt WHERE id_nota_tecnica = :i"),
-                                {"i": id_nt}).scalar()
-        n_med = self.db.execute(text("SELECT COUNT(*) FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :i"),
-                                {"i": id_nt}).scalar()
+        # Conteos VIGENTES y EXCLUIDOS en Concertación (también lo usa el modal «Contrato»). En
+        # Proyección no hay exclusiones (al devolver se restauran), así que ahí excluidos = 0.
+        n_svc, x_svc = self.db.execute(text(
+            "SELECT COUNT(*) FILTER (WHERE NOT excluido_concertacion), COUNT(*) FILTER (WHERE excluido_concertacion) "
+            "FROM nt_cv_servicios_nt WHERE id_nota_tecnica = :i"), {"i": id_nt}).one()
+        n_med, x_med = self.db.execute(text(
+            "SELECT COUNT(*) FILTER (WHERE NOT excluido_concertacion), COUNT(*) FILTER (WHERE excluido_concertacion) "
+            "FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :i"), {"i": id_nt}).one()
         svc, med = int(nt.get("valor_total_servicios") or 0), int(nt.get("valor_total_medicamentos") or 0)
         return {
             "id": id_nt, "codigo_nt": nt["codigo_nt"],
@@ -67,6 +71,7 @@ class ConcertacionService:
             "pob_objeto": int(b.get("pob_objeto") or 0),
             "poblacion_asignada": self.pob.contar_asignados(nt["codigo_nt"]),
             "servicios": int(n_svc or 0), "medicamentos": int(n_med or 0),
+            "servicios_excluidos": int(x_svc or 0), "medicamentos_excluidos": int(x_med or 0),
             "valor_total_servicios": svc, "valor_total_medicamentos": med, "valor_total": svc + med,
             "created_at": nt.get("created_at"),
             "poblacion_pat_estadio": self._poblacion_pat_estadio(id_nt),
@@ -107,6 +112,8 @@ class ConcertacionService:
         # ajuste en concertación. Import local para evitar dependencia circular.
         from app.services.nota_items_service import NotaItemsService
         NotaItemsService(self.db).guardar_snapshot_enviado(id_nt)
+        # Versión enviada en las filas: tarifas y período (lo que se restaura si se devuelve)
+        NotaItemsRepository(self.db).guardar_version_enviada(id_nt)
         estado = ciclo_nt.transicionar(self.db, self.nts, nt, "enviar_concertacion", usuario)
         self.nts.bitacora(id_nt, usuario, "ENVIO_REVISION")
         self.db.commit()
@@ -119,11 +126,19 @@ class ConcertacionService:
         nt = self._nt(id_nt)
         if not (observaciones or "").strip():
             raise ErrorNegocio("Las observaciones de la devolución son obligatorias.", 422)
+        ciclo_nt.validar_transicion(nt, "devolver")   # antes de tocar nada
+        # La NT vuelve a Proyección EXACTAMENTE como se envió: sin las exclusiones de Concertación y
+        # con las tarifas y el período enviados (ej.: 564 servicios enviados, 10 excluidos → 564)
+        items = NotaItemsRepository(self.db)
+        restaurado = items.restaurar_version_enviada(id_nt)
+        restaurado["valor_total"] = items.recalcular_totales(id_nt)["valor_total"]
         estado = ciclo_nt.transicionar(self.db, self.nts, nt, "devolver", usuario,
                                        detalle={"observaciones": observaciones.strip()})
         self.nts.bitacora(id_nt, usuario, "DEVOLUCION", observaciones.strip())
+        auditoria_service.registrar(self.db, usuario, "notas_tecnicas", id_nt, "RESTAURAR_AL_DEVOLVER",
+                                    despues={"codigo_nt": nt["codigo_nt"], **restaurado})
         self.db.commit()
-        return {"codigo_nt": nt["codigo_nt"], "estado": estado}
+        return {"codigo_nt": nt["codigo_nt"], "estado": estado, "restaurado": restaurado}
 
     def asignar_contrato(self, id_nt: int, numero: str | None, usuario: int,
                          fecha_inicio: date | None = None, fecha_fin: date | None = None) -> dict:
@@ -160,11 +175,14 @@ class ConcertacionService:
     FASES = ("Tratamiento", "Promoción", "Prevención", "Diagnóstico", "Rehabilitación")
 
     def guardar_ajustes(self, id_nt: int, periodo_meses: int, fase_atencion: str | None,
-                        usuario: int) -> dict:
-        """Guarda los ajustes que Contrataciones hace a la NT en Concertación:
-        período (meses a contratar) y fase de atención; recalcula el valor de la
-        NT para ese período. Solo afecta a la NT indicada y solo mientras está
-        pendiente (con contrato asignado ya no se modifica)."""
+                        usuario: int, excluir: dict | None = None, restaurar: dict | None = None) -> dict:
+        """Guarda los ajustes que Contrataciones hace a la NT en Concertación: período (meses a
+        contratar), fase de atención y las EXCLUSIONES de servicios / medicamentos (excluir y
+        restaurar: {"svc": [ids], "med": [ids]}). Recalcula el valor de la NT (sin las filas
+        excluidas). Todo en UNA transacción, solo sobre la NT indicada y solo en Concertación.
+
+        Las exclusiones son LOCALES a Concertación: la fila se MARCA (no se borra), así la versión
+        de Proyección queda intacta y se restaura completa si la NT se devuelve."""
         nt = self._nt(id_nt)
         ciclo_nt.exigir_etapa(nt, ciclo_nt.CONCERTACION, "guardar ajustes de concertación")
         if not isinstance(periodo_meses, int) or not 1 <= periodo_meses <= 12:
@@ -176,17 +194,39 @@ class ConcertacionService:
         antes = self.nts.datos_ajuste(id_nt)
         if antes is None:
             raise ErrorNegocio("La NT no tiene datos básicos para ajustar.", 404)
+        items = NotaItemsRepository(self.db)
+        excluir = {k: sorted({int(i) for i in (excluir or {}).get(k) or []}) for k in ("svc", "med")}
+        restaurar = {k: sorted({int(i) for i in (restaurar or {}).get(k) or []}) for k in ("svc", "med")}
+        # Validación previa (todo o nada): cada fila debe ser de ESTA NT
+        en_nt = {"svc": items.servicio_en_nt, "med": items.medicamento_en_nt}
+        ajenos = [f"{'servicio' if k == 'svc' else 'medicamento'} #{i}"
+                  for k in ("svc", "med") for i in excluir[k] + restaurar[k] if not en_nt[k](id_nt, i)]
+        if ajenos:
+            raise ErrorNegocio(f"No pertenecen a la NT {nt['codigo_nt']}: {', '.join(ajenos)}. "
+                               "No se guardó ningún cambio.", 404)
+
         self.nts.guardar_ajustes(id_nt, periodo_meses, fase)
-        # Recalcula servicios y valor de la NT para el nuevo período (función única de cálculo)
-        valor = NotaItemsRepository(self.db).recalcular_totales(id_nt)["valor_total"]
-        self.nts.bitacora(id_nt, usuario, "AJUSTE_REALIZADO",
-                          f"Período {periodo_meses} mes(es)" + (f" · Fase {fase}" if fase else ""))
+        cambios = {}
+        for k in ("svc", "med"):
+            cambios[f"excluidos_{k}"] = items.marcar_excluidos(id_nt, k, excluir[k], True, usuario)
+            cambios[f"restaurados_{k}"] = items.marcar_excluidos(id_nt, k, restaurar[k], False, usuario)
+        # Recalcula servicios y valor de la NT para el nuevo período y SIN las filas excluidas
+        valor = items.recalcular_totales(id_nt)["valor_total"]
+        detalle = f"Período {periodo_meses} mes(es)" + (f" · Fase {fase}" if fase else "")
+        if any(cambios.values()):
+            detalle += (f" · Excluidos: {cambios['excluidos_svc']} servicio(s), {cambios['excluidos_med']} medicamento(s)"
+                        f" · Restaurados: {cambios['restaurados_svc']} servicio(s), {cambios['restaurados_med']} medicamento(s)")
+        self.nts.bitacora(id_nt, usuario, "AJUSTE_REALIZADO", detalle)
         despues = {"periodo_meses": periodo_meses, "fase_atencion": fase or antes.get("fase_atencion"),
                    "valor_nota_tecnica": valor}
         auditoria_service.registrar(self.db, usuario, "nt_cv_datos_basicos", id_nt, "AJUSTE_CONCERTACION",
                                     antes={k: antes.get(k) for k in despues}, despues=despues)
+        if any(cambios.values()):
+            auditoria_service.registrar(
+                self.db, usuario, "notas_tecnicas", id_nt, "EXCLUSION_CONCERTACION",
+                despues={"codigo_nt": nt["codigo_nt"], "excluir": excluir, "restaurar": restaurar, **cambios})
         self.db.commit()
-        return {"codigo_nt": nt["codigo_nt"], **despues}
+        return {"codigo_nt": nt["codigo_nt"], **despues, **cambios}
 
     # (Se eliminó concertar(): pasaba a CONCERTADA sin contrato. Desde la unificación,
     #  «Concertada» solo se alcanza al ASIGNAR CONTRATO.)

@@ -189,17 +189,17 @@ function GraficaGeo({ filtros, onEntrar, onMunicipio, onVolver }) {
             {enMunicipios ? `Población por municipio · ${geo.departamento}` : 'Población por departamento'}
             {cargando && <i className="fas fa-spinner fa-spin ms-2 text-muted" title="Actualizando…"></i>}
           </div>
-          {/* Ruta de navegación: muestra el departamento (y municipio) seleccionado */}
+          {/* Ruta de navegación: muestra el departamento (y municipio) seleccionado. En la vista por
+              departamento no se muestra texto (se quitó «Pulse un departamento para ver sus municipios»). */}
+          {enMunicipios && (
           <div className="graf-desc d-flex flex-wrap align-items-center gap-1">
-            {enMunicipios ? (<>
               <button type="button" className="btn btn-link btn-sm p-0 align-baseline" style={{ fontSize: 'inherit' }}
                       onClick={onVolver} title="Volver a la vista por departamento">Departamentos</button>
               <i className="fas fa-chevron-right" style={{ fontSize: '.55rem' }}></i>
               <strong className="text-dark">{geo.departamento}</strong>
               {mun && <><i className="fas fa-chevron-right" style={{ fontSize: '.55rem' }}></i><strong className="text-dark">{mun}</strong></>}
               <span className="ms-1">· pulse un municipio para filtrarlo</span>
-            </>) : <span>Pulse un departamento para ver sus municipios</span>}
-          </div>
+          </div>)}
           {filas.length > 0 && (
             <div className="graf-leyenda-linea">
               {LEYENDA_ASIG.map(l => <span key={l.t}><span className="graf-muestra" style={{ background: l.c }}></span>{l.t}</span>)}
@@ -306,7 +306,6 @@ export default function GraficasPoblacion() {
       <div className="pag-encab">
         <div>
           <h5 className="fw-bold mb-0"><i className="fas fa-chart-column me-2 text-secondary"></i>Gráficas de población</h5>
-          <div className="pag-sub">Distribución de la población susceptible por patología, estadio, curso de vida, sexo, régimen y municipio</div>
         </div>
         {cargando && <div className="pag-fecha"><i className="fas fa-spinner fa-spin me-1"></i>Actualizando…</div>}
       </div>
@@ -396,7 +395,7 @@ export default function GraficasPoblacion() {
 
           {/* Patología: asignada vs pendiente (apilada, 2 series → leyenda) */}
           <div className="col-md-6">
-            <TarjetaGrafica titulo="Por patología" subtitulo="Asignada vs pendiente por asignar"
+            <TarjetaGrafica titulo="Por patología"
               leyenda={[{ t: 'Asignada', c: C.asignada }, { t: 'Pendiente', c: C.pendiente }]}
               filas={d.por_patologia}
               columnas={[{ k: 'k', t: 'Patología' }, { k: 'asignada', t: 'Asignada', num: true }, { k: 'pendiente', t: 'Pendiente', num: true }]}>
@@ -414,27 +413,27 @@ export default function GraficasPoblacion() {
           </div>
 
           <div className="col-md-6">
-            <TarjetaGrafica titulo="Por estadio ERC" subtitulo="Enfermedad renal crónica"
+            <TarjetaGrafica titulo="Por estadio ERC"
               filas={d.por_estadio} columnas={colsN('Estadio')}>
               <Columnas data={d.por_estadio} />
             </TarjetaGrafica>
           </div>
 
           <div className="col-md-6">
-            <TarjetaGrafica titulo="Por curso de vida" subtitulo="Grupos de edad" filas={d.por_curso_vida} columnas={colsN('Curso de vida')} alto={200}>
+            <TarjetaGrafica titulo="Por curso de vida" filas={d.por_curso_vida} columnas={colsN('Curso de vida')} alto={200}>
               <Barras data={d.por_curso_vida} anchoEtiqueta={150} />
             </TarjetaGrafica>
           </div>
 
           <div className="col-md-3">
-            <TarjetaGrafica titulo="Por sexo" subtitulo="Femenino y masculino"filas={d.por_sexo} columnas={colsN('Sexo')} alto={200}>
+            <TarjetaGrafica titulo="Por sexo" filas={d.por_sexo} columnas={colsN('Sexo')} alto={200}>
               <Columnas data={d.por_sexo} />
             </TarjetaGrafica>
           </div>
 
           <div className="col-md-3">
             {/* Régimen abreviado S / C (igual que en las tablas); el nombre completo va en el subtítulo */}
-            <TarjetaGrafica titulo="Por régimen" subtitulo="S = Subsidiado · C = Contributivo"
+            <TarjetaGrafica titulo="Por régimen"
               filas={regimenAbreviado} columnas={colsN('Régimen')} alto={200}>
               <Columnas data={regimenAbreviado} />
             </TarjetaGrafica>
@@ -445,7 +444,7 @@ export default function GraficasPoblacion() {
 
           {/* Prestadores con MÁS población pendiente por asignar a una NT (top 10) */}
           <div className="col-12">
-            <TarjetaGrafica titulo="Pendiente por asignar por prestador" subtitulo="Los 10 prestadores con más población sin NT"
+            <TarjetaGrafica titulo="Pendiente por asignar por prestador"
               leyenda={LEYENDA_ASIG} filas={d.por_prestador_pendiente} columnas={colsAsig('Prestador')}
               alto={Math.max(120, (d.por_prestador_pendiente?.length || 0) * 34 + 30)}>
               <BarrasAsignacion data={d.por_prestador_pendiente} anchoEtiqueta={190} />

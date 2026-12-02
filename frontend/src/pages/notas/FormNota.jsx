@@ -101,17 +101,24 @@ export default function FormNota() {
   // (en Concertación, para el período que se está simulando con «Calcular»)
   // Total de servicios que informa la tabla (Σ Costo total) en edición / Concertación
   const [svcTotalEd, setSvcTotalEd] = useState(null);
-  const onTotalServiciosEd = useCallback((t) => setSvcTotalEd(t), []);
+  // Conteo de filas que suman (vigentes) y que no (excluidas en Concertación / marcadas)
+  const [cntSvc, setCntSvc] = useState(null);
+  const [cntMed, setCntMed] = useState(null);
+  const onTotalServiciosEd = useCallback((t, c) => { setSvcTotalEd(t); if (c) setCntSvc(c); }, []);
   // Total de medicamentos que informa la tabla (con los cambios pendientes)
   const [medTotalEd, setMedTotalEd] = useState(null);
-  const onTotalMedicamentosEd = useCallback((t) => setMedTotalEd(t), []);
+  const onTotalMedicamentosEd = useCallback((t, c) => { setMedTotalEd(t); if (c) setCntMed(c); }, []);
 
   // ── Ajustes PENDIENTES de Editar NT (se persisten juntos con «Guardar») ──
   //   svc / med: ids marcados para eliminar · medCambios: { id: { poblacion, costo_unitario } }
-  const PEND_VACIO = { svc: [], med: [], medCambios: {} };
+  //   svcRest / medRest (Concertación): filas YA excluidas que se marcan para volver a incluir
+  //   En Concertación svc / med son EXCLUSIONES locales (no tocan la versión de Proyección).
+  const PEND_VACIO = { svc: [], med: [], medCambios: {}, svcRest: [], medRest: [] };
   const [pend, setPend] = useState(PEND_VACIO);
   const [recarga, setRecarga] = useState(0);   // al cambiar, las tablas vuelven a leer de la BD
-  const hayPendientes = pend.svc.length > 0 || pend.med.length > 0 || Object.keys(pend.medCambios).length > 0;
+  const nPendientes = pend.svc.length + pend.med.length + Object.keys(pend.medCambios).length
+    + pend.svcRest.length + pend.medRest.length;
+  const hayPendientes = nPendientes > 0;
   const marcar = useCallback((tipo, id, si) => setPend(p => ({
     ...p, [tipo]: si ? [...new Set([...p[tipo], id])] : p[tipo].filter(x => x !== id),
   })), []);
@@ -357,8 +364,12 @@ export default function FormNota() {
   }
 
   // ───────────────────── Calcular (vista de Contrataciones) ─────────────────────
-  // Simula el valor para otro período sin guardar: la tabla de servicios recalcula sus filas con
-  // la función única para esos meses (las actividades ANUALES no se prorratean).
+  // Simula el valor para el Período (m) elegido, sin guardar: la tabla de servicios recalcula sus filas
+  // con la función ÚNICA (frecuencias H/I, cumplimientos K/L y Costo total N = M × L × C) para esos
+  // meses (las actividades ANUALES no se prorratean). El TOTAL suma SOLO las filas vigentes de la
+  // versión de Concertación: sin los servicios / medicamentos excluidos (guardados o marcados). Los
+  // medicamentos usan su costo mensual (no depende del período). Al «Guardar ajustes», el backend
+  // recalcula con las mismas fórmulas y las mismas exclusiones, así que el valor guardado coincide.
   function onCalcular() {
     setMesesCalc(Number(periodo) || 12);
   }
@@ -369,10 +380,22 @@ export default function FormNota() {
   async function onGuardarAjustes() {
     setProc(true); setMsg('');
     try {
-      const r = await guardarAjustesConcertacion(id, { periodo_meses: Number(periodo), fase_atencion: fase });
+      // Además del período y la fase, las EXCLUSIONES / RESTAURACIONES de servicios y medicamentos
+      // (solo en Concertación: la versión de Proyección no cambia y se restaura si la NT se devuelve)
+      const r = await guardarAjustesConcertacion(id, {
+        periodo_meses: Number(periodo), fase_atencion: fase,
+        excluir_servicios: pend.svc, excluir_medicamentos: pend.med,
+        restaurar_servicios: pend.svcRest, restaurar_medicamentos: pend.medRest,
+      });
       if (r.success) {
         setMesesCalc(Number(periodo));        // los totales quedan calculados con lo guardado
-        window.alert(`✅ ${r.message}\nPeríodo: ${r.data.periodo_meses} mes(es) · Valor NT: ${cop(r.data.valor_nota_tecnica)}`);
+        setPend(PEND_VACIO); setSvcTotalEd(null); setMedTotalEd(null);
+        setRecarga(n => n + 1);               // las tablas leen las exclusiones guardadas
+        const d = r.data;
+        const exc = (d.excluidos_svc || d.excluidos_med || d.restaurados_svc || d.restaurados_med)
+          ? `\nExcluidos: ${d.excluidos_svc || 0} servicio(s), ${d.excluidos_med || 0} medicamento(s) · `
+            + `Restaurados: ${d.restaurados_svc || 0} servicio(s), ${d.restaurados_med || 0} medicamento(s)` : '';
+        window.alert(`✅ ${r.message}\nPeríodo: ${d.periodo_meses} mes(es) · Valor NT: ${cop(d.valor_nota_tecnica)}${exc}`);
         // Recarga la NT y su resumen guardado (el backend recalculó los valores del nuevo período)
         detalleNota(id).then(x => {
           if (!x.success) return;
@@ -498,12 +521,8 @@ export default function FormNota() {
         <div className="ms-auto d-flex align-items-center gap-2">
           {/* Acción de cálculo de la NT (antes al final de la fila de condiciones):
               Contrataciones → Calcular · Proyección → Actualizar datos · Nueva NT → Generar NT */}
-          {enConcertacion ? (
-            <button type="button" className="btn btn-sm btn-warning"
-                    onClick={onCalcular} title={`Calcular el valor para ${periodo} mes(es)`}>
-              <i className="fas fa-calculator me-1"></i>Calcular
-            </button>
-          ) : esEdicion ? (modo === 'editar' && (
+          {/* (Concertación: «Calcular» se movió a la barra inferior, a la izquierda de «Guardar ajustes») */}
+          {enConcertacion ? null : esEdicion ? (modo === 'editar' && (
             // «Actualizar datos»: solo en modo Editar (① Proyección). En «Ver NT» no se muestra.
             <button type="button" className="btn btn-sm btn-warning"
                     onClick={onActualizar} disabled={proc} title="Actualizar datos">
@@ -727,6 +746,9 @@ export default function FormNota() {
                 {enConcertacion && (
                   <span className="text-muted" style={{ fontSize: '.7rem' }}>
                     <i className="fas fa-calendar-days me-1"></i>Calculado para {mesesCalc} {mesesCalc === 1 ? 'mes' : 'meses'}
+                    {/* Qué suma el total: solo servicios y medicamentos vigentes (sin los excluidos) */}
+                    {cntSvc && <><br />{cntSvc.vigentes} servicio(s){cntMed ? ` y ${cntMed.vigentes} medicamento(s)` : ''} vigentes
+                      {(cntSvc.fuera + (cntMed?.fuera || 0)) > 0 && ` · ${cntSvc.fuera + (cntMed?.fuera || 0)} excluido(s) no suman`}</>}
                   </span>)}
               </div>
             </div>
@@ -783,14 +805,18 @@ export default function FormNota() {
                                 enConcertacion={enConcertacion}
                                 periodo={enConcertacion ? mesesCalc : undefined} onTotalServicios={onTotalServiciosEd}
                                 eliminados={pend.svc} onEliminar={i => marcar('svc', i, true)}
-                                onRestaurar={i => marcar('svc', i, false)} />
+                                onRestaurar={i => marcar('svc', i, false)}
+                                restaurar={pend.svcRest} onRestaurarExcluido={(i, si) => marcar('svcRest', i, si)} />
             </div>
             <div style={{ display: tab === 'med' ? 'block' : 'none' }}>
               {/* Medicamentos: se editan solo en ① Proyección; en Concertación quedan en solo lectura */}
-              <TablaMedicamentosNT key={`med-${recarga}`} idNt={nt.id} editable={ntEditable && !enConcertacion}
+              {/* Proyección: editar / eliminar · Concertación: solo excluir / restaurar (locales a Concertación) */}
+              <TablaMedicamentosNT key={`med-${recarga}`} idNt={nt.id} editable={ntEditable}
+                                   enConcertacion={enConcertacion}
                                    onResumen={onResumenEd} onTotalMedicamentos={onTotalMedicamentosEd}
                                    eliminados={pend.med} cambios={pend.medCambios} onCambio={onCambioMed}
-                                   onEliminar={i => marcar('med', i, true)} onRestaurar={i => marcar('med', i, false)} />
+                                   onEliminar={i => marcar('med', i, true)} onRestaurar={i => marcar('med', i, false)}
+                                   restaurar={pend.medRest} onRestaurarExcluido={(i, si) => marcar('medRest', i, si)} />
             </div>
             <div style={{ display: tab === 'sus' ? 'block' : 'none' }}>
               <TablaPoblacionNT idNt={nt.id} tipo="sus" onConteos={onConteosSus} />
@@ -922,7 +948,7 @@ export default function FormNota() {
           Concertación editable. En «Ver NT» se oculta: «Volver» de arriba sale y el valor está en
           «TOTAL NT» del panel Resumen NT. */}
       {(!esEdicion
-        || (enConcertacion && ntEditable)
+        || enConcertacion
         || modo === 'editar') && (
       <div className="sbar">
         <div className="text-dark small">
@@ -938,11 +964,20 @@ export default function FormNota() {
             </button>)}
           {/* Contrataciones: guardar los ajustes de la NT (solo mientras está pendiente, sin contrato) */}
           {/* Sin estilo en línea: el radio y el color #5F9EA0 vienen del tema (sontec.css) */}
+          {/* Concertación: [ Calcular ] [ Guardar ajustes ] — Calcular simula el valor para el
+              Período (m) sin guardar (también en una NT ya Concertada); Guardar ajustes lo persiste */}
+          {enConcertacion && (
+            <button type="button" className="btn btn-sm btn-warning fw-bold"
+                    onClick={onCalcular} title={`Calcular el valor para ${periodo} mes(es) (sin los excluidos)`}>
+              <i className="fas fa-calculator me-1"></i>Calcular
+            </button>)}
           {enConcertacion && ntEditable && (
             <button className="btn btn-sm btn-success fw-bold"
-                    onClick={onGuardarAjustes} disabled={proc} title="Guardar período y fase de la NT">
+                    onClick={onGuardarAjustes} disabled={proc}
+                    title="Guardar período, fase y exclusiones de la NT (solo en Concertación)">
               {proc ? <><span className="spinner-border spinner-border-sm me-1"></span>Guardando…</>
                     : <><i className="fas fa-floppy-disk me-1"></i>Guardar ajustes</>}
+              {hayPendientes && !proc && <span className="badge bg-danger ms-2" title="Cambios pendientes">{nPendientes}</span>}
             </button>
           )}
           {esEdicion ? (
@@ -957,7 +992,7 @@ export default function FormNota() {
                       : <><i className="fas fa-floppy-disk me-1"></i>Guardar</>}
                 {hayPendientes && !proc && (
                   <span className="badge bg-danger ms-2" title="Cambios pendientes">
-                    {pend.svc.length + pend.med.length + Object.keys(pend.medCambios).length}</span>)}
+                    {nPendientes}</span>)}
               </button>
             </>)
           ) : (<>

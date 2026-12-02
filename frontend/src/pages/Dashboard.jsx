@@ -123,13 +123,12 @@ export default function Dashboard() {
 
   return (
     <div>
-      {/* Encabezado: título, descripción y fecha del día */}
+      {/* Encabezado: título y fecha del día (sin texto descriptivo) */}
       <div className="pag-encab">
         <div>
           <h5 className="fw-bold mb-0">
             <i className="fas fa-gauge-high me-2 text-secondary"></i>Dashboard · {usuario?.nombre}
           </h5>
-          <div className="pag-sub">Resumen general de notas técnicas y población susceptible</div>
         </div>
         <div className="pag-fecha"><i className="far fa-calendar me-1"></i>{hoy}</div>
       </div>
@@ -159,7 +158,7 @@ export default function Dashboard() {
       <div className="row g-2">
         {/* NT por estado: barras horizontales para que los nombres de estado se lean completos */}
         <div className="col-md-7">
-          <TarjetaGrafica titulo="NT por estado" descripcion="Cantidad de notas técnicas en cada estado" vacio={!porEstado.length}>
+          <TarjetaGrafica titulo="NT por estado" vacio={!porEstado.length}>
             <ResponsiveContainer width="100%" height={Math.max(180, porEstado.length * 34 + 30)}>
               <BarChart data={porEstado} layout="vertical" margin={{ top: 4, right: 32, left: 4, bottom: 4 }}>
                 <CartesianGrid horizontal={false} stroke={C.rejilla} />
@@ -176,7 +175,7 @@ export default function Dashboard() {
 
         {/* Población: con contrato / en NT sin contrato / sin NT. Dona con el total en el centro y leyenda con cifras */}
         <div className="col-md-5">
-          <TarjetaGrafica titulo="Población susceptible" descripcion="Asignada a una NT frente a pendiente por asignar" vacio={!pob.total}>
+          <TarjetaGrafica titulo="Población susceptible" vacio={!pob.total}>
             <div className="graf-dona">
               <div className="graf-dona-graf">
                 <ResponsiveContainer width="100%" height={190}>
@@ -230,7 +229,7 @@ export default function Dashboard() {
         {/* Población por régimen (S / C): barras horizontales con cantidad y porcentaje (el backend ya lo enviaba
             y no se mostraba) */}
         <div className="col-md-5">
-          <TarjetaGrafica titulo="Población por régimen" descripcion="Registros de población susceptible" vacio={!porRegimen.length}>
+          <TarjetaGrafica titulo="Población por régimen" vacio={!porRegimen.length}>
             <ResponsiveContainer width="100%" height={210}>
               <BarChart data={porRegimen} layout="vertical" margin={{ top: 4, right: 96, left: 4, bottom: 4 }}>
                 <CartesianGrid horizontal={false} stroke={C.rejilla} />

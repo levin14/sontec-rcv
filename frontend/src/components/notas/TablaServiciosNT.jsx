@@ -122,7 +122,7 @@ export function TablaServicios({ filas, calc, periodo, acciones = null, barra = 
               const tachada = eliminados?.includes(s.id);
               return (
                 <tr key={s.id} style={tachada ? { opacity: .45, textDecoration: 'line-through' } : undefined}
-                    title={tachada ? 'Se eliminará al guardar la NT' : undefined}>
+                    title={tachada ? 'Fuera de la NT: se elimina / excluye al guardar, o ya excluida en Concertación' : undefined}>
                   <td><span className="badge" style={{ background: bc }}>{s.patologia}</span></td>
                   <td><span className="badge bg-secondary" style={{ fontSize: '.65rem' }}>{s.estadio}</span></td>
                   <td><code style={{ fontSize: '.67rem' }}>{s.codigo_cups}</code></td>
@@ -164,11 +164,16 @@ export function TablaServicios({ filas, calc, periodo, acciones = null, barra = 
  * onTotalServicios(total): total de servicios de la NT = Σ «Costo total» de las filas (como el
  *   =SUM(N…) del Excel), con la función única calcularServicio, para el Resumen NT. No cuenta las
  *   filas marcadas para eliminar.
- * eliminados / onEliminar(id) / onRestaurar(id): Editar NT (Proyección). «Eliminar» ya no borra al
- *   instante: MARCA la fila (tachada, con «Deshacer»); se borra al pulsar «Guardar» de la NT.
+ * eliminados / onEliminar(id) / onRestaurar(id): filas marcadas PENDIENTES (tachadas, con «Deshacer»).
+ *   · Editar NT (Proyección): se BORRAN al pulsar «Guardar» de la NT.
+ *   · Concertación: se EXCLUYEN al pulsar «Guardar ajustes» (solo en Concertación: la versión de
+ *     Proyección no cambia y, si la NT se devuelve, vuelven todas).
+ * restaurar / onRestaurarExcluido(id, si): Concertación. Filas YA excluidas (s.excluido_concertacion)
+ *   que se marcan para volver a incluir al «Guardar ajustes».
  */
 export default function TablaServiciosNT({ idNt, editable = true, onResumen, enConcertacion = false,
-                                           periodo, onTotalServicios, eliminados = [], onEliminar, onRestaurar }) {
+                                           periodo, onTotalServicios, eliminados = [], onEliminar, onRestaurar,
+                                           restaurar = [], onRestaurarExcluido }) {
   const [items, setItems] = useState([]);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState('');
@@ -201,10 +206,18 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
     periodo: periodoCalc, periodicidad: s.frec_gpc, poblacion: s.poblacion_esperada,
     tarifa: s.tarifa, serviciosHabilitados: s.servicios_habilitados,
   })), [items, periodoCalc]);
-  // Σ Costo total de las filas = total de servicios de la NT (cuadra con la columna)
+  // Filas FUERA de la versión vigente: excluidas en Concertación (y no marcadas para restaurar) o
+  // marcadas como pendientes de eliminar / excluir. Se ven tachadas y no suman.
+  const idsFuera = useMemo(() => items.filter(s =>
+    (s.excluido_concertacion && !restaurar.includes(s.id)) || eliminados.includes(s.id)).map(s => s.id),
+  [items, eliminados, restaurar]);
+  // Σ Costo total de las filas vigentes = total de servicios de la NT (cuadra con la columna)
   const totalServicios = useMemo(() => calc.reduce(
-    (a, r, i) => a + (eliminados.includes(items[i]?.id) ? 0 : r.costo_total), 0), [calc, items, eliminados]);
-  useEffect(() => { if (items.length) onTotalServicios?.(totalServicios); }, [totalServicios, items.length, onTotalServicios]);
+    (a, r, i) => a + (idsFuera.includes(items[i]?.id) ? 0 : r.costo_total), 0), [calc, items, idsFuera]);
+  // Total + conteo de filas: vigentes (suman) y fuera (excluidas / marcadas), para el Resumen NT
+  useEffect(() => {
+    if (items.length) onTotalServicios?.(totalServicios, { vigentes: items.length - idsFuera.length, fuera: idsFuera.length });
+  }, [totalServicios, items.length, idsFuera.length, onTotalServicios]);
 
   // Sin edición en línea (igual que Nueva NT RCV y Concertación): Tarifa y Pob.Esp. son texto.
   // Pob.Esp. es calculada (población según patología/estadio); la tarifa solo se cambia en
@@ -221,7 +234,7 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
         <i className="fas fa-circle-exclamation me-1"></i>{error}</div>}
 
       <TablaServicios
-        filas={items} calc={calc} periodo={periodoCalc} cargando={cargando} eliminados={eliminados}
+        filas={items} calc={calc} periodo={periodoCalc} cargando={cargando} eliminados={idsFuera}
         vacio={enConcertacion ? 'Sin servicios.' : 'Sin servicios. Usa “Agregar tecnología”.'}
         barra={<>
           {/* Contrataciones: "Asignar tarifa" (por CUPS). Proyección: "Agregar tecnología" */}
@@ -242,13 +255,11 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
                     onClick={() => setTarifaCups(s.codigo_cups)}>
               <i className="fas fa-tags"></i></button>)}
           {/* (Se quitó «Guardar» de la fila: ya no hay campos editables en la tabla) */}
-          {/* Proyección: Eliminar MARCA la fila (pendiente de «Guardar»); Deshacer la desmarca.
-              En Concertación no se eliminan servicios (el backend solo lo permite en Proyección). */}
-          {!enConcertacion && (eliminados.includes(s.id)
-            ? <button className="btn btn-xs btn-outline-secondary" title="Deshacer: no eliminar"
-                      onClick={() => onRestaurar?.(s.id)}><i className="fas fa-rotate-left"></i></button>
-            : <button className="btn btn-xs btn-outline-danger" title="Eliminar (se aplica al Guardar)"
-                      onClick={() => onEliminar?.(s.id)}><i className="fas fa-trash"></i></button>)}
+          {/* Proyección: Eliminar MARCA la fila (se borra al «Guardar»).
+              Concertación: Excluir MARCA la fila (se excluye al «Guardar ajustes», SOLO en Concertación);
+              una fila ya excluida se puede «Restaurar». Deshacer quita la marca pendiente. */}
+          <AccionFila s={s} enConcertacion={enConcertacion} eliminados={eliminados} restaurar={restaurar}
+                      onEliminar={onEliminar} onRestaurar={onRestaurar} onRestaurarExcluido={onRestaurarExcluido} />
         </>) : null} />
 
       {/* El modal queda abierto tras agregar (mensaje de éxito dentro del formulario); la tabla de
@@ -267,6 +278,30 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
 }
 
 /** Modal para agregar un servicio desde el catálogo nt_cv_catalogo_servicios. */
+/**
+ * Botón de la columna «Acc.» para quitar / devolver una fila (servicios y medicamentos):
+ *   · fila ya excluida en Concertación → «Restaurar» (o «Deshacer» si ya está marcada para restaurar)
+ *   · fila marcada pendiente → «Deshacer»
+ *   · fila vigente → Eliminar (Proyección) / Excluir en Concertación (Concertación)
+ */
+export function AccionFila({ s, enConcertacion, eliminados, restaurar, onEliminar, onRestaurar, onRestaurarExcluido }) {
+  if (s.excluido_concertacion) {
+    return restaurar.includes(s.id)
+      ? <button className="btn btn-xs btn-outline-secondary" title="Deshacer: mantener excluida"
+                onClick={() => onRestaurarExcluido?.(s.id, false)}><i className="fas fa-rotate-left"></i></button>
+      : <button className="btn btn-xs btn-outline-success" title="Restaurar en Concertación (se aplica al Guardar ajustes)"
+                onClick={() => onRestaurarExcluido?.(s.id, true)}><i className="fas fa-trash-arrow-up"></i></button>;
+  }
+  if (eliminados.includes(s.id)) {
+    return <button className="btn btn-xs btn-outline-secondary" title={enConcertacion ? 'Deshacer: no excluir' : 'Deshacer: no eliminar'}
+                   onClick={() => onRestaurar?.(s.id)}><i className="fas fa-rotate-left"></i></button>;
+  }
+  return <button className="btn btn-xs btn-outline-danger"
+                 title={enConcertacion ? 'Excluir en Concertación (se aplica al Guardar ajustes; no afecta Proyección)'
+                                       : 'Eliminar (se aplica al Guardar)'}
+                 onClick={() => onEliminar?.(s.id)}><i className="fas fa-trash"></i></button>;
+}
+
 /**
  * «Agregar Servicio / Tecnología» (Editar NT): MISMO formulario que «Nuevo servicio» de Modificar
  * Tecnologías (FormServicio: campos, orden, cálculo y diseño). Diferencia: el destino. Aquí se ELIGE

@@ -76,9 +76,9 @@ class NotaTecnicaRepository:
         nt["estadios"] = self._fetch_all(
             "SELECT * FROM nt_cv_estadios WHERE id_nota_tecnica = :id ORDER BY patologia", id_nt)
         nt["servicios"] = self._fetch_all(
-            "SELECT * FROM nt_cv_servicios_nt WHERE id_nota_tecnica = :id", id_nt)
+            "SELECT * FROM nt_cv_servicios_nt WHERE id_nota_tecnica = :id AND NOT excluido_concertacion", id_nt)
         nt["medicamentos"] = self._fetch_all(
-            "SELECT * FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :id", id_nt)
+            "SELECT * FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :id AND NOT excluido_concertacion", id_nt)
         return nt
 
     def _fetch_one(self, sql: str, id_nt: int):

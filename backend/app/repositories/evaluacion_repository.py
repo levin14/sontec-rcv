@@ -41,7 +41,8 @@ class EvaluacionRepository:
             SELECT nt.id, nt.codigo_nt, nt.estado, nt.periodo_inicio, nt.periodo_fin,
                    p.razon_social AS prestador, p.nit, p.codigo_habilitacion, p.departamento, p.municipio,
                    db.numero_contrato, db.fecha_inicio, db.fecha_fin, db.periodo_meses, db.modalidad_pago,
-                   (SELECT COUNT(*) FROM nt_cv_servicios_nt s WHERE s.id_nota_tecnica = nt.id) AS actividades
+                   (SELECT COUNT(*) FROM nt_cv_servicios_nt s WHERE s.id_nota_tecnica = nt.id
+                      AND NOT s.excluido_concertacion) AS actividades
             FROM notas_tecnicas nt
             JOIN prestadores p ON p.id = nt.id_prestador
             LEFT JOIN nt_cv_datos_basicos db ON db.id_nota_tecnica = nt.id
@@ -125,7 +126,7 @@ class EvaluacionRepository:
                    ROUND(s.poblacion_esperada * s.frec_mensual_cache, 4) AS programado_mes
             FROM nt_cv_servicios_nt s
             JOIN nt_cv_catalogo_servicios c ON c.id = s.id_catalogo
-            WHERE s.id_nota_tecnica = :id
+            WHERE s.id_nota_tecnica = :id AND NOT s.excluido_concertacion   -- versión contratada
             ORDER BY CASE c.patologia WHEN 'DM' THEN 1 WHEN 'HTA' THEN 2 ELSE 3 END, c.estadio, c.codigo_cups, s.id
         """, {"id": id_nt})
 

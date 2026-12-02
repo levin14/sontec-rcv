@@ -26,6 +26,11 @@ class DevolverIn(BaseModel):
 class AjustesConcertacionIn(BaseModel):
     periodo_meses: int                      # meses a contratar (1 a 12)
     fase_atencion: str | None = None
+    # Exclusiones LOCALES a Concertación (no tocan la versión de Proyección; se restauran al devolver)
+    excluir_servicios: list[int] = []
+    excluir_medicamentos: list[int] = []
+    restaurar_servicios: list[int] = []
+    restaurar_medicamentos: list[int] = []
 
 
 class AsignarContratoIn(BaseModel):
@@ -37,7 +42,10 @@ class AsignarContratoIn(BaseModel):
 
 # ── Transiciones de estado (EPS) ──
 # Detalle de la NT para el modal de confirmación del envío (solo lectura)
-@router.get("/notas/{id_nt}/resumen-envio", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
+# Detalle de la NT para los modales «Enviar a concertación» (Notas Técnicas RCV) y «Contrato»
+# (Concertación): basta con ver nt_cv o concertacion.
+@router.get("/notas/{id_nt}/resumen-envio",
+            dependencies=[Depends(require_permiso("nt_cv", "ver", tambien=("concertacion",)))])
 def resumen_envio(id_nt: int, db: Session = Depends(get_db)):
     return ok(ConcertacionService(db).resumen_envio(id_nt), "Resumen de la NT a enviar.")
 
@@ -67,8 +75,10 @@ def guardar_contrato(id_nt: int, body: ContratoIn,
             dependencies=[Depends(require_permiso("concertacion", "editar"))])
 def guardar_ajustes(id_nt: int, body: AjustesConcertacionIn,
                     claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
-    data = ConcertacionService(db).guardar_ajustes(id_nt, body.periodo_meses, body.fase_atencion,
-                                                   int(claims["sub"]))
+    data = ConcertacionService(db).guardar_ajustes(
+        id_nt, body.periodo_meses, body.fase_atencion, int(claims["sub"]),
+        excluir={"svc": body.excluir_servicios, "med": body.excluir_medicamentos},
+        restaurar={"svc": body.restaurar_servicios, "med": body.restaurar_medicamentos})
     return ok(data, f"Ajustes de la NT {data['codigo_nt']} guardados.")
 
 

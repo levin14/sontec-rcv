@@ -249,3 +249,129 @@ def test_resumen_envio_detalle_y_validacion(client, db, h_admin, poblacion_pgp):
     assert client.post(f"/api/notas/{d['id']}/enviar-concertacion", headers=h_admin).json()["success"] is False
     assert db.execute(text("SELECT COUNT(*) FROM auditoria_log WHERE tabla = 'notas_tecnicas' AND id_registro = :i "
                            "AND accion = 'ENVIAR_CONCERTACION'"), {"i": d["id"]}).scalar() == 1
+
+
+# ─────────── Versión de Concertación: exclusiones LOCALES (no tocan Proyección) ───────────
+def _filas(db, id_nt):
+    """{id: (excluido, tarifa)} de los servicios de la NT."""
+    return {r[0]: (r[1], r[2]) for r in db.execute(text(
+        "SELECT id, excluido_concertacion, tarifa FROM nt_cv_servicios_nt WHERE id_nota_tecnica = :i"), {"i": id_nt})}
+
+
+def _valor(db, id_nt):
+    return db.execute(text("SELECT valor_total_servicios + valor_total_medicamentos FROM notas_tecnicas "
+                           "WHERE id = :i"), {"i": id_nt}).scalar()
+
+
+def _periodo(db, id_nt):
+    return db.execute(text("SELECT periodo_meses FROM nt_cv_datos_basicos WHERE id_nota_tecnica = :i"),
+                      {"i": id_nt}).scalar()
+
+
+def _en_concertacion(client, db, h, con_med=True):
+    """NT en Concertación con 2 medicamentos de prueba (el catálogo de desarrollo puede estar vacío)."""
+    id_nt = assert_estandar(_generar(client, h), 200)["data"]["id"]
+    if con_med:
+        for cum in ("QA-CC-1", "QA-CC-2"):
+            cat = db.execute(text("INSERT INTO nt_cv_catalogo_medicamentos (codigo_cum, nombre) VALUES (:c, :c) "
+                                  "RETURNING id"), {"c": cum}).scalar()
+            db.execute(text("INSERT INTO nt_cv_medicamentos_nt (id_nota_tecnica, id_catalogo, poblacion, costo_unitario) "
+                            "VALUES (:n, :c, 3, 100)"), {"n": id_nt, "c": cat})
+        # Insertados directo en la BD: se recalcula el valor para que la NT quede coherente al enviarla
+        from app.repositories.nota_items_repository import NotaItemsRepository
+        NotaItemsRepository(db).recalcular_totales(id_nt)
+    assert_estandar(client.post(f"/api/notas/{id_nt}/enviar-concertacion", headers=h), 200)
+    return id_nt
+
+
+def test_excluir_en_concertacion_y_devolver_restaura_todo(client, db, h_admin, poblacion_pgp):
+    """Se envían N servicios; Concertación excluye 2, cambia una tarifa y el período; al DEVOLVER la NT
+    vuelve con los N servicios, las tarifas y el período enviados y el mismo valor (564 → 564)."""
+    id_nt = _en_concertacion(client, db, h_admin)
+    enviados, valor_enviado, periodo_enviado = _filas(db, id_nt), _valor(db, id_nt), _periodo(db, id_nt)
+    ids = sorted(enviados)
+    meds = [r[0] for r in db.execute(text("SELECT id FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :i ORDER BY id"),
+                                     {"i": id_nt})]
+    # Concertación: tarifa por CUPS + excluir 2 servicios y 1 medicamento + otro período
+    cups = db.execute(text("SELECT c.codigo_cups FROM nt_cv_servicios_nt s JOIN nt_cv_catalogo_servicios c "
+                           "ON c.id = s.id_catalogo WHERE s.id = :i"), {"i": ids[-1]}).scalar()
+    assert_estandar(client.put(f"/api/notas/{id_nt}/tarifa-cups", headers=h_admin,
+                               json={"codigo_cups": cups, "tarifa": 777}), 200)
+    d = assert_estandar(client.put(f"/api/notas/{id_nt}/ajustes-concertacion", headers=h_admin, json={
+        "periodo_meses": 6, "excluir_servicios": ids[:2], "excluir_medicamentos": meds[:1]}), 200)["data"]
+    assert (d["excluidos_svc"], d["excluidos_med"]) == (2, 1)
+    # Las filas NO se borran: siguen todas, 2 marcadas; el valor ya no las cuenta
+    filas = _filas(db, id_nt)
+    assert set(filas) == set(enviados) and sum(1 for f in filas.values() if f[0]) == 2
+    vigentes = db.execute(text("SELECT COALESCE(SUM(costo_total),0) FROM nt_cv_servicios_nt "
+                               "WHERE id_nota_tecnica = :i AND NOT excluido_concertacion"), {"i": id_nt}).scalar()
+    assert db.execute(text("SELECT valor_total_servicios FROM notas_tecnicas WHERE id = :i"), {"i": id_nt}).scalar() == vigentes
+    # Detalle del modal «Contrato»: cuenta solo lo vigente y muestra lo excluido aparte
+    rc = assert_estandar(client.get(f"/api/notas/{id_nt}/resumen-envio", headers=h_admin), 200)["data"]
+    assert (rc["servicios"], rc["servicios_excluidos"]) == (len(enviados) - 2, 2)
+    assert (rc["medicamentos"], rc["medicamentos_excluidos"]) == (len(meds) - 1, 1)
+    assert rc["valor_total"] == _valor(db, id_nt)
+    # Restaurar uno en Concertación
+    assert_estandar(client.put(f"/api/notas/{id_nt}/ajustes-concertacion", headers=h_admin, json={
+        "periodo_meses": 6, "restaurar_servicios": ids[:1]}), 200)
+    assert sum(1 for f in _filas(db, id_nt).values() if f[0]) == 1
+
+    # DEVOLVER → la NT de Proyección queda EXACTAMENTE como se envió
+    r = assert_estandar(client.post(f"/api/notas/{id_nt}/devolver", headers=h_admin,
+                                    json={"observaciones": "Ajustar población"}), 200)["data"]
+    assert r["restaurado"]["servicios_restaurados"] == 1 and r["restaurado"]["medicamentos_restaurados"] == 1
+    assert _filas(db, id_nt) == enviados                      # mismas filas, sin marcas, tarifas enviadas
+    assert _periodo(db, id_nt) == periodo_enviado and _valor(db, id_nt) == valor_enviado
+    assert db.execute(text("SELECT COUNT(*) FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :i "
+                           "AND excluido_concertacion"), {"i": id_nt}).scalar() == 0
+    assert db.execute(text("SELECT COUNT(*) FROM auditoria_log WHERE id_registro = :i AND accion IN "
+                           "('EXCLUSION_CONCERTACION', 'RESTAURAR_AL_DEVOLVER')"), {"i": id_nt}).scalar() == 3
+    # En Proyección el listado muestra todas las filas vigentes
+    items = assert_estandar(client.get(f"/api/notas/{id_nt}/servicios", headers=h_admin), 200)["data"]["items"]
+    assert len(items) == len(enviados) and not any(i["excluido_concertacion"] for i in items)
+
+
+def test_contrato_conserva_exclusiones_y_evaluacion_las_omite(client, db, h_admin, poblacion_pgp):
+    id_nt = _en_concertacion(client, db, h_admin, con_med=False)
+    ids = sorted(_filas(db, id_nt))
+    assert_estandar(client.put(f"/api/notas/{id_nt}/ajustes-concertacion", headers=h_admin,
+                               json={"periodo_meses": 12, "excluir_servicios": ids[:3]}), 200)
+    assert_estandar(client.post(f"/api/notas/{id_nt}/asignar-contrato", headers=h_admin, json={
+        "numero_contrato": "QA-EXC", "fecha_inicio": "2027-01-01", "fecha_fin": "2027-12-31"}), 200)
+    assert sum(1 for f in _filas(db, id_nt).values() if f[0]) == 3          # la versión contratada las conserva
+    from app.repositories.evaluacion_repository import EvaluacionRepository
+    actividades = EvaluacionRepository(db).actividades_nt(id_nt)
+    assert len(actividades) == len(ids) - 3 and not {a["id_servicio_nt"] for a in actividades} & set(ids[:3])
+    # Ya con contrato no se pueden excluir más (bloqueo por etapa)
+    assert_estandar(client.put(f"/api/notas/{id_nt}/ajustes-concertacion", headers=h_admin,
+                               json={"periodo_meses": 12, "excluir_servicios": ids[3:4]}), 409)
+
+
+def test_excluir_fila_de_otra_nt_404_sin_cambios(client, db, h_admin, poblacion_pgp):
+    id_nt = _en_concertacion(client, db, h_admin, con_med=False)
+    ids = sorted(_filas(db, id_nt))
+    assert_estandar(client.put(f"/api/notas/{id_nt}/ajustes-concertacion", headers=h_admin,
+                               json={"periodo_meses": 12, "excluir_servicios": [ids[0], 99999999]}), 404)
+    assert not any(f[0] for f in _filas(db, id_nt).values())
+
+
+def test_calcular_concertacion_suma_solo_vigentes_para_el_periodo(client, db, h_admin, poblacion_pgp):
+    """«Calcular» / «Guardar ajustes» en Concertación: el valor = Σ función única (período ajustado) de los
+    servicios VIGENTES + Σ costo mensual de los medicamentos vigentes (sin los excluidos)."""
+    from app.services.calculo_servicio import calcular_medicamento, calcular_servicio
+    id_nt = _en_concertacion(client, db, h_admin)
+    ids = sorted(_filas(db, id_nt))
+    med = db.execute(text("SELECT id FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :i ORDER BY id LIMIT 1"),
+                     {"i": id_nt}).scalar()
+    assert_estandar(client.put(f"/api/notas/{id_nt}/ajustes-concertacion", headers=h_admin, json={
+        "periodo_meses": 5, "excluir_servicios": ids[:4], "excluir_medicamentos": [med]}), 200)
+    svc = db.execute(text("""SELECT s.poblacion_esperada, s.tarifa, c.frec_gpc, c.servicios_habilitados
+        FROM nt_cv_servicios_nt s JOIN nt_cv_catalogo_servicios c ON c.id = s.id_catalogo
+        WHERE s.id_nota_tecnica = :i AND NOT s.excluido_concertacion"""), {"i": id_nt}).all()
+    meds = db.execute(text("""SELECT poblacion, frec_mensual_cache, costo_unitario FROM nt_cv_medicamentos_nt
+        WHERE id_nota_tecnica = :i AND NOT excluido_concertacion"""), {"i": id_nt}).all()
+    esperado_svc = sum(calcular_servicio(5, g, p, t, c)["costo_total"] for p, t, g, c in svc)
+    esperado_med = sum(calcular_medicamento(p, f, cu, 5)["costo_mensual"] for p, f, cu in meds)
+    assert len(svc) == len(ids) - 4 and len(meds) == 1
+    assert db.execute(text("SELECT valor_total_servicios, valor_total_medicamentos FROM notas_tecnicas WHERE id = :i"),
+                      {"i": id_nt}).one() == (esperado_svc, esperado_med)

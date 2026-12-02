@@ -84,7 +84,8 @@ export default function ConsultaPoblacion() {
           <div className="d-flex flex-wrap gap-2 align-items-center ms-2">
             {INDICADORES.map(i => (
               <button key={i.estado} type="button" onClick={() => cambiarEstado(i.estado)}
-                      className={`btn btn-sm d-flex align-items-center gap-2 ${f.estado === i.estado ? 'btn-secondary' : 'btn-outline-secondary'}`}
+                      // Sin bordes (border-0): el indicador activo se distingue por el fondo (btn-secondary)
+                      className={`btn btn-sm border-0 d-flex align-items-center gap-2 ${f.estado === i.estado ? 'btn-secondary' : 'btn-outline-secondary'}`}
                       title={`Ver: ${i.t.toLowerCase()}`}>
                 <i className={`fas ${i.icono}`}></i>{i.t}
                 <strong className={f.estado === i.estado ? '' : i.clase}>{Number(i.n || 0).toLocaleString('es-CO')}</strong>
