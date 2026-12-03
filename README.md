@@ -6,8 +6,8 @@ Reconstrucción desacoplada de SONTEC enfocada **solo** en la Nota Técnica
 Los modelos **mapean tablas que YA existen**: no se crean ni se recrean tablas.
 
 > **Nombre del proyecto:** el proyecto se llamaba `sontec-rcv` y ahora se llama **SONTEC**
-> (carpeta, títulos, `package.json` y textos). La **base de datos conserva su nombre
-> `sontec_rcv`** a propósito: no se renombró para no afectar los datos ni la conexión.
+> (carpeta, títulos, `package.json` y textos). La **base de datos** también se renombró:
+> antes era `sontec_rcv` y ahora es **`sontec`** (`ALTER DATABASE sontec_rcv RENAME TO sontec`).
 > "NT-RCV" sigue siendo el nombre de la Nota Técnica (y el prefijo de sus códigos).
 
 ## Arquitectura (3 capas desacopladas)
@@ -21,7 +21,7 @@ Respuestas estándar `{ success, data, message, code }` y errores centralizados.
 ## Requisitos
 - **Python 3.11+** (probado con 3.10/3.11)
 - **Node.js 18+** (trae npm)
-- **PostgreSQL** ya instalado y con la base `sontec_rcv` y sus tablas **ya creadas**.
+- **PostgreSQL** ya instalado y con la base `sontec` y sus tablas **ya creadas**.
 
 ## Estructura
 ```

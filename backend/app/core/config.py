@@ -6,7 +6,7 @@ class Settings(BaseSettings):
     # Base de datos
     DB_HOST: str = "127.0.0.1"
     DB_PORT: int = 5432
-    DB_NAME: str = "sontec_rcv"
+    DB_NAME: str = "sontec"
     DB_USER: str = "postgres"
     DB_PASS: str = "postgres"
 
