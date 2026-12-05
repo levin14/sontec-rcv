@@ -4,6 +4,7 @@ import Regimen from '../../components/Regimen';
 import FiltroAnio, { ANIO_INICIAL } from '../../components/FiltroAnio';
 // Departamento + municipio del catálogo único del sistema (antes: valores distintos de la población)
 import FiltroGeo from '../../components/FiltroGeo';
+import AvisoSinPendiente, { sinPendiente } from '../../components/AvisoSinPendiente';
 
 const ESTADOS = [
   { v: 'todos', t: 'Todos' },
@@ -87,9 +88,13 @@ export default function ConsultaPoblacion() {
                       // Sin bordes (border-0): el indicador activo se distingue por el fondo (btn-secondary)
                       className={`btn btn-sm border-0 d-flex align-items-center gap-2 ${f.estado === i.estado ? 'btn-secondary' : 'btn-outline-secondary'}`}
                       title={`Ver: ${i.t.toLowerCase()}`}>
-                <i className={`fas ${i.icono}`}></i>{i.t}
-                <strong className={f.estado === i.estado ? '' : i.clase}>{Number(i.n || 0).toLocaleString('es-CO')}</strong>
-                {i.estado !== 'todos' && <span className="opacity-75" style={{ fontSize: '.7rem' }}>
+                {/* Pendiente = 0 → aviso informativo en lugar de etiqueta, «0» y porcentaje
+                    (solo presentación; el botón sigue filtrando igual) */}
+                {i.estado === 'pendiente' && sinPendiente(i.n)
+                  ? <AvisoSinPendiente corto plano />
+                  : <><i className={`fas ${i.icono}`}></i>{i.t}
+                      <strong className={f.estado === i.estado ? '' : i.clase}>{Number(i.n || 0).toLocaleString('es-CO')}</strong></>}
+                {i.estado !== 'todos' && !(i.estado === 'pendiente' && sinPendiente(i.n)) && <span className="opacity-75" style={{ fontSize: '.7rem' }}>
                   ({cnt.total ? ((i.n / cnt.total) * 100).toLocaleString('es-CO', { maximumFractionDigits: 1 }) : 0} %)</span>}
               </button>))}
           </div>

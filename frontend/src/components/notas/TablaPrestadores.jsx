@@ -3,6 +3,7 @@ import { prestadoresConNT } from '../../api/notas';
 import ModalNotasPrestador from './ModalNotasPrestador';
 // Departamento + municipio del catálogo único; normGeo = misma normalización del backend (sin tildes)
 import FiltroGeo from '../FiltroGeo';
+import AvisoSinPendiente, { sinPendiente } from '../AvisoSinPendiente';
 import { normGeo } from '../../hooks/useGeo';
 
 /**
@@ -15,8 +16,7 @@ import { normGeo } from '../../hooks/useGeo';
  * barra de filtros en una fila y tabla con resaltado al pasar el mouse.
  *
  * Props:
- *   onCrearNT(prestador, modalidad) → inicia la creación de la NT con ese prestador; `modalidad`
- *                        es la del filtro «Modalidad Pago» ('' si no se filtró).
+ *   onCrearNT(prestador) → inicia la creación de la NT con ese prestador.
  *   conteos              → { pendiente, asignada, total } de la población (opcional).
  *   onVolver()           → vuelve al listado de NT.
  */
@@ -29,9 +29,8 @@ const ETIQUETAS = {
   representante_legal: 'Representante Legal', zona: 'Zona', id_usuario: 'ID Usuario',
   activo: 'Activo', total_nt: 'N.º NT creadas', plantilla: 'Plantilla',
 };
-// Modalidades de pago de la población (filtro «Modalidad Pago»; mismas opciones del formulario de la NT)
-const MODALIDADES = ['Cápita', 'PGP'];
-const POR_PAGINA = 10;
+// Filas de prestadores por página (antes 10)
+const POR_PAGINA = 14;
 
 // Columnas que NO se muestran en esta vista (siguen existiendo en la BD;
 // solo se ocultan aquí). La búsqueda, orden, paginación y "Crear NT" no cambian.
@@ -39,7 +38,7 @@ const COLUMNAS_OCULTAS = new Set([
   'nivel_atencion', 'tipo', 'direccion', 'telefono', 'email',
   'representante_legal', 'created_at', 'activo', 'id_usuario',
   'id', 'zona',   // ID y Zona: no se muestran como columnas (el filtro «Zona» también se ocultó)
-  'modalidades',  // solo alimenta el filtro «Modalidad Pago»
+  'modalidades',  // dato del backend sin uso en esta vista (se quitó el filtro «Modalidad Pago»)
   'poblacion',    // solo alimenta el resumen «Población: … pendiente · … asignada · … registros»
 ]);
 
@@ -53,8 +52,6 @@ export default function TablaPrestadores({ onCrearNT, conteos, onVolver }) {
   // Filtros de la barra (como en el listado de NT): departamento, municipio y zona
   const [fDepto, setFDepto] = useState('');
   const [fMun, setFMun] = useState('');
-  // Modalidad de pago: prestadores cuya población susceptible tiene registros con esa modalidad
-  const [fModalidad, setFModalidad] = useState('');
   const [orden, setOrden] = useState({ col: 'razon_social', dir: 'asc' });
   const [pagina, setPagina] = useState(1);
   const [verNotas, setVerNotas] = useState(null);   // prestador cuyas NT se consultan
@@ -84,8 +81,8 @@ export default function TablaPrestadores({ onCrearNT, conteos, onVolver }) {
     [filas]);
 
   // Departamento y municipio vienen del catálogo único (FiltroGeo), no de los datos
-  const hayFiltros = q || fDepto || fMun || fModalidad;
-  function limpiar() { setQ(''); setFDepto(''); setFMun(''); setFModalidad(''); setPagina(1); }
+  const hayFiltros = q || fDepto || fMun;
+  function limpiar() { setQ(''); setFDepto(''); setFMun(''); setPagina(1); }
 
   // Filtros + búsqueda (en todas las columnas) + ordenamiento
   const procesadas = useMemo(() => {
@@ -93,9 +90,7 @@ export default function TablaPrestadores({ onCrearNT, conteos, onVolver }) {
     let r = filas.filter(p =>
       // Departamento / municipio: comparación sin tildes ni mayúsculas (catálogo «PUERTO ASIS» = dato «Puerto Asís»)
       (!fDepto || normGeo(p.departamento) === normGeo(fDepto)) &&
-      (!fMun || normGeo(p.municipio) === normGeo(fMun)) &&
-      // Modalidad Pago: el backend envía las modalidades de su población ('Cápita' / 'PGP')
-      (!fModalidad || (p.modalidades || []).includes(fModalidad)));
+      (!fMun || normGeo(p.municipio) === normGeo(fMun)));
     if (txt) r = r.filter(p => Object.values(p).some(v => String(v ?? '').toLowerCase().includes(txt)));
     const { col, dir } = orden;
     r = [...r].sort((a, b) => {
@@ -107,21 +102,20 @@ export default function TablaPrestadores({ onCrearNT, conteos, onVolver }) {
       return dir === 'asc' ? cmp : -cmp;
     });
     return r;
-  }, [filas, q, orden, fDepto, fMun, fModalidad]);
+  }, [filas, q, orden, fDepto, fMun]);
 
-  // Resumen de población de los MISMOS prestadores que muestra la tabla (búsqueda, departamento,
-  // municipio y modalidad aplicados): suma lo que el backend envía por prestador y modalidad.
+  // Resumen de población de los MISMOS prestadores que muestra la tabla (búsqueda, departamento y
+  // municipio aplicados): suma lo que el backend envía por prestador (todas sus modalidades).
   // asignada = con Código NT (user_asignado); pendiente = total − asignada → siempre cuadra.
   // Sin filtros se usa el conteo general de la población (prop «conteos»), que incluye toda la base.
   const resumenPob = useMemo(() => {
     if (!hayFiltros && conteos) return conteos;
     let total = 0, asignada = 0;
-    procesadas.forEach(p => Object.entries(p.poblacion || {}).forEach(([mod, v]) => {
-      if (fModalidad && mod !== fModalidad) return;   // con «Modalidad Pago», solo esa modalidad
+    procesadas.forEach(p => Object.values(p.poblacion || {}).forEach(v => {
       total += Number(v.total || 0); asignada += Number(v.asignada || 0);
     }));
     return { total, asignada, pendiente: total - asignada };
-  }, [procesadas, fModalidad, hayFiltros, conteos]);
+  }, [procesadas, hayFiltros, conteos]);
 
   const totalPaginas = Math.max(1, Math.ceil(procesadas.length / POR_PAGINA));
   const pagActual = Math.min(pagina, totalPaginas);
@@ -145,7 +139,6 @@ export default function TablaPrestadores({ onCrearNT, conteos, onVolver }) {
       {/* Encabezado (igual al listado de NT): título a la izquierda, Volver a la derecha */}
       <div className="d-flex align-items-center mb-2">
         <h5 className="fw-bold mb-0"><i className="fas fa-heart-pulse me-2 text-danger"></i>Nueva Nota Técnica RCV</h5>
-        <span className="ms-2 text-muted" style={{ fontSize: '.78rem' }}>Seleccione el prestador para crear la NT</span>
         {onVolver && (
           <button className="btn btn-sm btn-outline-secondary ms-auto" onClick={onVolver}>
             <i className="fas fa-arrow-left me-1"></i>Volver
@@ -153,7 +146,7 @@ export default function TablaPrestadores({ onCrearNT, conteos, onVolver }) {
       </div>
 
       {/* Barra de filtros en UNA fila (como "Notas Técnicas RCV"):
-          [Buscar] [Departamento] [Municipio] [Modalidad Pago] [Limpiar] ··· resumen de población · n prestadores */}
+          [Buscar] [Departamento] [Municipio] [Limpiar] ··· resumen de población · n prestadores */}
       <div className="d-flex flex-wrap align-items-center gap-2 mb-2">
         <input type="text" className="form-control form-control-sm" style={{ width: 280 }}
                placeholder="🔍 Buscar razón social, NIT, código…"
@@ -161,13 +154,7 @@ export default function TablaPrestadores({ onCrearNT, conteos, onVolver }) {
         {/* Departamento + Municipio (dependiente): catálogo único del sistema */}
         <FiltroGeo depto={fDepto} mun={fMun} onChange={(depto, mun) => { setFDepto(depto); setFMun(mun); setPagina(1); }} />
         {/* (Se ocultó el filtro «Zona: todas / Rural / Urbano»: no era necesario en esta vista) */}
-        {/* Modalidad Pago: prestadores con población susceptible de esa modalidad (Cápita / PGP) */}
-        <select className="form-select form-select-sm" style={{ width: 175 }} value={fModalidad}
-                aria-label="Modalidad Pago" title="Prestadores con población de esta modalidad de pago"
-                onChange={e => { setFModalidad(e.target.value); setPagina(1); }}>
-          <option value="">Modalidad Pago: todas</option>
-          {MODALIDADES.map(m => <option key={m} value={m}>{m}</option>)}
-        </select>
+        {/* (Se quitó el filtro «Modalidad Pago»: la modalidad se elige en el formulario de la NT) */}
         {hayFiltros && (
           <button className="btn btn-sm btn-outline-secondary" onClick={limpiar}>
             <i className="fas fa-eraser me-1"></i>Limpiar</button>)}
@@ -178,7 +165,10 @@ export default function TablaPrestadores({ onCrearNT, conteos, onVolver }) {
               Registros = total de la población susceptible (asignada + pendiente) */}
           {(conteos || filas.length > 0) && <>
             <span title="Población con Código NT asignado (user_asignado)">Asignada: <strong className="text-dark">{num(resumenPob.asignada)}</strong></span>
-            {' · '}<span title="Población sin Código NT">Pendiente: <strong className="text-dark">{num(resumenPob.pendiente)}</strong></span>
+            {/* Pendiente = 0 → aviso informativo en lugar del «0» (solo presentación) */}
+            {' · '}{sinPendiente(resumenPob.pendiente)
+              ? <AvisoSinPendiente />
+              : <span title="Población sin Código NT">Pendiente: <strong className="text-dark">{num(resumenPob.pendiente)}</strong></span>}
             {' · '}<span title="Total de la población susceptible">Registros: <strong className="text-dark">{num(resumenPob.total)}</strong></span>
             <span className="mx-2">|</span></>}
           {procesadas.length} prestador(es)
@@ -220,7 +210,7 @@ export default function TablaPrestadores({ onCrearNT, conteos, onVolver }) {
                       title={c === 'razon_social' ? p[c] : undefined}>{celda(c, p[c])}</td>))}
                 <td className="text-nowrap">
                   <button className="btn btn-xs btn-success me-1" title="Crear NT para este prestador"
-                          onClick={() => onCrearNT(p, fModalidad)}>
+                          onClick={() => onCrearNT(p)}>
                     <i className="fas fa-plus me-1"></i>Crear NT
                   </button>
                   <button className="btn btn-xs btn-outline-primary" title="Ver notas técnicas creadas"

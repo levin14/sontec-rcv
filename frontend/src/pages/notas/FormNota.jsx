@@ -213,10 +213,9 @@ export default function FormNota() {
   }
 
   // ─── Crear NT desde la tabla de prestadores (nuevo flujo) ───
-  // Toma depto/municipio/prestador directamente de la fila seleccionada. Si en la tabla se filtró
-  // por «Modalidad Pago», la NT arranca con esa modalidad (se puede cambiar antes de generar).
-  function onCrearNT(p, modalidadFiltro) {
-    if (modalidadFiltro) setModalidad(modalidadFiltro);
+  // Toma depto/municipio/prestador directamente de la fila seleccionada. La modalidad de pago
+  // se elige en el formulario de la NT (se quitó el filtro «Modalidad Pago» de la tabla).
+  function onCrearNT(p) {
     setZona(zonaPrestadorSelect(p.zona));   // zona del prestador (AMBAS si no tiene)
     setFiltros({ cod: p.codigo_habilitacion, depto: p.departamento || '', mun: p.municipio || '' });
     setPrestador({
@@ -542,7 +541,7 @@ export default function FormNota() {
             </button>
           )}
           <button className="btn btn-sm btn-outline-secondary" onClick={volver}
-                  title={(!esEdicion && filtros) || vieneDeNueva ? 'Volver a Seleccione el prestador' : undefined}>
+                  title={(!esEdicion && filtros) || vieneDeNueva ? 'Volver a la lista de prestadores' : undefined}>
             <i className="fas fa-arrow-left me-1"></i>Volver
           </button>
         </div>

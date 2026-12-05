@@ -496,6 +496,51 @@ h5.fw-bold{font-size:15px;}
 /* Texto de ayuda bajo la etiqueta (p. ej. «40 % del total») */
 .kpi-ayuda{font-size:11px;color:var(--tinta-3);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .min-w-0{min-width:0;}
+/* Aviso «No hay población pendiente por asignar a notas técnicas» (componente AvisoSinPendiente):
+   reemplaza el «0» del contador de población pendiente. Discreto, con los tonos del color principal
+   (texto --principal-texto: contraste ≥ 4,5:1 sobre el fondo suave). */
+.aviso-sin-pendiente{display:inline-flex;align-items:center;gap:5px;padding:1px 8px;font-size:12px;
+  font-weight:500;line-height:1.5;letter-spacing:0;color:var(--principal-texto);background:var(--principal-suave);
+  border:1px solid var(--principal-linea);border-radius:var(--radio);white-space:nowrap;vertical-align:middle;}
+/* Variante plana: dentro de botones u otros contenedores con su propio color y tamaño */
+.aviso-sin-pendiente.aviso-plano{padding:0;background:none;border:0;color:inherit;font-size:inherit;}
+/* En la tarjeta KPI (Dashboard) el aviso puede partirse en dos líneas para no desbordar la columna */
+.kpi-fila .aviso-sin-pendiente{white-space:normal;text-align:left;}
+
+/* ── Carga de Bases: barra de avance de los 3 pasos (componente BarraAvanceCarga) ──
+   Marcas Paso 1 → Paso 2 → Paso 3 → Carga unidas por una línea; la terminada usa el color
+   principal, la actual lo resalta, la que falló va en rojo y las pendientes en gris. */
+.carga-avance{border:1px solid var(--principal-linea);border-radius:var(--radio);background:var(--principal-suave);
+  padding:10px 12px;}
+.carga-pasos{display:flex;list-style:none;margin:0 0 10px;padding:0;}
+.carga-paso{flex:1 1 0;display:flex;align-items:center;gap:8px;position:relative;min-width:0;}
+/* Línea que une cada marca con la siguiente */
+.carga-paso:not(:last-child)::after{content:"";flex:1 1 auto;height:2px;margin:0 8px;background:var(--principal-linea);}
+.carga-paso.ok:not(:last-child)::after{background:var(--principal);}
+.carga-paso-icono{flex:0 0 28px;width:28px;height:28px;border-radius:50%;display:inline-flex;align-items:center;
+  justify-content:center;font-size:12px;font-weight:600;border:2px solid var(--principal-linea);
+  background:var(--superficie);color:var(--tinta-3);}
+.carga-paso-icono .spinner-border{width:14px;height:14px;border-width:2px;}
+.carga-paso-txt{display:flex;flex-direction:column;line-height:1.15;white-space:nowrap;}
+.carga-paso-txt strong{font-size:12px;color:var(--tinta);}
+.carga-paso-txt small{font-size:11px;color:var(--tinta-3);}
+.carga-paso.ok .carga-paso-icono{background:var(--principal);border-color:var(--principal);color:var(--principal-sobre);}
+.carga-paso.actual .carga-paso-icono{border-color:var(--principal);color:var(--principal-texto);
+  box-shadow:0 0 0 3px var(--principal-anillo);}
+.carga-paso.actual .carga-paso-txt strong{color:var(--principal-texto);}
+.carga-paso.error .carga-paso-icono{background:#d03b3b;border-color:#d03b3b;color:#fff;}
+.carga-paso.error .carga-paso-txt strong{color:#b02a37;}
+/* Barra: color principal (texto oscuro, contraste 5,81:1); rojo si el proceso se detuvo */
+.carga-barra{height:18px;background:var(--superficie);border:1px solid var(--principal-linea);border-radius:var(--radio);}
+.carga-barra .progress-bar{background-color:var(--principal);color:var(--principal-sobre);font-size:11px;font-weight:600;
+  transition:width .3s ease;}
+.carga-barra .progress-bar.error{background-color:#d03b3b;color:#fff;}
+/* En pantallas angostas solo se ven los íconos de las marcas */
+@media (max-width:575.98px){ .carga-paso-txt{display:none;} }
+/* Modal de resultado: una fila por paso (y la carga) con su estado a la derecha */
+.carga-resultado-pasos{border:1px solid var(--principal-linea);border-radius:var(--radio);font-size:.8rem;}
+.carga-resultado-pasos li{display:flex;align-items:center;padding:6px 10px;}
+.carga-resultado-pasos li + li{border-top:1px solid var(--principal-linea);}
 /* En pantallas angostas (2 tarjetas por fila) se oculta el ícono y se reduce el valor
    para que etiqueta y valor sigan cabiendo en una sola línea */
 @media (max-width:575.98px){

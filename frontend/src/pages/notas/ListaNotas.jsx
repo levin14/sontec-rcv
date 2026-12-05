@@ -98,18 +98,19 @@ export default function ListaNotas() {
           tbl-scroll-x hace visible la barra horizontal.
           tabla-acciones-fija: la última columna (acciones) queda fija a la derecha al desplazar. */}
       <div className="tbl-scroll tabla-scroll tbl-scroll-x">
-        <table className="table table-hover s-tbl tabla-acciones-fija" style={{ minWidth: 1440 }}>
+        <table className="table table-hover s-tbl tabla-acciones-fija" style={{ minWidth: 1540 }}>
           <thead><tr>
             {/* Departamento y Municipio del prestador, a la derecha de «Prestador» */}
-            <th>Código NT</th><th>Prestador</th><th>Departamento</th><th>Municipio</th><th>Creada</th><th>Período</th>
+            <th>Código NT</th><th>Prestador</th><th>Departamento</th><th>Municipio</th><th>Período</th>
             <th>Pob. Susc.</th><th>Rég.</th><th>Modalidad</th><th>N.º Contrato</th>
-            <th>Fecha inicio</th><th>Fecha fin</th><th>Costo Total</th><th>Estado</th><th></th>
+            {/* «Creada por» (usuario de login que creó la NT) a la derecha de «Estado», y «Creada» (fecha) a su derecha */}
+            <th>Fecha inicio</th><th>Fecha fin</th><th>Costo Total</th><th>Estado</th><th>Creada por</th><th>Creada</th><th></th>
           </tr></thead>
           <tbody>
-            {/* colSpan = total de columnas (15) */}
-            {cargando && <tr><td colSpan={15} className="text-center py-3 text-muted">Cargando…</td></tr>}
+            {/* colSpan = total de columnas (16) */}
+            {cargando && <tr><td colSpan={16} className="text-center py-3 text-muted">Cargando…</td></tr>}
             {!cargando && notas.length === 0 && (
-              <tr><td colSpan={15} className="text-center py-4 text-muted">
+              <tr><td colSpan={16} className="text-center py-4 text-muted">
                 <i className="fas fa-folder-open fa-2x d-block mb-2 opacity-25"></i>Sin notas técnicas.</td></tr>
             )}
             {notas.map(n => (
@@ -121,7 +122,6 @@ export default function ListaNotas() {
                 <td className="text-nowrap">{n.departamento || '—'}</td>
                 <td title={n.municipio || ''} style={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {n.municipio || '—'}</td>
-                <td className="text-nowrap">{n.created_at ? String(n.created_at).substring(0, 10) : '—'}</td>
                 <td className="text-center">{n.periodo_meses || '—'} m</td>
                 <td className="text-center">{(n.pob_susceptible || 0).toLocaleString('es-CO')}</td>
                 <td className="text-center"><Regimen valor={n.regimen} /></td>
@@ -136,6 +136,11 @@ export default function ListaNotas() {
                 <td className="text-end">{fmtCOP(n.costo_total)}</td>
                 {/* Estado (la etapa del ciclo queda oculta; se ve al pasar el mouse) */}
                 <td className="text-nowrap"><EstadoNT estado={n.estado} /></td>
+                {/* Creada por: usuario de login (GET /notas: creado_por); el nombre completo, al pasar el mouse */}
+                <td className="text-nowrap" title={n.creado_por_nombre || undefined}>
+                  {n.creado_por || <span className="text-muted">—</span>}</td>
+                {/* Creada: fecha de creación de la NT, a la derecha de «Creada por» */}
+                <td className="text-nowrap">{n.created_at ? String(n.created_at).substring(0, 10) : '—'}</td>
                 <td className="text-center text-nowrap">
                   {/* UN solo botón según el estado (misma pantalla FormNota, distinto modo):
                       · En proyección / Devuelta (y con permiso de editar) → «Editar NT» (lápiz)

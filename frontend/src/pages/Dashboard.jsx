@@ -6,6 +6,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { getDashboard } from '../api/dashboard';
 import Kpi from '../components/Kpi';
+import AvisoSinPendiente, { sinPendiente } from '../components/AvisoSinPendiente';
 import { ETAPAS, ESTADOS_CICLO, etapaDe, etiquetaEstado } from '../utils/cicloNT';
 
 const fmtCOP = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
@@ -150,7 +151,10 @@ export default function Dashboard() {
                claseValor="metric-val-sm" ayuda={`Con contrato: ${fmtCOP(d.costo_contrato)}`} />
         </div>
         <div className="col-6 col-md-3">
-          <Kpi icono="fa-users" etiqueta="Pob. pendiente" valor={fmtNum(pob.pendiente)} claseValor="text-danger"
+          {/* Pendiente = 0 → aviso corto en lugar del «0» (se evalúa el dato real, no el 0 por defecto) */}
+          <Kpi icono="fa-users" etiqueta="Pob. pendiente"
+               valor={sinPendiente(d.poblacion?.pendiente) ? <AvisoSinPendiente corto /> : fmtNum(pob.pendiente)}
+               claseValor="text-danger"
                ayuda={`de ${fmtNum(pob.total)} registros`} />
         </div>
       </div>

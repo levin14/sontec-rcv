@@ -1,6 +1,8 @@
 """Endpoints de Administración: usuarios, roles/permisos, prestadores y cargas."""
 import io
+import json
 from fastapi import APIRouter, Depends, UploadFile, File, Form
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -150,28 +152,61 @@ def plantilla_columnas(tipo: str = "susceptible", db: Session = Depends(get_db))
     return ok({"tipo": tipo, "columnas": cols}, f"{len(cols)} columnas de plantilla.")
 
 
-@router.post("/cargas/validar", dependencies=[Depends(require_permiso(MOD_B, "ver"))])
-async def validar_carga(tipo: str = Form(...), archivo: UploadFile = File(...),
-                        db: Session = Depends(get_db)):
-    """Valida la estructura del Excel SIN insertar datos."""
-    contenido = await archivo.read()
-    data = CargaService(db).analizar_estructura(tipo, contenido)
-    return ok(data, data["mensaje"])
+# (Se quitó POST /cargas/validar: «Cargar» valida la estructura en su paso 1)
 
 
 @router.post("/cargas", dependencies=[Depends(require_permiso(MOD_B, "crear"))])
 async def subir_carga(tipo: str = Form(...), archivo: UploadFile = File(...),
                       claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
+    """Carga en 3 pasos SIN informar el avance (una sola respuesta al final). El frontend usa
+    /cargas/procesar, que hace lo mismo informando el avance."""
     contenido = await archivo.read()
     data = CargaService(db).cargar_excel(tipo, archivo.filename, contenido, int(claims["sub"]))
-    # Si la validación estricta falló, no se insertó nada: se devuelve el reporte
-    if data.get("cargado") is False:
-        return ok(data, f"El archivo tiene {data['total_errores']} error(es) de validación. "
-                        f"No se cargó ningún registro.")
-    err = data.get("filas_error", 0)
-    msg = (f"Carga: {data['filas_ok']} cargado(s), "
-           f"{data.get('omitidos_duplicado', 0)} duplicado(s) omitido(s), "
-           f"{data.get('total_cambios_ips', 0)} cambio(s) de IPS (id_carga {data['id_carga']}).")
-    if err:
-        msg += f" ⚠ {err} fila(s) no se insertaron por error."
-    return ok(data, msg)
+    # Si un paso falló, no se insertó nada: se devuelve el reporte con el estado de cada paso
+    return ok(data, CargaService.mensaje_resultado(data))
+
+
+def _linea(data: dict, message: str = "", success: bool = True, code: int = 200) -> str:
+    """Una línea NDJSON con la respuesta estándar { success, data, message, code }."""
+    return json.dumps({"success": success, "data": jsonable_encoder(data), "message": message, "code": code},
+                      ensure_ascii=False) + "\n"
+
+
+@router.post("/cargas/procesar", dependencies=[Depends(require_permiso(MOD_B, "crear"))])
+async def procesar_carga(tipo: str = Form(...), archivo: UploadFile = File(...),
+                         claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
+    """Carga en 3 pasos (estructura → datos → cruce con la base y aceptación) INFORMANDO EL AVANCE.
+
+    Responde en streaming NDJSON (application/x-ndjson): una línea por evento, cada una con la
+    respuesta estándar { success, data, message, code }:
+      · avance:    data = { tipo: 'progreso', paso, etapa, porcentaje, mensaje }
+      · resultado: data = { tipo: 'resultado', cargado, pasos, errores, duplicados, cambios_ips, … }
+                   (siempre es la ÚLTIMA línea)
+      · error inesperado: success = false, code = 500 (no se cargó nada: se revierte la transacción).
+    El tipo de base se valida ANTES de empezar (error 422 con la respuesta estándar normal).
+    Si el usuario corta la conexión antes del final, el generador se cierra sin «commit» y la
+    transacción se revierte: no queda nada cargado."""
+    servicio = CargaService(db)
+    servicio._validar_tipo(tipo)
+    contenido = await archivo.read()
+    nombre, actor = archivo.filename, int(claims["sub"])
+
+    def eventos():
+        try:
+            for ev in servicio.procesar(tipo, nombre, contenido, actor):
+                if ev["tipo"] == "progreso":
+                    yield _linea(ev, ev["mensaje"])
+                else:
+                    yield _linea(ev, CargaService.mensaje_resultado(ev))
+        except Exception as ex:   # error inesperado: no se cargó nada
+            db.rollback()
+            yield _linea(None, f"Error interno durante la carga; no se cargó ningún registro. Detalle: {ex}",
+                         success=False, code=500)
+        finally:
+            # FastAPI cierra la sesión de get_db ANTES de enviar el cuerpo de un StreamingResponse;
+            # la sesión se reabre sola al usarla (SQLAlchemy 2) y aquí se cierra al terminar.
+            db.close()
+
+    return StreamingResponse(eventos(), media_type="application/x-ndjson",
+                             # sin caché ni búfer en proxys (nginx): cada evento llega al momento
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

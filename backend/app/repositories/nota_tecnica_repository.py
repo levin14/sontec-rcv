@@ -33,6 +33,9 @@ class NotaTecnicaRepository:
                    db.fecha_inicio, db.fecha_fin,          -- vigencia del contrato
                    db.pob_susceptible,
                    (COALESCE(nt.valor_total_servicios,0) + COALESCE(nt.valor_total_medicamentos,0)) AS costo_total,
+                   -- Usuario que creó la NT (notas_tecnicas.created_by → usuarios): login y nombre completo
+                   uc.nombre_usuario AS creado_por,
+                   NULLIF(TRIM(CONCAT_WS(' ', uc.nombre, uc.apellido)), '') AS creado_por_nombre,
                    -- Última devolución desde Concertación (bitácora nt_concertacion): texto, quién y cuándo,
                    -- y cuántas devoluciones tiene la NT en total (0 si nunca fue devuelta)
                    dev.comentario   AS devolucion_observacion,
@@ -42,6 +45,7 @@ class NotaTecnicaRepository:
             FROM notas_tecnicas nt
             JOIN prestadores p ON p.id = nt.id_prestador
             LEFT JOIN nt_cv_datos_basicos db ON db.id_nota_tecnica = nt.id
+            LEFT JOIN usuarios uc ON uc.id = nt.created_by      -- creador (LEFT: NT sin creador → «—»)
             LEFT JOIN LATERAL (
                 SELECT c.comentario, c.fecha_accion,
                        COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.nombre, u.apellido)), ''), u.nombre_usuario) AS usuario,
