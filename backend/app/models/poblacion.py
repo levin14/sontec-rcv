@@ -40,6 +40,9 @@ class BasePobSusceptible(Base):
     desc_tipo_poblacion = Column(String(250))
     departamento = Column(String(100))
     municipio = Column(String(100))
+    # Dirección de residencia (opcional). Va justo después de municipio porque el ORDEN de los
+    # atributos define el orden de las columnas de la plantilla de cargue (plantilla_susceptible).
+    direccion = Column(String(250))
     zona = Column(String(5))
     telefono = Column(String(30))
     regimen = Column(String(30))

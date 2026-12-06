@@ -2,6 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import ProtectedRoute, { Inicio, SinAcceso } from './components/ProtectedRoute';
 import Layout from './components/Layout';
+import ControlSesion from './components/ControlSesion';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import PrestadorHome from './pages/PrestadorHome';
@@ -25,6 +26,8 @@ export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
+        {/* Cierre de sesión por inactividad y por token vencido: activo en TODOS los módulos */}
+        <ControlSesion />
         <Routes>
           <Route path="/login" element={<Login />} />
           <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>

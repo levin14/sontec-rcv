@@ -5,13 +5,13 @@ import useGeo from '../../hooks/useGeo';
 import TotalFilas from '../../components/TotalFilas';
 // Filtro Departamento + Municipio (dependiente) con el catálogo único del sistema
 import FiltroGeo from '../../components/FiltroGeo';
-// Zona del prestador: AMBAS / RURAL / URBANA (normaliza los anteriores Rural / Urbano)
-import { OPCIONES_ZONA_PRESTADOR, zonaPrestadorSelect } from '../../utils/zona';
+// Zona del prestador: TODAS / RURAL / URBANA (normaliza los anteriores Rural / Urbano / AMBAS)
+import { OPCIONES_ZONA_PRESTADOR, ZONA_TODAS, zonaPrestadorSelect } from '../../utils/zona';
 
 // 'nivel_atencion' se elimina del formulario (ya no se solicita ni se envía).
-// 'zona' (AMBAS / RURAL / URBANA) se incluye en el formulario.
+// 'zona' (TODAS / RURAL / URBANA) se incluye en el formulario.
 const vacio = { codigo_habilitacion: '', razon_social: '', nit: '',
-  tipo: '', departamento: '', municipio: '', direccion: '', telefono: '', email: '', zona: 'AMBAS', plantilla: '', activo: true };
+  tipo: '', departamento: '', municipio: '', direccion: '', telefono: '', email: '', zona: ZONA_TODAS, plantilla: '', activo: true };
 // Plantilla Excel de NT que se le asigna al prestador (prestadores.plantilla). Define qué archivo
 // se usa al «Descargar NT-RCV (Excel)» de sus NT. Sin asignar → la plantilla oficial actual.
 const PLANTILLAS = ['PLANTILLA 1', 'PLANTILLA 2', 'PLANTILLA 3'];
@@ -126,8 +126,8 @@ export default function Prestadores() {
                   <input className="form-control form-control-sm" value={modal.direccion || ''} onChange={e => set('direccion', e.target.value)} /></div>
                 <div className="col-md-3"><label className="form-label-xs">Teléfono</label>
                   <input className="form-control form-control-sm" value={modal.telefono || ''} onChange={e => set('telefono', e.target.value)} /></div>
-                {/* Campo ZONA: AMBAS / RURAL / URBANA (mismo modal para Nuevo y Editar Prestador).
-                    Por defecto AMBAS; es la zona con que se precarga el filtro «Zona» de Nueva NT RCV. */}
+                {/* Campo ZONA: TODAS / RURAL / URBANA (mismo modal para Nuevo y Editar Prestador).
+                    Por defecto TODAS; es la zona con que se precarga el filtro «Zona» de Nueva NT RCV. */}
                 <div className="col-md-3"><label className="form-label-xs">Zona</label>
                   <select className="form-select form-select-sm" value={zonaPrestadorSelect(modal.zona)}
                           onChange={e => set('zona', e.target.value)}>

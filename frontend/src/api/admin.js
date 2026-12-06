@@ -1,4 +1,5 @@
 import api from './client';
+import { registrarActividad, avisarSesionExpirada, guardarMotivoCierre } from '../utils/sesion';
 // Usuarios
 // params: { q, id_rol, tipo, activo }
 export const listarUsuarios = (params) => api.get('/admin/usuarios', { params }).then(r => r.data);
@@ -49,6 +50,7 @@ export function procesarCarga(tipo, file, { onSubida, onAvance } = {}) {
     xhr.open('POST', `${api.defaults.baseURL}/admin/cargas/procesar`);
     const token = localStorage.getItem('sontec_token');
     if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    registrarActividad();                     // iniciar la carga es actividad del usuario
 
     let leido = 0;          // caracteres de la respuesta ya procesados
     let final = null;       // última respuesta que no es de avance (resultado o error)
@@ -74,7 +76,12 @@ export function procesarCarga(tipo, file, { onSubida, onAvance } = {}) {
     xhr.onload = () => {
       procesarLineas(true);
       // Errores ANTES de empezar (401/403/422…): el backend responde un JSON estándar normal
-      if (xhr.status === 401) { localStorage.removeItem('sontec_token'); localStorage.removeItem('sontec_user'); }
+      // 401 = token vencido o inválido: se cierra la sesión y se vuelve al login (como en api/client.js)
+      if (xhr.status === 401) {
+        guardarMotivoCierre('expirada');
+        localStorage.removeItem('sontec_token'); localStorage.removeItem('sontec_user');
+        avisarSesionExpirada();
+      }
       resolve(final || { success: false, data: null, code: xhr.status,
                          message: 'La conexión terminó antes de recibir el resultado de la carga.' });
     };

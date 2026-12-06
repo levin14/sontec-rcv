@@ -1,4 +1,4 @@
-"""Costos de servicios en la NT y en el catálogo con la función única (fórmulas de la plantilla)."""
+"""Costos de servicios en la NT y en el catálogo con la función única (fórmulas de la Plantilla 2027 V2)."""
 import pytest
 from sqlalchemy import text
 
@@ -10,16 +10,17 @@ COD = "522240091401"
 
 
 def _valor_esperado(db, id_nt):
-    """Σ COSTO TOTAL de cada servicio (como el =SUM(N…) del Excel), recalculado con la función única."""
+    """Σ VALOR TOTAL de cada servicio vigente (como el =SUM(O…) de la V2), recalculado con la función única."""
     p = db.execute(text("SELECT periodo_meses FROM nt_cv_datos_basicos WHERE id_nota_tecnica = :i"), {"i": id_nt}).scalar()
-    filas = db.execute(text("""SELECT c.frec_gpc, c.servicios_habilitados, s.poblacion_esperada, s.tarifa, s.costo_total
+    filas = db.execute(text("""SELECT c.frec_gpc, s.poblacion_esperada, s.tarifa, s.costo_total, s.excluido_concertacion
         FROM nt_cv_servicios_nt s JOIN nt_cv_catalogo_servicios c ON c.id = s.id_catalogo
         WHERE s.id_nota_tecnica = :i"""), {"i": id_nt}).all()
     total = 0
-    for gpc, hab, pob, tar, costo in filas:
-        r = calcular_servicio(p, gpc, pob, tar, hab)
-        assert costo == r["costo_total"], "la columna COSTO TOTAL debe ser N = tarifa × cum. mensual × serv. habilitados"
-        total += r["costo_total"]
+    for gpc, pob, tar, costo, excluido in filas:
+        r = calcular_servicio(p, gpc, pob, tar)
+        assert costo == r["valor_total"], "la columna VALOR TOTAL debe ser O = valor unitario × intervenciones anuales"
+        if not excluido:
+            total += r["valor_total"]
     return total
 
 
@@ -53,18 +54,21 @@ def test_listado_de_servicios_trae_columnas_calculadas(client, h_admin, nt_nueva
     d = assert_estandar(client.get(f"/api/notas/{nt_nueva}/servicios", headers=h_admin), 200)["data"]
     assert d["periodo_meses"] == 12
     s = next(x for x in d["items"] if x["poblacion_esperada"] > 0)
-    r = calcular_servicio(12, s["frec_gpc"], s["poblacion_esperada"], s["tarifa"], s["servicios_habilitados"])
-    for k in ("frec_anual", "frec_mensual", "cumplimiento_anual", "cumplimiento_mensual", "costo_total"):
+    r = calcular_servicio(12, s["frec_gpc"], s["poblacion_esperada"], s["tarifa"])
+    for k in ("frecuencia_uso", "intervenciones_anual", "intervenciones_mensual", "valor_unitario", "valor_total"):
         assert s[k] == pytest.approx(r[k]), k
+    # Columnas de la V2 que vienen del catálogo (incluida SEXO)
+    assert {"patologia", "estadio", "servicios_habilitados", "sexo", "agrupador", "desc_agrupador",
+            "codigo_cups", "descripcion", "frec_gpc"} <= set(s)
 
 
-def test_cambiar_periodo_en_concertacion_no_prorratea_anuales(client, db, h_admin, nt_nueva):
+def test_cambiar_periodo_en_concertacion_recalcula_con_roundup(client, db, h_admin, nt_nueva):
     client.post(f"/api/notas/{nt_nueva}/enviar-concertacion", headers=h_admin)
     d = assert_estandar(client.put(f"/api/notas/{nt_nueva}/ajustes-concertacion", headers=h_admin,
                                    json={"periodo_meses": 6}), 200)["data"]
     esperado = _valor_esperado(db, nt_nueva)
     assert d["valor_nota_tecnica"] == esperado == _valor_nt(db, nt_nueva)[1]
-    # Las actividades ANUALES cuentan completas en 6 meses (frecuencia anual = 1, no 0,5)
+    # Las actividades ANUALES cuentan una vez en 6 meses: K = MIN(6; ROUNDUP(6/12)) = 1
     fa = db.execute(text("""SELECT DISTINCT s.frec_anual_cache FROM nt_cv_servicios_nt s JOIN nt_cv_catalogo_servicios c
         ON c.id = s.id_catalogo WHERE s.id_nota_tecnica = :i AND c.frec_gpc = 'ANUAL'"""), {"i": nt_nueva}).scalars().all()
     assert [float(x) for x in fa] == [1.0]
@@ -191,10 +195,34 @@ def test_guardar_frecuencia_y_descripcion_en_el_cups(client, db, h_admin, grupo_
 
 
 def test_guardar_sin_campos_cambiados_solo_el_registro(client, db, h_admin, grupo_cups):
+    """Sin campos marcados solo cambia el registro editado (aquí, su descripción)."""
+    r = assert_estandar(client.put(f"/api/catalogos/servicios/{grupo_cups[0]}", headers=h_admin,
+                                   json=_svc(frec_gpc="ANUAL", descripcion="SOLO ESTE")), 200)
+    assert r["data"]["actualizados"] == 1 and r["message"] == "Servicio QA0001 actualizado."
+    assert [f.descripcion for f in _filas_qa(db)] == ["SOLO ESTE", "SERVICIO QA", "SERVICIO QA"]
+
+
+def test_tarifa_es_unica_por_cups(client, db, h_admin, grupo_cups):
+    """Catálogo de tarifas por CUPS: la tarifa se iguala en todo el CUPS aunque no se marque el campo,
+    y un registro nuevo con un CUPS existente también la iguala (con auditoría por registro)."""
     r = assert_estandar(client.put(f"/api/catalogos/servicios/{grupo_cups[0]}", headers=h_admin,
                                    json=_svc(frec_gpc="ANUAL", tarifa_referencia=5555)), 200)
-    assert r["data"]["actualizados"] == 1 and r["message"] == "Servicio QA0001 actualizado."
-    assert [f.tarifa_referencia for f in _filas_qa(db)] == [5555, 1000, 1000]
+    assert r["data"]["actualizados"] == 3
+    assert [f.tarifa_referencia for f in _filas_qa(db)] == [5555] * 3
+    assert_estandar(client.post("/api/catalogos/servicios", headers=h_admin,
+                                json=_svc(patologia="DM", estadio="5", tarifa_referencia=6000)), 200)
+    assert {f.tarifa_referencia for f in _filas_qa(db)} == {6000}
+
+
+@pytest.mark.parametrize("sexo, guardado", [(None, "AMBOS"), ("femenino", "FEMENINO"), ("MASCULINO", "MASCULINO")])
+def test_catalogo_guarda_sexo(client, db, h_admin, sexo, guardado):
+    cuerpo = _svc(**({"sexo": sexo} if sexo else {}))
+    assert_estandar(client.post("/api/catalogos/servicios", headers=h_admin, json=cuerpo), 200)
+    assert db.execute(text("SELECT sexo FROM nt_cv_catalogo_servicios WHERE codigo_cups='QA0001'")).scalar() == guardado
+
+
+def test_catalogo_sexo_no_valido_422(client, h_admin):
+    assert_estandar(client.post("/api/catalogos/servicios", headers=h_admin, json=_svc(sexo="OTRO")), 422)
 
 
 def test_guardar_mismo_cups_campo_no_permitido_422_sin_cambios(client, db, h_admin, grupo_cups):
@@ -210,7 +238,7 @@ def test_editar_servicio_inexistente_404(client, h_admin):
 
 # ───────── Editar NT · «Agregar Servicio / Tecnología» (formulario único con el catálogo) ─────────
 def test_agregar_servicio_calcula_poblacion_y_no_duplica(client, db, h_admin, nt_nueva):
-    """Pob.Esp. con la población de la NT (misma regla que Nueva NT), tarifa del catálogo y 409 si ya está."""
+    """Pob.Esp. con la población de la NT (misma regla que Nueva NT), tarifa del catálogo por CUPS y 409 si ya está."""
     items = assert_estandar(client.get(f"/api/notas/{nt_nueva}/servicios", headers=h_admin), 200)["data"]["items"]
     s = next(x for x in items if x["poblacion_esperada"] > 0)
     # Se quita de la NT y se vuelve a agregar con el formulario
@@ -288,9 +316,9 @@ def test_guardar_nt_aplica_pendientes_recalcula_y_audita(client, db, h_admin, nt
                       {"i": meds[0]["id"]}).scalar() == 0
     assert tuple(db.execute(text("SELECT poblacion, costo_unitario FROM nt_cv_medicamentos_nt WHERE id = :i"),
                             {"i": meds[1]["id"]}).one()) == (7, 1234)
-    # Medicamentos recalculados como el Excel: costo mensual = 30 × 7 × 1.234 (frec. mensual por defecto 30)
-    assert d["valor_total_medicamentos"] == 30 * 7 * 1234
-    # Recalculado: el valor de servicios guardado = Σ de su columna «Costo total»
+    # Medicamentos recalculados como la V2: costo del PERÍODO = 30 × 7 × 12 × 1.234 (frec. mensual por defecto 30)
+    assert d["valor_total_medicamentos"] == 30 * 7 * 12 * 1234
+    # Recalculado: el valor de servicios guardado = Σ de su columna «Valor total»
     s, m = _valor_nt(db, nt_nueva)
     assert s == db.execute(text("SELECT COALESCE(SUM(costo_total),0) FROM nt_cv_servicios_nt "
                                 "WHERE id_nota_tecnica = :n"), {"n": nt_nueva}).scalar()
@@ -309,3 +337,12 @@ def test_guardar_nt_todo_o_nada_con_fila_ajena(client, db, h_admin, nt_nueva):
 def test_guardar_nt_bloqueado_fuera_de_proyeccion(client, h_admin, nt_nueva):
     assert_estandar(client.post(f"/api/notas/{nt_nueva}/enviar-concertacion", headers=h_admin), 200)
     assert_estandar(_guardar(client, h_admin, nt_nueva), 409)
+
+
+@pytest.mark.parametrize("sexo, esperado", [("AMBOS", 3), (None, 3), ("FEMENINO", 2), ("MASCULINO", 1)])
+def test_poblacion_por_servicio_respeta_sexo(sexo, esperado):
+    """Columna SEXO de la V2: AMBOS cuenta a todos; FEMENINO / MASCULINO solo a ese sexo."""
+    from app.services.nota_tecnica_service import poblacion_por_servicio
+    filas = [{"patologia": "DM", "estadio_erc": "SIN ESTADIO", "genero": g} for g in ("F", "f ", "M")]
+    filas.append({"patologia": "HTA", "estadio_erc": "SIN ESTADIO", "genero": "F"})      # otra patología
+    assert poblacion_por_servicio(filas, {"patologia": "DM", "estadio": "SIN ESTADIO", "sexo": sexo}) == esperado

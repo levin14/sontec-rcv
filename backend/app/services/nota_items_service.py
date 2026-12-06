@@ -45,12 +45,7 @@ class NotaItemsService:
         det = self.nts.por_id_detalle(id_nt) or {}
         db = det.get("datos_basicos") or {}
         servicios = self._servicios_calculados(id_nt)
-        medicamentos = self.repo.listar_medicamentos(id_nt)
-        for m in medicamentos:
-            m["costo_anual"] = int(m.get("costo_anual") or 0)
-            # Costo mensual (M = Tot.Mes × costo unitario): lo que suma al valor de la NT, como el Excel
-            m["costo_mensual"] = calcular_medicamento(m.get("poblacion"), m.get("frec_mensual"),
-                                                      m.get("costo_unitario"))["costo_mensual"]
+        medicamentos = self._medicamentos_calculados(id_nt)
         svc = int(det.get("valor_total_servicios") or 0)
         med = int(det.get("valor_total_medicamentos") or 0)
         return {
@@ -75,13 +70,22 @@ class NotaItemsService:
 
     # ─────────────── SERVICIOS Y TECNOLOGÍAS ───────────────
     def _servicios_calculados(self, id_nt: int) -> list[dict]:
-        """Servicios de la NT con las columnas de la plantilla calculadas por la función ÚNICA
-        (frecuencias, cumplimientos, COSTO TOTAL mensual y valor en el período de la NT)."""
+        """Servicios de la NT con las columnas de la V2 calculadas por la función ÚNICA para el
+        PERIODO de la NT: K frecuencia de uso, L y M intervenciones, N valor unitario, O valor total."""
         p = self.repo.periodo_nt(id_nt)
         filas = self.repo.listar_servicios(id_nt)
         for s in filas:
-            s.update(calcular_servicio(p, s.get("frec_gpc"), s.get("poblacion_esperada"), s.get("tarifa"),
-                                       s.get("servicios_habilitados")))
+            s.update(calcular_servicio(p, s.get("frec_gpc"), s.get("poblacion_esperada"), s.get("tarifa")))
+        return filas
+
+    def _medicamentos_calculados(self, id_nt: int) -> list[dict]:
+        """Medicamentos de la NT con las columnas de la V2 (J, K, M y N) para el PERIODO de la NT.
+        Lo que suma al valor de la NT es costo_periodo (N = K × costo unitario)."""
+        p = self.repo.periodo_nt(id_nt)
+        filas = self.repo.listar_medicamentos(id_nt)
+        for m in filas:
+            m["costo_anual"] = int(m.get("costo_anual") or 0)
+            m.update(calcular_medicamento(m.get("poblacion"), m.get("frec_mensual"), m.get("costo_unitario"), p))
         return filas
 
     def listar_servicios(self, id_nt: int) -> dict:
@@ -97,7 +101,7 @@ class NotaItemsService:
 
     def poblacion_servicio(self, id_nt: int, id_cat: int) -> dict:
         """Formulario «Agregar Servicio / Tecnología» (Editar NT): Pob.Esp. que tendría ese servicio
-        con la población de la NT (misma regla que Nueva NT), su tarifa de referencia y si ya está."""
+        con la población de la NT (misma regla que Nueva NT), la tarifa del catálogo por CUPS y si ya está."""
         self._nt_o_404(id_nt)
         cat = self._catalogo_o_422(id_cat)
         return {"id_catalogo": id_cat,
@@ -107,7 +111,7 @@ class NotaItemsService:
 
     def agregar_servicio(self, id_nt: int, id_cat: int, pob: int | None, tarifa: int | None) -> dict:
         """Agrega un servicio del catálogo a ESTA NT. Sin población → se calcula con la población de
-        la NT (como en Nueva NT); sin tarifa → la de referencia del catálogo. Si ya está → 409
+        la NT (como en Nueva NT); sin tarifa → la del catálogo por CUPS. Si ya está → 409
         (antes se sobrescribía en silencio su población y tarifa)."""
         self._nt_en_proyeccion(id_nt, "agregar servicios")
         cat = self._catalogo_o_422(id_cat)
@@ -122,9 +126,10 @@ class NotaItemsService:
         return self._commit_y_resumen(id_nt)
 
     def asignar_tarifa_cups(self, id_nt: int, codigo_cups: str, tarifa: int, usuario: int) -> dict:
-        """Concertación: asigna una tarifa a todas las filas de la NT con el mismo
-        código CUPS, recalcula los costos y el resumen de la NT. Solo mientras la NT
-        está en concertación (sin contrato asignado) y solo sobre ESTA NT."""
+        """Concertación: AJUSTA el valor unitario (N) de todas las filas de la NT con el mismo
+        código CUPS (el inicial sale del catálogo de tarifas por CUPS), recalcula los costos y el
+        resumen de la NT. Solo mientras la NT está en concertación (sin contrato asignado) y solo
+        sobre ESTA NT: el catálogo no cambia."""
         nt = self._nt_o_404(id_nt)
         # Tarifa por CUPS: solo en ② Concertación (ciclo de vida)
         ciclo_nt.exigir_etapa(nt, ciclo_nt.CONCERTACION, "asignar tarifas por CUPS")
@@ -154,13 +159,8 @@ class NotaItemsService:
     # ─────────────── MEDICAMENTOS ───────────────
     def listar_medicamentos(self, id_nt: int) -> dict:
         self._nt_o_404(id_nt)
-        filas = self.repo.listar_medicamentos(id_nt)
-        for m in filas:
-            m["costo_anual"] = int(m.get("costo_anual") or 0)
-            # Costo mensual (M = Tot.Mes × costo unitario): lo que suma al valor de la NT, como el Excel
-            m["costo_mensual"] = calcular_medicamento(m.get("poblacion"), m.get("frec_mensual"),
-                                                      m.get("costo_unitario"))["costo_mensual"]
-        return {"items": filas, "resumen": self._resumen(id_nt)}
+        return {"items": self._medicamentos_calculados(id_nt), "resumen": self._resumen(id_nt),
+                "periodo_meses": self.repo.periodo_nt(id_nt)}
 
     def agregar_medicamento(self, id_nt: int, id_cat: int, pob: int, cu: int | None) -> dict:
         self._nt_en_proyeccion(id_nt, "agregar medicamentos")
@@ -229,8 +229,9 @@ class NotaItemsService:
         (prestadores.plantilla → archivo de app/data/plantillas_nt/). Conserva las 7 hojas fijas:
           · BASE POBLACION SUCEPTIBLE (24 col.) ← base_pob_suceptible, desde la fila 2
           · BASE POBLACÓN OBJETO      (18 col.) ← base_pob_objeto, desde la fila 2
-          · NT_RCV OK: Código NT en C4 («ID») y datos básicos de la NT en C5:C16; lo demás
-            intacto (sus fórmulas se recalculan al abrir en Excel)
+          · NT_RCV (u «NT_RCV OK»): Código NT («Id») y datos básicos de la NT en la columna C; desde la
+            fila «PATOLOGIA» los servicios y medicamentos VIGENTES de la NT con las columnas y fórmulas
+            de la Plantilla 2027 V2 (K, L, M, O y totales); lo demás intacto (Excel recalcula al abrir)
         Sin plantilla asignada o sin archivo → ErrorNegocio 409 «Plantilla no disponible…».
 
         Susceptible: registros marcados con user_asignado = código de la NT.
@@ -240,6 +241,7 @@ class NotaItemsService:
         nt = self._nt_o_404(id_nt)
         codigo = nt["codigo_nt"]
         cod_hab = nt.get("codigo_habilitacion") or ""
+        periodo = self.repo.periodo_nt(id_nt)
 
         def _texto(v):
             # IDENTIFICACION, NIT, teléfono, código de habilitación… siempre como TEXTO
@@ -257,7 +259,7 @@ class NotaItemsService:
             return int(v) if v and v.isdigit() else v
 
         # ── BASE POBLACION SUCEPTIBLE (A..X). EDAD y CURSO DE VIDA = valores de la BD
-        # (los mismos con que SONTEC calculó la NT). DIRECCION no existe en la tabla.
+        # (los mismos con que SONTEC calculó la NT).
         susceptible = [[
             _texto(r["codigoSiris"]),      # A  CODIGO SIRIS
             _texto(r["tipo_id"]),          # B  TIPO DOCUMENTO
@@ -275,7 +277,7 @@ class NotaItemsService:
             r["razon_social"],             # N  IPS PRIMARIA
             r["departamento"],             # O  DEPARTAMENTO
             r["municipio"],                # P  MUNICIPIO
-            None,                          # Q  DIRECCION (no está en base_pob_suceptible)
+            r["direccion"],                # Q  DIRECCION
             r["regimen"],                  # R  REGIMEN
             r["estado"],                   # S  ESTADO
             _patologia(r["patologia"]),    # T  PATOLOGIA
@@ -346,14 +348,22 @@ class NotaItemsService:
             "razon_social": d.get("razon_social"),     # C9
             "regimen": _mayus(d.get("regimen")),       # C10
             "numero_contrato": _texto(d.get("numero_contrato")),           # C11
-            "periodo_meses": d.get("periodo_meses"),   # C12 (lo usan las fórmulas: $C$12)
-            "valor_nt": d.get("valor_nt"),             # C13
+            # PERIODO de la NT (DATEDIF de las fechas del contrato si las hay): lo usan las fórmulas
+            "periodo_meses": periodo,
+            "valor_nt": d.get("valor_nt"),             # se reemplaza por =Σ O + Σ N (fórmula)
             "modalidad_pago": _mayus(d.get("modalidad_pago")),             # C14
             "fecha_inicio": _fecha(d.get("fecha_inicio")),                 # C15
             "fecha_fin": _fecha(d.get("fecha_fin")),                       # C16
         }
+        # Servicios y medicamentos VIGENTES de la NT (sin los excluidos en Concertación), calculados con
+        # la función única para el PERIODO de la NT (los valores van como resultado de las fórmulas)
+        # (como en la V2: patología MIXTO y estadios 4 y 5 como número)
+        servicios = [{**s, "estadio": _estadio(s.get("estadio"))}
+                     for s in self._servicios_calculados(id_nt) if not s.get("excluido_concertacion")]
+        medicamentos = [m for m in self._medicamentos_calculados(id_nt) if not m.get("excluido_concertacion")]
         try:
-            contenido = plantilla.generar(susceptible, objeto, asignada, datos_basicos)
+            contenido = plantilla.generar(susceptible, objeto, asignada, datos_basicos,
+                                          servicios=servicios, medicamentos=medicamentos)
         except plantilla.PlantillaNoDisponible as e:
             if not asignada:
                 raise ErrorNegocio(f"Plantilla no disponible: el prestador {razon} no tiene plantilla asignada. "

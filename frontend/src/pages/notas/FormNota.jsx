@@ -14,20 +14,21 @@ import TotalFilas from '../../components/TotalFilas';
 import CampoLectura from '../../components/CampoLectura';
 // Cálculo ÚNICO de servicios (fórmulas de la plantilla NT_RCV)
 import { calcularServicio, calcularMedicamento } from '../../utils/calculoServicio';
+import { EncabezadosMedicamentos } from '../../components/notas/TablaMedicamentosNT';
 import { OPCIONES_REGIMEN, regimenSelect } from '../../utils/regimen';
 // Zona de la población: RURAL (R1, R2) / URBANA (U1, U2)
-import { OPCIONES_ZONA_POBLACION, AYUDA_ZONA, zonaDeNT, zonaPrestadorSelect } from '../../utils/zona';
+import { OPCIONES_ZONA_POBLACION, AYUDA_ZONA, ZONA_TODAS, zonaDeNT, zonaPrestadorSelect } from '../../utils/zona';
 
 /* ════════════════════════════════════════════════════════════════════
    Nueva Nota Técnica RCV
-     Servicio:     fórmulas de la plantilla NT_RCV con la función ÚNICA calcularServicio
-                   (utils/calculoServicio.js): Frec. anual = P / ciclo · Frec. mensual = Frec. anual / P ·
-                   Cum.An. = Pob × Frec. anual · Cum.Me. = Pob × Frec. mensual ·
-                   Costo total = Tarifa × Cum.Me. × Servicios habilitados (Excel =M*L*C)
+     Servicio:     fórmulas de la Plantilla 2027 V2 (hoja NT_RCV) con la función ÚNICA calcularServicio
+                   (utils/calculoServicio.js): K Frec. uso = MIN(P; REDONDEAR.MAS(P / divisor)) ·
+                   L Interv. anual = K × Población · M Interv. mensual = L / P ·
+                   O Valor total = Valor unitario (tarifa por CUPS) × L (V2 =N*L)
      Medicamento:  función ÚNICA calcularMedicamento: Tot.Mes = frec. mensual × población ·
-                   Costo mensual = Tot.Mes × costo unitario
-     Total NT = Σ Costo total de servicios + Σ Costo mensual de medicamentos (como el Excel:
-                =SUM(N…) de servicios y =SUM(M…) de medicamentos), sin multiplicar por el período
+                   Tot.Período = Tot.Mes × P · Costo período = Tot.Período × costo unitario
+     Total NT = Σ Valor total de servicios + Σ Costo período de medicamentos (VALOR CONTRATADO de la
+                V2: =SUM(O…) de servicios + =SUM(N…) de medicamentos)
    ════════════════════════════════════════════════════════════════════ */
 
 const cop = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
@@ -70,6 +71,8 @@ export default function FormNota() {
   const guardando = useRef(false);   // candado de «Guardar Nota Técnica» (evita doble envío)
   // Contrataciones: meses con los que se hizo el último "Calcular" (escala los totales)
   const [mesesCalc, setMesesCalc] = useState(12);
+  // Resultado ANTERIOR a «Calcular» ({ meses, total }) para mostrar la comparación en el Resumen NT
+  const [calcPrevio, setCalcPrevio] = useState(null);
   const [modalidad, setModalidad] = useState('Cápita');   // Cápita | PGP
   const [fase, setFase] = useState('Tratamiento');
   const [msg, setMsg] = useState('');
@@ -80,9 +83,9 @@ export default function FormNota() {
   const [prestador, setPrestador] = useState({ razon_social: '', nit: '', codigo_habilitacion: '', departamento: '', municipio: '' });
   // Régimen de la NT (select S / C): filtra la población, igual que la modalidad de pago
   const [regimen, setRegimen] = useState('Subsidiado');
-  // Zona de la población (AMBAS = todas · RURAL → R1, R2 · URBANA → U1, U2): filtra igual que el
+  // Zona de la población (TODAS = sin filtro · RURAL → R1, R2 · URBANA → U1, U2): filtra igual que el
   // régimen. Se precarga con la zona del prestador (prestadores.zona).
-  const [zona, setZona] = useState('AMBAS');
+  const [zona, setZona] = useState(ZONA_TODAS);
   const [pob, setPob] = useState(null);               // totales/geo/tipo/sexo/curso_vida/estadios
   const [svcRows, setSvcRows] = useState([]);          // servicios editables
   const [medRows, setMedRows] = useState([]);          // medicamentos editables
@@ -185,8 +188,41 @@ export default function FormNota() {
     return () => { window.removeEventListener('focus', alVolver); document.removeEventListener('visibilitychange', alVolver); };
   }, [esEdicion, refrescarConteos]);
 
-  // Descarga del Excel de población (susceptible + objeto) de la NT en edición
+  // Descarga del Excel de la NT (Plantilla 2027 V2: hoja NT_RCV + hojas de población).
+  // El backend lo arma con lo GUARDADO: en Concertación, la versión de Concertación (tarifas asignadas
+  // por CUPS, sin los servicios / medicamentos excluidos, valores del período guardado). Las tarifas por
+  // CUPS se guardan al asignarlas, pero las exclusiones, restauraciones y el período quedan PENDIENTES
+  // hasta «Guardar ajustes»: si los hay, se ofrece guardarlos antes de descargar para que el Excel
+  // refleje lo que se ve en pantalla (si no se aceptan, no se descarga un archivo desactualizado).
   async function onDescargarExcel() {
+    const periodoPendiente = Number(periodo) !== periodoGuardado;
+    if (enConcertacion && ntEditable && (hayPendientes || periodoPendiente)) {
+      const nExc = pend.svc.length + pend.med.length, nRest = pend.svcRest.length + pend.medRest.length;
+      const cambios = [
+        nExc ? `${nExc} exclusión(es)` : '',
+        nRest ? `${nRest} restauración(es)` : '',
+        periodoPendiente ? `período ${periodo} m (guardado: ${periodoGuardado} m)` : '',
+      ].filter(Boolean).join(' · ');
+      const ok = window.confirm(`Hay ajustes de Concertación sin guardar: ${cambios}.\n\n`
+        + 'El Excel se genera con la versión GUARDADA (tarifas asignadas, sin los servicios excluidos '
+        + 'y con los totales recalculados).\n\n¿Guardar los ajustes y descargar?');
+      if (!ok) return;
+      if (!(await onGuardarAjustes({ silencioso: true }))) return;   // si no se guardó, no se descarga
+    }
+    // Editar NT (① Proyección): lo mismo con los servicios / medicamentos marcados para eliminar y los
+    // cambios de medicamentos, que solo se aplican con «Guardar»
+    if (modo === 'editar' && hayPendientes) {
+      const nElim = pend.svc.length + pend.med.length, nMed = Object.keys(pend.medCambios).length;
+      const cambios = [
+        nElim ? `${nElim} eliminación(es)` : '',
+        nMed ? `${nMed} medicamento(s) modificado(s)` : '',
+      ].filter(Boolean).join(' · ');
+      const ok = window.confirm(`Hay cambios de la NT sin guardar: ${cambios}.\n\n`
+        + 'El Excel se genera con la versión GUARDADA (sin los servicios eliminados y con los totales '
+        + 'recalculados).\n\n¿Guardar la NT y descargar?');
+      if (!ok) return;
+      if (!(await onGuardarNT({ silencioso: true }))) return;         // si no se guardó, no se descarga
+    }
     setDescargando(true);
     try {
       const resp = await descargarPoblacionExcel(id);
@@ -216,7 +252,7 @@ export default function FormNota() {
   // Toma depto/municipio/prestador directamente de la fila seleccionada. La modalidad de pago
   // se elige en el formulario de la NT (se quitó el filtro «Modalidad Pago» de la tabla).
   function onCrearNT(p) {
-    setZona(zonaPrestadorSelect(p.zona));   // zona del prestador (AMBAS si no tiene)
+    setZona(zonaPrestadorSelect(p.zona));   // zona del prestador (TODAS si no tiene)
     setFiltros({ cod: p.codigo_habilitacion, depto: p.departamento || '', mun: p.municipio || '' });
     setPrestador({
       razon_social: p.razon_social || '', nit: p.nit || '',
@@ -364,19 +400,27 @@ export default function FormNota() {
 
   // ───────────────────── Calcular (vista de Contrataciones) ─────────────────────
   // Simula el valor para el Período (m) elegido, sin guardar: la tabla de servicios recalcula sus filas
-  // con la función ÚNICA (frecuencias H/I, cumplimientos K/L y Costo total N = M × L × C) para esos
-  // meses (las actividades ANUALES no se prorratean). El TOTAL suma SOLO las filas vigentes de la
-  // versión de Concertación: sin los servicios / medicamentos excluidos (guardados o marcados). Los
-  // medicamentos usan su costo mensual (no depende del período). Al «Guardar ajustes», el backend
+  // con la función ÚNICA (K = MIN(P; REDONDEAR.MAS(P / divisor)), L, M y Valor total O = N × L) para
+  // esos meses. El TOTAL suma SOLO las filas vigentes de la versión de Concertación: sin los
+  // servicios / medicamentos excluidos (guardados o marcados). Los medicamentos suman su costo del
+  // período (también se recalcula con esos meses). Al «Guardar ajustes», el backend
   // recalcula con las mismas fórmulas y las mismas exclusiones, así que el valor guardado coincide.
+  // El período se lee del estado del select (controlado: onChange → setPeriodo), es decir, el valor
+  // que se ve en nt-periodo al hacer clic. Las tablas reciben mesesCalc y recalculan sus filas.
   function onCalcular() {
-    setMesesCalc(Number(periodo) || 12);
+    const meses = Number(periodo) || 12;
+    // Guarda el resultado anterior para compararlo: con REDONDEAR.MAS, varios períodos dan el MISMO
+    // valor (p. ej. 10, 11 y 12 meses si no hay servicios MENSUALES) y sin la comparación parecía
+    // que «Calcular» no hacía nada.
+    if (meses !== mesesCalc) setCalcPrevio({ meses: mesesCalc, total: totalView });
+    setMesesCalc(meses);
   }
 
   // ───────────────────── Guardar ajustes (vista de Contrataciones) ─────────────────────
   // Persiste período (meses a contratar) y fase de la NT actual; el backend recalcula
   // el valor de la NT para ese período. Los servicios/medicamentos se guardan por fila.
-  async function onGuardarAjustes() {
+  // silencioso: sin el mensaje de confirmación (lo usa la descarga del Excel). Devuelve true si se guardó.
+  async function onGuardarAjustes({ silencioso = false } = {}) {
     setProc(true); setMsg('');
     try {
       // Además del período y la fase, las EXCLUSIONES / RESTAURACIONES de servicios y medicamentos
@@ -388,13 +432,16 @@ export default function FormNota() {
       });
       if (r.success) {
         setMesesCalc(Number(periodo));        // los totales quedan calculados con lo guardado
+        setCalcPrevio(null);
         setPend(PEND_VACIO); setSvcTotalEd(null); setMedTotalEd(null);
         setRecarga(n => n + 1);               // las tablas leen las exclusiones guardadas
         const d = r.data;
         const exc = (d.excluidos_svc || d.excluidos_med || d.restaurados_svc || d.restaurados_med)
           ? `\nExcluidos: ${d.excluidos_svc || 0} servicio(s), ${d.excluidos_med || 0} medicamento(s) · `
             + `Restaurados: ${d.restaurados_svc || 0} servicio(s), ${d.restaurados_med || 0} medicamento(s)` : '';
-        window.alert(`✅ ${r.message}\nPeríodo: ${d.periodo_meses} mes(es) · Valor NT: ${cop(d.valor_nota_tecnica)}${exc}`);
+        if (!silencioso) {
+          window.alert(`✅ ${r.message}\nPeríodo: ${d.periodo_meses} mes(es) · Valor NT: ${cop(d.valor_nota_tecnica)}${exc}`);
+        }
         // Recarga la NT y su resumen guardado (el backend recalculó los valores del nuevo período)
         detalleNota(id).then(x => {
           if (!x.success) return;
@@ -402,9 +449,13 @@ export default function FormNota() {
           const sv = Number(x.data.valor_total_servicios || 0), md = Number(x.data.valor_total_medicamentos || 0);
           setResumenEd({ valor_total_servicios: sv, valor_total_medicamentos: md, valor_total: sv + md });
         });
-      } else setMsg(r.message || 'No se pudieron guardar los ajustes.');
+        return true;
+      }
+      setMsg(r.message || 'No se pudieron guardar los ajustes.');
+      return false;
     } catch (e) {
       setMsg('No se pudieron guardar los ajustes: ' + (e.response?.data?.message || e.message));
+      return false;
     } finally { setProc(false); }
   }
 
@@ -412,7 +463,8 @@ export default function FormNota() {
   // Persiste TODOS los ajustes pendientes de la vista en una sola transacción del backend (eliminar
   // servicios / medicamentos, población y costo unitario de medicamentos), que además recalcula los
   // costos (Resumen NT) y registra la auditoría. Devuelve true si se guardó.
-  async function onGuardarNT() {
+  // silencioso: sin el mensaje de confirmación (lo usa la descarga del Excel).
+  async function onGuardarNT({ silencioso = false } = {}) {
     setProc(true); setMsg('');
     try {
       const r = await guardarNT(id, {
@@ -425,9 +477,11 @@ export default function FormNota() {
                      valor_total_medicamentos: r.data.valor_total_medicamentos, valor_total: r.data.valor_total });
       setRecarga(n => n + 1);                     // las tablas leen lo guardado
       const d = r.data;
-      window.alert(`✅ ${r.message}\nServicios eliminados: ${d.servicios_eliminados} · Medicamentos eliminados: `
-        + `${d.medicamentos_eliminados} · Medicamentos actualizados: ${d.medicamentos_editados}\n`
-        + `Valor NT: ${cop(d.valor_total)}`);
+      if (!silencioso) {
+        window.alert(`✅ ${r.message}\nServicios eliminados: ${d.servicios_eliminados} · Medicamentos eliminados: `
+          + `${d.medicamentos_eliminados} · Medicamentos actualizados: ${d.medicamentos_editados}\n`
+          + `Valor NT: ${cop(d.valor_total)}`);
+      }
       return true;
     } catch (e) { setMsg(e.response?.data?.message || e.message); return false; }
     finally { setProc(false); }
@@ -437,30 +491,44 @@ export default function FormNota() {
   //  Notas Técnicas RCV, con el modal de confirmación que muestra el detalle de la NT)
 
   // ───────────────────── Cálculos en vivo ─────────────────────
-  // Servicios: función ÚNICA (H, I, K, L, N y valor en el período = N × P)
+  // Servicios: función ÚNICA (K, L, M y Valor total O = N × L de la V2)
   const svcCalc = useMemo(() => svcRows.map(s => calcularServicio({
-    periodo, periodicidad: s.frec_gpc, poblacion: s.pob, tarifa: s.tarifa,
-    serviciosHabilitados: s.servicios_habilitados,
+    periodo, periodicidad: s.frec_gpc, poblacion: s.pob, valorUnitario: s.tarifa,
   })), [svcRows, periodo]);
 
-  // Medicamentos: función ÚNICA (Tot.Mes y Costo mensual, como el Excel)
+  // Medicamentos: función ÚNICA (J, K, M y N de la V2)
   const medCalc = useMemo(() => medRows.map(m => calcularMedicamento({
     poblacion: m.pob, frecMensual: m.frec_mensual, costoUnitario: m.costo_unitario, periodo,
   })), [medRows, periodo]);
 
-  // Totales como el Excel: Σ Costo total (servicios) + Σ Costo mensual (medicamentos)
-  const totSvc = useMemo(() => svcCalc.reduce((a, c) => a + c.costo_total, 0), [svcCalc]);
-  const totMed = useMemo(() => medCalc.reduce((a, c) => a + c.costo_mensual, 0), [medCalc]);
+  // Totales como la V2: Σ Valor total (servicios, O592) + Σ Costo período (medicamentos, N687)
+  const totSvc = useMemo(() => svcCalc.reduce((a, c) => a + c.valor_total, 0), [svcCalc]);
+  const totMed = useMemo(() => medCalc.reduce((a, c) => a + c.costo_periodo, 0), [medCalc]);
   const totalNT = totSvc + totMed;
 
-  // Edición: servicios = Σ Costo total que informa la tabla (en Concertación, para los meses simulados);
-  // medicamentos = el guardado (el costo mensual no depende del período: ya no se escala)
+  // Edición: servicios = Σ Valor total que informa la tabla (en Concertación, para los meses simulados);
+  // medicamentos = Σ Costo período que informa su tabla (también para los meses simulados)
   const totSvcEd = svcTotalEd ?? Number(resumenEd?.valor_total_servicios || 0);
   // Medicamentos: lo que informa la tabla (con cambios pendientes); si aún no informa, lo guardado
   const totMedEd = medTotalEd ?? Number(resumenEd?.valor_total_medicamentos || 0);
   const totSvcView = esEdicion ? totSvcEd : totSvc;
   const totMedView = esEdicion ? totMedEd : totMed;
   const totalView = totSvcView + totMedView;
+
+  // ── Concertación: estado del «Calcular» ──
+  // El select cambió pero aún no se pulsó «Calcular»: la tabla y el Resumen siguen con mesesCalc
+  const periodoSinCalcular = enConcertacion && Number(periodo) !== mesesCalc;
+  const nExcluidos = (cntSvc?.fuera || 0) + (cntMed?.fuera || 0);
+  // Valor GUARDADO de la NT (el que muestran el listado de Concertación y el contrato). Si, para el
+  // mismo período y sin cambios pendientes, no coincide con Σ Valor total de las filas, se avisa:
+  // la NT se guardó con otras fórmulas o tarifas y «Guardar ajustes» lo recalcula con la V2.
+  const periodoGuardado = Number(nt?.datos_basicos?.periodo_meses) || 12;
+  const valorGuardado = Number(nt?.valor_total_servicios || 0) + Number(nt?.valor_total_medicamentos || 0);
+  const guardadoDistinto = enConcertacion && nt && svcTotalEd !== null && !hayPendientes
+    && mesesCalc === periodoGuardado && Math.abs(valorGuardado - totalView) >= 1;
+  // Opciones del select: 1 a 12 meses, o hasta el período guardado si es mayor (contrato de más de
+  // 12 meses: PERIODO = DATEDIF). Sin esto el select mostraba «1» mientras se calculaba con otro valor.
+  const maxPeriodo = Math.max(12, periodoGuardado);
 
   // Filtros de las tablas
   // Filas para la tabla compartida: «pob» (población calculada al generar) = Pob.Esp.
@@ -534,7 +602,10 @@ export default function FormNota() {
           )}
           {/* Descargar Excel de población (susceptible + objeto) — en vista de NT existente */}
           {esEdicion && (
-            <button className="btn btn-sm btn-outline-success" onClick={onDescargarExcel} disabled={descargando}>
+            <button className="btn btn-sm btn-outline-success" onClick={onDescargarExcel} disabled={descargando || proc}
+                    title={enConcertacion
+                      ? 'Plantilla 2027 V2 con la versión de Concertación: tarifas asignadas, sin los servicios excluidos'
+                      : 'Plantilla 2027 V2 con los servicios, medicamentos y población de la NT'}>
               {descargando
                 ? <><span className="spinner-border spinner-border-sm me-1"></span>Generando…</>
                 : <><i className="fas fa-file-excel me-1"></i>Descargar NT-RCV (Excel)</>}
@@ -579,9 +650,9 @@ export default function FormNota() {
             <div className="col-6 nt-col-8"><CampoLectura etiqueta="Código Habilitación" valor={prestador.codigo_habilitacion} /></div>
             <div className="col-6 nt-col-8"><CampoLectura etiqueta="Departamento" valor={prestador.departamento} /></div>
             <div className="col-6 nt-col-8"><CampoLectura etiqueta="Municipio" valor={prestador.municipio} /></div>
-            {/* Zona, a la derecha de Municipio: se precarga con la zona del prestador (AMBAS por
+            {/* Zona, a la derecha de Municipio: se precarga con la zona del prestador (TODAS por
                 defecto) y filtra la población por base_pob_suceptible.zona (RURAL → R1, R2 · URBANA →
-                U1, U2 · AMBAS = sin filtro). Se combina con prestador, régimen y modalidad; si cambia,
+                U1, U2 · TODAS = sin filtro). Se combina con prestador, régimen y modalidad; si cambia,
                 hay que volver a generar. Bloqueada en una NT ya creada (muestra la zona de su población). */}
             {/* En una NT ya creada (cualquier modo) es texto: la zona no se cambia después de crearla */}
             <div className="col-6 nt-col-8">{esEdicion
@@ -637,7 +708,7 @@ export default function FormNota() {
                   <select id="nt-periodo" className="form-select form-select-sm" value={periodo}
                           title={enConcertacion ? 'Meses a contratar' : 'Meses de la nota técnica'}
                           onChange={e => setPeriodo(Number(e.target.value))}>
-                    {Array.from({ length: 12 }, (_, i) => i + 1).map(m => <option key={m} value={m}>{m}</option>)}
+                    {Array.from({ length: maxPeriodo }, (_, i) => i + 1).map(m => <option key={m} value={m}>{m}</option>)}
                   </select></>}
             </div>
             {/* Modalidad, a la derecha de Período: solo Cápita y PGP. Además filtra la población por
@@ -696,11 +767,12 @@ export default function FormNota() {
                     <th colSpan={2} className="geo-th">Tipo de Población</th>
                   </tr></thead>
                   <tbody>
-                    {/* Tipo de población: solo Indígena y Otro grupo poblacional (celdas 3-4 vacías) */}
+                    {/* Tipo de población: solo Indígena y No indígena (antes «Otro grupo poblacional»;
+                        el dato sigue siendo tipo.otro_grupo) (celdas 3-4 vacías) */}
                     <tr><td className="geo-lbl">U1 – Cabecera</td><td className="geo-val">{geo.u1 || 0}</td>
                         <td className="geo-lbl">Indígena</td><td className="geo-val">{tipo.indigena || 0}</td></tr>
                     <tr><td className="geo-lbl">U2 – Centro</td><td className="geo-val">{geo.u2 || 0}</td>
-                        <td className="geo-lbl">Otro grupo poblacional</td><td className="geo-val">{tipo.otro_grupo || 0}</td></tr>
+                        <td className="geo-lbl">No indígena</td><td className="geo-val">{tipo.otro_grupo || 0}</td></tr>
                     <tr><td className="geo-lbl">R1 – Resto Rural</td><td className="geo-val">{geo.r1 || 0}</td>
                         <td colSpan={2}></td></tr>
                     <tr><td className="geo-lbl">R2 – Disperso</td><td className="geo-val">{geo.r2 || 0}</td>
@@ -709,26 +781,29 @@ export default function FormNota() {
                 </table>
                 <table className="table table-bordered geo-tbl mb-0" style={{ borderTop: '2px solid #3d4a5c' }}>
                   <thead><tr><th colSpan={4} style={{ background: '#3d4a5c', color: '#fff', fontSize: '.63rem', textTransform: 'uppercase', padding: '3px 8px' }}>Resumen Poblacional</th></tr></thead>
+                  {/* Sin el indicador «Total» (no se necesita en el resumen). Quedan 6 indicadores en 3 filas
+                      completas, por pares: Susceptible | Objeto · Estudiada | Sin Estudio · F | M.
+                      (totales.total se sigue recibiendo: lo usa el aviso de confirmación de «Generar».) */}
                   <tbody>
-                    <tr><td className="geo-lbl">Total</td><td className="geo-val fw-semibold">{num(tot.total)}</td>
-                        <td className="geo-lbl">Susceptible</td><td className="geo-val"><span className="badge bg-info text-dark">{num(tot.susceptible)}</span></td></tr>
-                    <tr><td className="geo-lbl">Objeto</td><td className="geo-val"><span className="badge bg-success">{num(tot.objeto)}</span></td>
-                        <td className="geo-lbl">Sin Estudio</td><td className="geo-val">{num(tot.sin_estudio)}</td></tr>
+                    <tr><td className="geo-lbl">Susceptible</td><td className="geo-val"><span className="badge bg-info text-dark">{num(tot.susceptible)}</span></td>
+                        <td className="geo-lbl">Objeto</td><td className="geo-val"><span className="badge bg-success">{num(tot.objeto)}</span></td></tr>
                     <tr><td className="geo-lbl">Estudiada</td><td className="geo-val">{num(tot.estudiada)}</td>
-                        <td className="geo-lbl" style={{ color: '#d63384', fontWeight: 700 }}>F (Femenino)</td><td className="geo-val"><span className="badge" style={{ background: '#d63384' }}>{num(sexo.femenino)}</span></td></tr>
-                    <tr><td className="geo-lbl" style={{ color: '#0d6efd', fontWeight: 700 }}>M (Masculino)</td><td className="geo-val"><span className="badge bg-primary">{num(sexo.masculino)}</span></td>
-                        <td colSpan={2}></td></tr>
+                        <td className="geo-lbl">Sin Estudio</td><td className="geo-val">{num(tot.sin_estudio)}</td></tr>
+                    <tr><td className="geo-lbl" style={{ color: '#d63384', fontWeight: 700 }}>F (Femenino)</td><td className="geo-val"><span className="badge" style={{ background: '#d63384' }}>{num(sexo.femenino)}</span></td>
+                        <td className="geo-lbl" style={{ color: '#0d6efd', fontWeight: 700 }}>M (Masculino)</td><td className="geo-val"><span className="badge bg-primary">{num(sexo.masculino)}</span></td></tr>
                   </tbody>
                 </table>
               </div>
             </div>
           </div>
 
-          {/* Resumen NT (costos) */}
-          <div className="col-auto d-flex align-items-stretch">
-            <div className="nt-section h-100" style={{ minWidth: 190 }}>
+          {/* Resumen NT (costos): TAMAÑO FIJO. Ancho fijo y alto = el de las tarjetas vecinas (mínimo
+              fijo): su contenido no lo agranda; los avisos de Concertación se desplazan dentro. */}
+          <div className="col-auto resumen-nt-col">
+           <div className="resumen-nt-caja">
+            <div className="nt-section resumen-nt">
               <div className="nt-sh" style={{ background: '#3d4a5c', color: '#fff' }}><i className="fas fa-calculator me-1"></i>Resumen NT</div>
-              <div className="nt-sb d-flex flex-column gap-2" style={{ background: '#f8f9fa' }}>
+              <div className="nt-sb resumen-nt-cuerpo" style={{ background: '#f8f9fa' }}>
                 <div className="d-flex flex-column">
                   <span style={{ fontSize: '.78rem', color: '#6c757d' }}>Servicios y Tecnologías</span>
                   <span className="fw-semibold" style={{ fontSize: '1.05rem', color: '#0d6efd' }}>{cop(totSvcView)}</span>
@@ -742,15 +817,39 @@ export default function FormNota() {
                   <span style={{ fontSize: '.78rem', color: '#6c757d' }}>TOTAL NT</span>
                   <span className="fw-bold" style={{ fontSize: '1.3rem', color: '#198754' }}>{cop(totalView)}</span>
                 </div>
-                {enConcertacion && (
-                  <span className="text-muted" style={{ fontSize: '.7rem' }}>
-                    <i className="fas fa-calendar-days me-1"></i>Calculado para {mesesCalc} {mesesCalc === 1 ? 'mes' : 'meses'}
-                    {/* Qué suma el total: solo servicios y medicamentos vigentes (sin los excluidos) */}
-                    {cntSvc && <><br />{cntSvc.vigentes} servicio(s){cntMed ? ` y ${cntMed.vigentes} medicamento(s)` : ''} vigentes
-                      {(cntSvc.fuera + (cntMed?.fuera || 0)) > 0 && ` · ${cntSvc.fuera + (cntMed?.fuera || 0)} excluido(s) no suman`}</>}
+                {/* Avisos (Concertación): zona con desplazamiento, no cambia el tamaño del Resumen */}
+                {enConcertacion && (<div className="resumen-nt-notas">
+                  <span className="text-muted">
+                    {/* Avisos RESUMIDOS (el detalle va en el title): período, filas que suman, sin tarifa
+                        y comparación con el cálculo anterior */}
+                    <span title={`Calculado para ${mesesCalc} mes(es)`}>
+                      <i className="fas fa-calendar-days me-1"></i>{mesesCalc} {mesesCalc === 1 ? 'mes' : 'meses'}</span>
+                    {cntSvc && <span title="Servicios / medicamentos vigentes (los excluidos no suman)">
+                      {' · '}{cntSvc.vigentes} serv.{cntMed?.vigentes ? ` · ${cntMed.vigentes} med.` : ''}
+                      {nExcluidos > 0 && ` · ${nExcluidos} excl.`}</span>}
+                    {cntSvc?.sinTarifa > 0 && <span title="Servicios vigentes con valor unitario $0 (suman $0)">
+                      <br /><i className="fas fa-tag me-1"></i>{cntSvc.sinTarifa} serv. sin tarifa</span>}
+                    {calcPrevio && !periodoSinCalcular && (
+                      <span title={Math.round(calcPrevio.total) === Math.round(totalView)
+                        ? 'Mismo valor: la frecuencia de uso se redondea hacia arriba según la periodicidad' : undefined}>
+                        <br />Antes ({calcPrevio.meses} m): {cop(calcPrevio.total)}
+                        {Math.round(calcPrevio.total) === Math.round(totalView) && ' · igual'}</span>)}
                   </span>)}
+                {/* El select ya tiene otro período, pero los valores siguen calculados con el anterior */}
+                {periodoSinCalcular && (
+                  <span className="text-warning-emphasis">
+                    <i className="fas fa-triangle-exclamation me-1"></i>Período elegido: {periodo} m. Pulse «Calcular».
+                  </span>)}
+                {guardadoDistinto && (
+                  <span className="text-danger"
+                        title="El listado de Concertación muestra el valor guardado; el cálculo usa las fórmulas V2 con las tarifas actuales de las filas">
+                    <i className="fas fa-circle-exclamation me-1"></i>Valor guardado: {cop(valorGuardado)}
+                    {ntEditable ? ' · «Guardar ajustes» lo actualiza' : ''}
+                  </span>)}
+                </div>)}
               </div>
             </div>
+           </div>
           </div>
         </div>
       )}
@@ -811,7 +910,7 @@ export default function FormNota() {
               {/* Medicamentos: se editan solo en ① Proyección; en Concertación quedan en solo lectura */}
               {/* Proyección: editar / eliminar · Concertación: solo excluir / restaurar (locales a Concertación) */}
               <TablaMedicamentosNT key={`med-${recarga}`} idNt={nt.id} editable={ntEditable}
-                                   enConcertacion={enConcertacion}
+                                   enConcertacion={enConcertacion} periodo={enConcertacion ? mesesCalc : undefined}
                                    onResumen={onResumenEd} onTotalMedicamentos={onTotalMedicamentosEd}
                                    eliminados={pend.med} cambios={pend.medCambios} onCambio={onCambioMed}
                                    onEliminar={i => marcar('med', i, true)} onRestaurar={i => marcar('med', i, false)}
@@ -844,8 +943,8 @@ export default function FormNota() {
 
           <div className="px-3 pb-3">
             {/* TAB SERVICIOS: MISMA tabla que Editar NT y Concertación (componente compartido).
-                Todo es solo lectura: Pob.Esp. (calculada) y Tarifa (la del catálogo, como texto; sin
-                onTarifa no hay input). El Costo total se calcula con esa misma tarifa (svcCalc). */}
+                Todo es solo lectura: Población (calculada) y Valor unitario (la tarifa del catálogo por
+                CUPS, como texto). El Valor total se calcula con esa misma tarifa (svcCalc). */}
             {tab === 'svc' && (
               <TablaServicios filas={svcFilas} calc={svcCalc} periodo={periodo} />
             )}
@@ -861,12 +960,8 @@ export default function FormNota() {
               </div>
               {/* Alto FIJO (tabla-scroll, el mismo en todas las tablas): mismo alto que la pestaña de servicios */}
               <div className="tbl-scroll tabla-scroll">
-                <table className="table table-bordered s-tbl" style={{ minWidth: 985 }}>
-                  <thead><tr>
-                    <th>Cód. CUM</th><th>Nombre</th><th>Principio Activo</th><th>Concentración</th><th>Vía</th>
-                    {/* Tot.Mes = F.Mes × Pob. (J) · Costo Mes = Tot.Mes × Costo U. (M): suma al total de la NT */}
-                    <th>F.Día</th><th>F.Mes</th><th>Pob.</th><th>Tot.Mes</th><th>Costo U.</th><th>Costo Mes</th>
-                  </tr></thead>
+                <table className="table table-bordered s-tbl" style={{ minWidth: 1180 }}>
+                  <thead><tr><EncabezadosMedicamentos /></tr></thead>
                   <tbody>
                     {medVis.map(m => {
                       const c = medCalc[m._i] || {};
@@ -880,8 +975,10 @@ export default function FormNota() {
                         <td className="text-center">{m.frec_mensual}</td>
                         <td><input type="number" min={0} value={m.pob} onChange={e => setMed(m._i, 'pob', e.target.value)} /></td>
                         <td className="text-center">{Math.round(c.total_mensual || 0)}</td>
+                        <td className="text-center">{Math.round(c.total_periodo || 0)}</td>
                         <td><input type="number" min={0} value={m.costo_unitario} onChange={e => setMed(m._i, 'costo_unitario', e.target.value)} /></td>
-                        <td style={{ fontWeight: 600, color: c.costo_mensual > 0 ? '#0d3b6e' : '#6c757d' }}>{cop(c.costo_mensual)}</td>
+                        <td className="tabular">{cop(c.costo_mensual)}</td>
+                        <td style={{ fontWeight: 600, color: c.costo_periodo > 0 ? '#0d3b6e' : '#6c757d' }}>{cop(c.costo_periodo)}</td>
                       </tr>);
                     })}
                   </tbody>
@@ -967,12 +1064,16 @@ export default function FormNota() {
               Período (m) sin guardar (también en una NT ya Concertada); Guardar ajustes lo persiste */}
           {enConcertacion && (
             <button type="button" className="btn btn-sm btn-warning fw-bold"
-                    onClick={onCalcular} title={`Calcular el valor para ${periodo} mes(es) (sin los excluidos)`}>
+                    onClick={onCalcular}
+                    title={`Calcular el valor para ${periodo} mes(es) (sin los ${nExcluidos} excluido(s))`
+                      + (periodoSinCalcular ? ` · los valores mostrados son de ${mesesCalc} mes(es)` : '')}>
               <i className="fas fa-calculator me-1"></i>Calcular
+              {/* Aviso: el período del select aún no está calculado */}
+              {periodoSinCalcular && <span className="badge bg-danger ms-2">{periodo} m</span>}
             </button>)}
           {enConcertacion && ntEditable && (
             <button className="btn btn-sm btn-success fw-bold"
-                    onClick={onGuardarAjustes} disabled={proc}
+                    onClick={() => onGuardarAjustes()} disabled={proc}
                     title="Guardar período, fase y exclusiones de la NT (solo en Concertación)">
               {proc ? <><span className="spinner-border spinner-border-sm me-1"></span>Guardando…</>
                     : <><i className="fas fa-floppy-disk me-1"></i>Guardar ajustes</>}

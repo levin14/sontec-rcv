@@ -231,7 +231,7 @@ def test_tipo_de_base_invalido_422(client, h_admin, pss):
 def _fila_obj(p, **c):
     base = {"codigoSiris": "123", "tipo_id": "CC", "identificacion": "QAOBJ1", "nombre_completo": "OBJ PRUEBA",
             "genero": "M", "fecha_nacimiento": "01/05/1960", "edad": 66, "zona": "U1",
-            "tipo_poblacion": "Otro grupo poblacional", "telefono": "-", "nit_prestador": p["nit"],
+            "tipo_poblacion": "No indígena", "telefono": "-", "nit_prestador": p["nit"],
             "cod_habilitacion": p["codigo_habilitacion"], "razon_social": p["razon_social"],
             "departamento": p["departamento"], "municipio": p["municipio"], "direccion": "NULL",
             "regimen": "C", "estado": "Activo"}
@@ -269,3 +269,110 @@ def test_objeto_estructura_incorrecta(client, h_admin, pss):
     r = subir_carga(client, h_admin, "objeto", excel(enc, [list(reversed(_fila_obj(pss)))], cs.OBJ_HOJA))
     j = r.json()
     assert r.status_code in (200, 422) and (j["data"] is None or j["data"].get("cargado") is False), j
+
+
+# ───────────────────── Plantillas de cargue (Descargar plantilla) ─────────────────────
+def _plantilla(client, h_admin, tipo):
+    from openpyxl import load_workbook
+    import io
+    r = client.get("/api/admin/cargas/plantilla", params={"tipo": tipo}, headers=h_admin)
+    assert r.status_code == 200, r.text
+    return load_workbook(io.BytesIO(r.content)).active
+
+
+def test_plantilla_susceptible_direccion_junto_a_municipio_y_formulas_en_5_filas(client, h_admin):
+    ws = _plantilla(client, h_admin, "susceptible")
+    enc = [c.value for c in ws[1]]
+    assert enc == H_SUS and enc[enc.index("municipio") + 1] == "direccion"
+    # EDAD (E) y CURSO DE VIDA (F) con fórmula solo en las filas 2 a 6; fecha de nacimiento en D
+    assert (enc[3], enc[4], enc[5]) == ("fecha_nacimiento", "edad", "curso_vida")
+    for f in range(2, 7):
+        assert ws[f"E{f}"].value == f'=DATEDIF(D{f},TODAY(),"y")'
+        cv = ws[f"F{f}"].value
+        assert cv.startswith(f'=IF(E{f}<>"",IF(E{f}<=5,"Primera infancia: 0–5 años"') and cv.endswith('"VEJEZ : 60 años y más"))))),"")')
+    assert ws.max_row == 6 and ws["E7"].value is None and ws["F7"].value is None
+    # Ninguna otra columna trae fórmula
+    assert {c.column_letter for fila in ws.iter_rows(min_row=2) for c in fila if c.value is not None} == {"E", "F"}
+
+
+def test_plantilla_objeto_direccion_junto_a_municipio_sin_formulas(client, h_admin):
+    ws = _plantilla(client, h_admin, "objeto")
+    enc = [c.value for c in ws[1]]
+    assert enc == cs.OBJ_ENCABEZADOS and enc[enc.index("MUNICIPIO") + 1] == "DIRECCION"
+    assert ws.max_row == 1                     # las fórmulas son solo de la plantilla susceptible
+
+
+def test_susceptible_guarda_direccion_y_descarta_filas_solo_con_formula(client, db, h_admin, pss):
+    """Una fila de la plantilla con fórmula pero sin diligenciar (Excel deja EDAD 126 y «VEJEZ…»)
+    no cuenta como fila de datos; la DIRECCION se guarda y es opcional."""
+    filas = [[f.get(h) for h in H_SUS] for f in (
+        fila_susceptible(pss, identificacion="QADIR1", direccion="  CRA 5 # 10-20 ", edad=66,
+                         curso_vida="VEJEZ : 60 años y más"),
+        fila_susceptible(pss, identificacion="QADIR2"))]
+    solo_formula = [None] * len(H_SUS)
+    solo_formula[cs.SUS_IDX["edad"]], solo_formula[cs.SUS_IDX["curso_vida"]] = 126, "VEJEZ : 60 años y más"
+    data, err = _errores(subir_carga(client, h_admin, "susceptible", excel(H_SUS, filas + [solo_formula] * 2)))
+    assert data["cargado"] is True and data["filas_ok"] == 2, (data, err)
+    dirs = dict(db.execute(text("SELECT identificacion, direccion FROM base_pob_suceptible WHERE id_carga = :c"),
+                           {"c": data["id_carga"]}).all())
+    assert dirs == {"QADIR1": "CRA 5 # 10-20", "QADIR2": None}
+
+
+def test_susceptible_direccion_mas_larga_que_la_columna(client, h_admin, pss):
+    data, err = _errores(subir_carga(client, h_admin, "susceptible",
+                                     _sus([fila_susceptible(pss, direccion="X" * 251)])))
+    assert data["cargado"] is False
+    assert ("DIRECCION", "Supera la longitud máxima de la columna (250 caracteres).") in err, err
+
+
+# ───────────────────── Tipo de población: «No indígena» (antes «Otro grupo poblacional») ─────────────────────
+MSG_TIPO = 'Valor no permitido (solo "Comunidades indígenas" o "No indígena").'
+
+
+@pytest.mark.parametrize("valor, guardado", [
+    ("No indígena", "No indígena"), ("  no INDÍGENA ", "No indígena"),
+    ("No indígena", "No indígena"),                # tilde combinada (NFD) → misma opción
+    ("Comunidades indígenas", "Comunidades indígenas"),
+])
+def test_susceptible_tipo_poblacion_no_indigena(client, db, h_admin, pss, valor, guardado):
+    data, err = _errores(subir_carga(client, h_admin, "susceptible",
+                                     _sus([fila_susceptible(pss, identificacion="QATP1", desc_tipo_poblacion=valor)])))
+    assert data["cargado"] is True, err
+    assert db.execute(text("SELECT desc_tipo_poblacion FROM base_pob_suceptible WHERE id_carga = :c"),
+                      {"c": data["id_carga"]}).scalar() == guardado
+
+
+def test_susceptible_rechaza_otro_grupo_poblacional(client, h_admin, pss):
+    data, err = _errores(subir_carga(client, h_admin, "susceptible",
+                                     _sus([fila_susceptible(pss, desc_tipo_poblacion="Otro grupo poblacional")])))
+    assert data["cargado"] is False and ("DRESCPOBLAC", MSG_TIPO) in err, err
+
+
+def test_objeto_rechaza_otro_grupo_poblacional(client, h_admin, pss):
+    data, err = _errores(subir_carga(client, h_admin, "objeto",
+                                     _obj([_fila_obj(pss, tipo_poblacion="Otro grupo poblacional")])))
+    assert data["cargado"] is False and ("TIPO DE POBLACION", MSG_TIPO) in err, err
+
+
+def test_nt_cuenta_no_indigena_aparte_de_indigena():
+    """«No indígena» contiene «indígena»: no debe contarse como indígena en el Tipo de Población de la NT."""
+    from app.services.nota_tecnica_service import NotaTecnicaService
+    filas = [{"desc_tipo_poblacion": v} for v in
+             ("Comunidades indígenas", "No indígena", "NO INDIGENA", "No indígena", "Otro grupo poblacional")]
+    assert NotaTecnicaService(None)._agregados(filas)["tipo"] == {"indigena": 1, "otro_grupo": 4}
+
+
+# ───────────────────── Catálogo geo ampliado (departamentos y municipios agregados) ─────────────────────
+@pytest.mark.parametrize("dep, mun", [("VICHADA", "CUMARIBO"), ("valle del cauca", "Cali"),
+                                      ("BOGOTA", "BOGOTA D.C."), ("PUTUMAYO", "LEGUIZAMO"), ("CAUCA", "TORIBIO")])
+def test_susceptible_acepta_departamentos_y_municipios_agregados(client, h_admin, pss, dep, mun):
+    data, err = _errores(subir_carga(client, h_admin, "susceptible",
+                                     _sus([fila_susceptible(pss, departamento=dep, municipio=mun)])))
+    assert data["cargado"] is True, err
+
+
+def test_susceptible_municipio_agregado_en_otro_departamento(client, h_admin, pss):
+    data, err = _errores(subir_carga(client, h_admin, "susceptible",
+                                     _sus([fila_susceptible(pss, departamento="VAUPES", municipio="CALI")])))
+    assert data["cargado"] is False
+    assert any(c == "Municipio" and "no pertenece al departamento" in m for c, m in err), err

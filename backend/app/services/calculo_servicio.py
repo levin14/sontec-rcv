@@ -1,56 +1,65 @@
-"""Cálculo ÚNICO de un servicio/tecnología de la Nota Técnica (fórmulas de la plantilla NT_RCV).
+"""Cálculo ÚNICO de un servicio/tecnología de la Nota Técnica (Plantilla_Nota_Tecnica_2027_V2, hoja NT_RCV).
 
-TODO el backend usa estas funciones (Nueva NT, Concertación, catálogo «Modificar Tecnologías»,
-detalle y Excel): la fórmula vive solo aquí. El frontend usa la réplica exacta en
+TODO el backend usa estas funciones (Nueva NT, Editar NT, Concertación, catálogo «Modificar
+Tecnologías», detalle y Excel): la fórmula vive solo aquí. El frontend usa la réplica exacta en
 frontend/src/utils/calculoServicio.js (mismas reglas y mismos redondeos; las pruebas de
-tests/test_calculo_servicio.py fijan los valores esperados de ambas).
+tests/test_calculo_servicio.py fijan los valores esperados).
 
-Sea P = PERIODO (meses a contratar de la NT, 1 a 12). Por cada servicio (columnas de NT_RCV):
-  C  SERVICIOS HABILITADOS     factor del servicio (ej. 1)
-  G  FRECUENCIA SEGÚN GPC      periodicidad: ANUAL, SEMESTRAL, TRIMESTRAL, MENSUAL, BIENAL…
-  H  FRECUENCIA ANUAL          = P / meses del ciclo   (ANUAL → P / P = 1)
-  I  FRECUENCIA MENSUAL        = H / P
-  J  POBLACION                 población esperada (según patología y estadio)
-  K  CUMPLIMIENTO ANUAL        = J × H × %   (% configurable, por defecto 100 %)
-  L  CUMPLIMIENTO MENSUAL      = J × I
-  M  TARIFA                    precio unitario
-  N  COSTO TOTAL               = M × L × C            (Excel: =M28*L28*C28)
-TOTAL de servicios de la NT = Σ N de todas las filas    (Excel: =SUM(N28:N…)); SIN multiplicar por P.
+PERIODO (C14 de la V2) = DATEDIF(fecha inicio; fecha fin + 1; "M") → periodo_contrato(). Sin fechas de
+contrato se usa el período de la NT (periodo_meses). Siempre ≥ 1 (nunca se divide por cero).
 
-Medicamentos (mismas columnas que la plantilla, bloque de medicamentos):
-  H  FRECUENCIA MENSUAL · I POBLACION · L COSTO UNITARIO
-  J  TOTAL MEDICAMENTOS MENSUAL = H × I       K TOTAL MEDICAMENTOS ANUAL = J × P
-  M  COSTO MENSUAL              = J × L       N COSTO ANUAL              = K × L
-TOTAL de medicamentos de la NT = Σ M (Excel: =SUM(M…)).   VALOR NT = Σ N servicios + Σ M medicamentos.
+Columnas de servicios de la V2 (fila 27) y sus fórmulas, sea P = PERIODO:
+  A PATOLOGIA · B ESTADIO · C SERVICIOS HABILITADOS · D SEXO · E AGRUPADOR · F DESCRIPCIÓN DEL AGRUPADOR
+  G CÓDIGO CUPS · H DESCRIPCIÓN DEL SERVICIO
+  I  POBLACION SUSCEPTIBLE            población esperada del servicio
+  J  PERIODICIDAD                     ANUAL, SEMESTRAL, TRIMESTRAL, MENSUAL, BIENAL, «A LOS n MESES…»
+  K  FRECUENCIA DE USO                = MIN(P; REDONDEAR.MAS(P / divisor; 0))
+                                        divisor: MENSUAL 1, TRIMESTRAL 3, SEMESTRAL 6, ANUAL 12, BIENAL 24,
+                                        «A LOS n MESES DE …» 12 (además BIMESTRAL 2 y CUATRIMESTRAL 4)
+  L  N° INTERVENCIONES ANUAL          = K × I
+  M  N° INTERVENCIONES MENSUAL        = L / P
+  N  VALOR UNITARIO                   tarifa del catálogo por CUPS (ajustable en Concertación)
+  O  VALOR TOTAL                      = N × L
+Total de servicios (O592) = Σ O.
+
+Medicamentos (bloque de la V2, filas 594–687):
+  H FRECUENCIA MENSUAL · I POBLACION · L COSTO UNITARIO
+  J TOTAL MEDICAMENTOS MENSUAL = H × I       K TOTAL MEDICAMENTOS ANUAL (período) = J × P
+  M COSTO MENSUAL              = J × L       N COSTO ANUAL (período)              = K × L
+Total de medicamentos (N687) = Σ N.
+
+VALOR CONTRATADO (C15) = Σ O servicios + Σ N medicamentos.
 """
 from __future__ import annotations
 
 import math
 import re
 import unicodedata
+from datetime import date, timedelta
 
-# Meses que dura el ciclo de cada periodicidad. ANUAL = el período completo (H = P / P = 1:
-# una vez en el contrato, aunque dure menos de 12 meses, como en la plantilla).
-CICLO_MESES = {
+# Divisor (meses) de cada periodicidad en FRECUENCIA DE USO = MIN(P; REDONDEAR.MAS(P / divisor)).
+# Los de la V2 son ANUAL 12, SEMESTRAL 6, MENSUAL 1, TRIMESTRAL 3, BIENAL 24 y los controles
+# «A LOS n MESES DE …» 12. BIMESTRAL y CUATRIMESTRAL siguen la misma regla (meses del ciclo).
+DIVISOR_MESES = {
     "MENSUAL": 1,
     "BIMESTRAL": 2,
     "TRIMESTRAL": 3,
     "CUATRIMESTRAL": 4,
     "SEMESTRAL": 6,
-    "ANUAL": None,
+    "ANUAL": 12,
     "BIENAL": 24,
-    # ÚNICA VEZ: actividad que se hace una sola vez en el período (H = 1, igual que ANUAL).
-    # Incluye los controles de seguimiento del catálogo escritos como «A LOS 3 MESES DE LA
-    # PRIMERA», «A LOS 2 MESES DE LA SEGUNDA»… (se guardan con su texto original).
-    "UNICA VEZ": None,
+    # ÚNICA VEZ y los controles de seguimiento «A LOS 3 MESES DE LA PRIMERA», «A LOS 2 MESES DE LA
+    # SEGUNDA»… (se guardan con su texto original): divisor 12, como en la V2.
+    "UNICA VEZ": 12,
 }
-PERIODICIDADES = list(CICLO_MESES)            # opciones del formulario «Nuevo servicio»
+DIVISOR_POR_DEFECTO = 12          # periodicidad no reconocida → como ANUAL (una vez al año)
+PERIODICIDADES = list(DIVISOR_MESES)          # opciones del formulario «Nuevo servicio»
 PERIODO_REFERENCIA = 12                       # frecuencias de referencia que guarda el catálogo
-PCT_CUMPLIMIENTO_ANUAL = 100.0                # % del cumplimiento anual esperado (parámetro)
+SEXOS = ("AMBOS", "FEMENINO", "MASCULINO")    # columna D (SEXO) del catálogo de servicios
 
 # Redondeos (iguales en el frontend)
 DEC_FRECUENCIA = 6        # columnas NUMERIC de frecuencias (frec_anual_cache / frec_mensual_cache)
-DEC_CUMPLIMIENTO = 4
+DEC_INTERVENCIONES = 4    # L y M (M puede tener decimales: L / P)
 
 
 def redondear(valor: float, decimales: int = 0):
@@ -68,69 +77,110 @@ def normalizar_periodicidad(valor) -> str:
 
 
 def es_unica_vez(valor) -> bool:
-    """«ÚNICA VEZ» o un control de seguimiento «A LOS n MESES DE …» (una vez en el período)."""
+    """«ÚNICA VEZ» o un control de seguimiento «A LOS n MESES DE …» (divisor 12, como en la V2)."""
     n = normalizar_periodicidad(valor)
     return n == "UNICA VEZ" or re.fullmatch(r"A LOS \d+ MESES? .+", n) is not None
 
 
 def periodicidad_valida(valor) -> bool:
-    return normalizar_periodicidad(valor) in CICLO_MESES or es_unica_vez(valor)
+    return normalizar_periodicidad(valor) in DIVISOR_MESES or es_unica_vez(valor)
 
 
-def frecuencias(periodicidad, periodo) -> tuple[float, float]:
-    """(H, I) = (frecuencia anual, frecuencia mensual) para el período de la NT.
-    · Período ≤ 0 o vacío → se usa 1 (nunca se divide por cero).
-    · ANUAL, ÚNICA VEZ («A LOS n MESES DE …») o periodicidad desconocida → H = 1 (una vez en el período)."""
-    p = max(1, int(periodo or 0))
-    ciclo = CICLO_MESES.get(normalizar_periodicidad(periodicidad))
-    h = 1.0 if ciclo is None else p / ciclo
-    return h, h / p
+def divisor_periodicidad(periodicidad) -> int:
+    """Meses del divisor de la periodicidad (12 si no se reconoce: «A LOS n MESES…», ANUAL…)."""
+    return DIVISOR_MESES.get(normalizar_periodicidad(periodicidad), DIVISOR_POR_DEFECTO)
+
+
+def periodo_valido(periodo) -> int:
+    """PERIODO en meses, entero ≥ 1 (vacío, 0 o negativo → 1: nunca se divide por cero)."""
+    try:
+        return max(1, int(periodo or 0))
+    except (TypeError, ValueError):
+        return 1
+
+
+def periodo_contrato(fecha_inicio: date | None, fecha_fin: date | None) -> int | None:
+    """PERIODO de la V2: =DATEDIF(inicio; fin + 1; "M") (meses completos entre el inicio y el día
+    siguiente al fin). Ej.: 01/01/2026 – 31/12/2026 → 12; 15/01/2026 – 14/07/2026 → 6.
+    Sin alguna de las fechas → None (se usa el período de la NT). Puede dar 0 si el contrato dura
+    menos de un mes: quien lo use debe validarlo (PERIODO > 0)."""
+    if not fecha_inicio or not fecha_fin:
+        return None
+    fin = fecha_fin + timedelta(days=1)
+    meses = (fin.year - fecha_inicio.year) * 12 + (fin.month - fecha_inicio.month)
+    if fin.day < fecha_inicio.day:          # el último mes no está completo
+        meses -= 1
+    return max(0, meses)
+
+
+def frecuencia_uso(periodicidad, periodo) -> int:
+    """K = MIN(P; REDONDEAR.MAS(P / divisor; 0)). Entero exacto (sin errores de coma flotante)."""
+    p = periodo_valido(periodo)
+    d = divisor_periodicidad(periodicidad)
+    return min(p, -(-p // d))               # -(-a // b) = techo de a / b en enteros
+
+
+def frecuencias(periodicidad, periodo) -> tuple[int, float]:
+    """(K, K / P): frecuencia de uso en el período y su equivalente mensual (lo que se guarda en
+    frec_anual_cache / frec_mensual_cache y usa Seguimiento: programado del mes = población × K / P)."""
+    p = periodo_valido(periodo)
+    k = frecuencia_uso(periodicidad, p)
+    return k, k / p
 
 
 def frecuencias_referencia(periodicidad) -> tuple[float, float]:
     """Frecuencias que guarda el catálogo (período de referencia de 12 meses), redondeadas."""
-    h, i = frecuencias(periodicidad, PERIODO_REFERENCIA)
-    return redondear(h, DEC_FRECUENCIA), redondear(i, DEC_FRECUENCIA)
+    k, km = frecuencias(periodicidad, PERIODO_REFERENCIA)
+    return float(k), redondear(km, DEC_FRECUENCIA)
 
 
-def calcular_servicio(periodo, periodicidad, poblacion, tarifa, servicios_habilitados=1,
-                      pct_cumplimiento=PCT_CUMPLIMIENTO_ANUAL) -> dict:
-    """Calcula un servicio con las fórmulas de la plantilla, en orden de dependencia:
-    PERIODO → FREC. ANUAL → FREC. MENSUAL → (POBLACION) → CUMPL. ANUAL → CUMPL. MENSUAL → COSTO TOTAL.
-    Valores negativos o vacíos se toman como 0 (población 0 → cumplimientos y costo en 0).
-    Devuelve: frec_anual (H), frec_mensual (I), cumplimiento_anual (K), cumplimiento_mensual (L) y
-    costo_total (N = M × L × C, en pesos enteros). Lo que suma al valor de la NT es N (como el Excel).
-    Las columnas mostradas se redondean, pero N se calcula con L SIN redondear (como Excel)."""
-    p = max(1, int(periodo or 0))
-    j = max(0.0, float(poblacion or 0))
-    m = max(0.0, float(tarifa or 0))
-    c = max(0.0, float(servicios_habilitados if servicios_habilitados is not None else 1))
-    pct = max(0.0, float(pct_cumplimiento if pct_cumplimiento is not None else PCT_CUMPLIMIENTO_ANUAL))
-    h, i = frecuencias(periodicidad, p)
-    k = j * h * pct / 100
-    l_ = j * i
+def _no_negativo(valor) -> float:
+    try:
+        return max(0.0, float(valor or 0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def calcular_servicio(periodo, periodicidad, poblacion, valor_unitario) -> dict:
+    """Calcula una fila de servicios con las fórmulas de la V2, en orden de dependencia:
+    PERIODO → K FRECUENCIA DE USO → L INTERVENCIONES ANUAL → M INTERVENCIONES MENSUAL → O VALOR TOTAL.
+    Población o valor unitario vacíos o negativos → 0 (población 0 → L, M y O en 0).
+    O se calcula con L SIN redondear (como Excel) y se entrega en pesos enteros.
+    Devuelve también frec_anual (= K), frec_mensual (= K / P) y costo_total (= O) para la BD."""
+    p = periodo_valido(periodo)
+    i = _no_negativo(poblacion)
+    n = _no_negativo(valor_unitario)
+    k = frecuencia_uso(periodicidad, p)
+    l_ = k * i
+    m = l_ / p
+    o = redondear(n * l_)
     return {
         "periodo": p,
-        "frec_anual": redondear(h, DEC_FRECUENCIA),
-        "frec_mensual": redondear(i, DEC_FRECUENCIA),
-        "cumplimiento_anual": redondear(k, DEC_CUMPLIMIENTO),
-        "cumplimiento_mensual": redondear(l_, DEC_CUMPLIMIENTO),
-        "costo_total": redondear(m * l_ * c),                 # N = M × L × C (Excel =M*L*C)
+        "frecuencia_uso": k,                                        # K
+        "intervenciones_anual": redondear(l_, DEC_INTERVENCIONES),  # L
+        "intervenciones_mensual": redondear(m, DEC_INTERVENCIONES), # M
+        "valor_unitario": redondear(n),                             # N
+        "valor_total": o,                                           # O = N × L
+        # Columnas de la BD (nt_cv_servicios_nt): frec_anual_cache, frec_mensual_cache, costo_total
+        "frec_anual": k,
+        "frec_mensual": redondear(k / p, DEC_FRECUENCIA),
+        "costo_total": o,
     }
 
 
 def calcular_medicamento(poblacion, frec_mensual, costo_unitario, periodo=12) -> dict:
-    """Medicamento con las fórmulas de la plantilla (bloque de medicamentos de NT_RCV):
-    J = H × I (total mensual), K = J × P, M = J × L (COSTO MENSUAL), N = K × L.
-    Lo que suma al valor de la NT es M (Excel: =SUM(M…)). Negativos o vacíos → 0."""
-    p = max(1, int(periodo or 0))
-    i = max(0.0, float(poblacion or 0))
-    h = max(0.0, float(frec_mensual or 0))
-    l_ = max(0.0, float(costo_unitario or 0))
+    """Medicamento con las fórmulas de la V2 (bloque de medicamentos de NT_RCV):
+    J = H × I (total mensual), K = J × P (total del período), M = J × L (costo mensual),
+    N = K × L (costo del período). Lo que suma al VALOR CONTRATADO es N (=SUM(N…), N687).
+    Negativos o vacíos → 0."""
+    p = periodo_valido(periodo)
+    i = _no_negativo(poblacion)
+    h = _no_negativo(frec_mensual)
+    l_ = _no_negativo(costo_unitario)
     j = h * i
     return {
-        "total_mensual": redondear(j, DEC_CUMPLIMIENTO),          # J
-        "total_periodo": redondear(j * p, DEC_CUMPLIMIENTO),      # K
-        "costo_mensual": redondear(j * l_),                       # M (suma al valor de la NT)
-        "costo_periodo": redondear(j * p * l_),                   # N
+        "total_mensual": redondear(j, DEC_INTERVENCIONES),          # J
+        "total_periodo": redondear(j * p, DEC_INTERVENCIONES),      # K
+        "costo_mensual": redondear(j * l_),                         # M
+        "costo_periodo": redondear(j * p * l_),                     # N (suma al valor de la NT)
     }

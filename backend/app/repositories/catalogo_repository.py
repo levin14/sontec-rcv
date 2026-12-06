@@ -38,9 +38,9 @@ class CatalogoRepository:
     def crear_servicio(self, d: dict) -> int:
         return int(self.db.execute(text("""
             INSERT INTO nt_cv_catalogo_servicios
-                (patologia, estadio, servicios_habilitados, codigo_cups, descripcion,
+                (patologia, estadio, servicios_habilitados, sexo, codigo_cups, descripcion,
                  agrupador, desc_agrupador, frec_gpc, frec_anual, frec_mensual, tarifa_referencia, activo)
-            VALUES (:patologia,:estadio,:hab,:codigo_cups,:descripcion,:agrupador,:desc_agrupador,
+            VALUES (:patologia,:estadio,:hab,:sexo,:codigo_cups,:descripcion,:agrupador,:desc_agrupador,
                     :frec_gpc,:frec_anual,:frec_mensual,:tarifa_referencia,:activo)
             RETURNING id"""), d).scalar())
 
@@ -48,7 +48,7 @@ class CatalogoRepository:
         d = dict(d, id=id_)
         self.db.execute(text("""
             UPDATE nt_cv_catalogo_servicios SET
-                patologia=:patologia, estadio=:estadio, servicios_habilitados=:hab,
+                patologia=:patologia, estadio=:estadio, servicios_habilitados=:hab, sexo=:sexo,
                 codigo_cups=:codigo_cups, descripcion=:descripcion, agrupador=:agrupador,
                 desc_agrupador=:desc_agrupador, frec_gpc=:frec_gpc, frec_anual=:frec_anual,
                 frec_mensual=:frec_mensual, tarifa_referencia=:tarifa_referencia, activo=:activo

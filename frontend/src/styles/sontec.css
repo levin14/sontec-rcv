@@ -341,6 +341,9 @@ h5.fw-bold{font-size:15px;}
 /* Significado: un solo tipo de letra y grosor en toda la frase, mismo color que la sigla */
 .login-sigla-significado{font-size:15px;font-weight:600;margin:0;color:var(--login-tinta);   /* ≈ 8,5:1 sobre #ADD8E6 */
   letter-spacing:.04em;line-height:1.5;}
+/* Versión de SONTEC en el pie del formulario, en su propia línea debajo de «Desarrollado por»:
+   más pequeña que el autor y del mismo tono tenue (dato secundario) */
+.login-version{display:block;margin-top:4px;font-size:11px;font-weight:500;letter-spacing:.06em;}
 /* Panel del formulario */
 .login-card{padding:40px 38px;display:flex;flex-direction:column;justify-content:center;}
 .login-brand{margin-bottom:26px;}
@@ -665,6 +668,11 @@ h5.fw-bold{font-size:15px;}
 .dev-texto{font-size:13px;color:var(--tinta);white-space:pre-wrap;word-break:break-word;}
 .modal-sontec-foot{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;padding:12px 20px;
   border-top:1px solid var(--linea);background:var(--superficie);}
+/* Aviso de cierre de sesión por inactividad (components/ControlSesion.jsx): por encima de
+   cualquier otro modal, con la cuenta regresiva destacada */
+.aviso-sesion{z-index:1090;}
+.aviso-sesion-reloj{font-size:32px;font-weight:600;color:var(--tinta);text-align:center;
+  font-variant-numeric:tabular-nums;margin:6px 0 12px;}
 /* Separador de secciones dentro de formularios */
 .sec-label{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.025em;
   color:var(--tinta-3);border-bottom:1px solid var(--linea);padding-bottom:4px;margin:10px 0 6px;}
@@ -678,6 +686,17 @@ h5.fw-bold{font-size:15px;}
   border-radius:var(--radio) var(--radio) 0 0;}
 .nt-sh > i{color:var(--tinta-3);}
 .nt-sb{padding:10px 14px;}
+/* Resumen NT (FormNota): TAMAÑO FIJO. Ancho fijo; la tarjeta va en posición absoluta, así su
+   contenido no agranda la fila: toma el alto de las tarjetas vecinas (con un mínimo fijo) y los
+   avisos de Concertación se desplazan dentro de su zona. */
+.row > .resumen-nt-col{flex:0 0 272px;width:272px;}
+.resumen-nt-caja{position:relative;height:100%;min-height:280px;}
+.resumen-nt{position:absolute;inset:0;margin-bottom:0;display:flex;flex-direction:column;overflow:hidden;}
+.resumen-nt .nt-sh{flex:0 0 auto;white-space:nowrap;}
+.resumen-nt-cuerpo{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:.5rem;}
+.resumen-nt-cuerpo .fw-semibold,.resumen-nt-cuerpo .fw-bold{white-space:nowrap;}
+.resumen-nt-notas{flex:1 1 auto;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:4px;
+  font-size:.7rem;line-height:1.35;}
 /* Separación entre filas de campos dentro de una sección (línea fina, sin título) */
 .nt-fila-sep{margin-top:10px;padding-top:2px;border-top:1px solid var(--linea);}
 /* Campos bloqueados (solo lectura) */

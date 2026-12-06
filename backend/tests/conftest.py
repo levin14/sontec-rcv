@@ -119,7 +119,7 @@ def fila_susceptible(p: dict, **cambios) -> dict:
     """Fila VÁLIDA de población susceptible para el prestador `p` (se modifica con **cambios)."""
     base = {"tipo_id": "CC", "identificacion": "QA0000001", "nombre_completo": "PACIENTE DE PRUEBA",
             "fecha_nacimiento": date(1960, 5, 1), "genero": "F", "estado": "Activo", "tipo_poblacion": "1",
-            "desc_tipo_poblacion": "Otro grupo poblacional", "departamento": p["departamento"],
+            "desc_tipo_poblacion": "No indígena", "departamento": p["departamento"],
             "municipio": p["municipio"], "zona": "U1", "telefono": None, "regimen": "S",
             "nit_prestador": p["nit"], "cod_habilitacion": p["codigo_habilitacion"],
             "razon_social": p["razon_social"], "patologia": "HTA", "estadio_erc": "1",

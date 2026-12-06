@@ -21,7 +21,8 @@ from app.repositories.nota_items_repository import NotaItemsRepository
 from app.repositories.nota_tecnica_repository import NotaTecnicaRepository
 from app.repositories.poblacion_repository import PoblacionRepository
 from app.services import auditoria_service
-from app.services.zona import zona_de_nt
+from app.services.calculo_servicio import periodo_contrato
+from app.services.zona import ZONA_TODAS, zona_de_nt
 
 
 class ConcertacionService:
@@ -65,7 +66,7 @@ class ConcertacionService:
             "prestador": nt.get("razon_social"), "codigo_habilitacion": nt.get("codigo_habilitacion"),
             "nit": nt.get("nit"), "departamento": nt.get("pss_departamento"), "municipio": nt.get("pss_municipio"),
             "regimen": b.get("regimen"), "modalidad_pago": b.get("modalidad_pago"),
-            "zona": zona_de_nt(b) or "AMBAS", "periodo_meses": b.get("periodo_meses"),
+            "zona": zona_de_nt(b) or ZONA_TODAS, "periodo_meses": b.get("periodo_meses"),
             "fase_atencion": b.get("fase_atencion"),
             "pob_total": int(b.get("pob_total") or 0), "pob_susceptible": int(b.get("pob_susceptible") or 0),
             "pob_objeto": int(b.get("pob_objeto") or 0),
@@ -144,7 +145,9 @@ class ConcertacionService:
                          fecha_inicio: date | None = None, fecha_fin: date | None = None) -> dict:
         """APRUEBA la NT (queda «Concertada»: CONCERTADA), guarda número y VIGENCIA del
         contrato (fecha_inicio / fecha_fin) y MARCA su población como asignada
-        (user_asignado = codigo_nt) para que no se use en otra NT."""
+        (user_asignado = codigo_nt) para que no se use en otra NT.
+        PERIODO de la NT = DATEDIF(fecha inicio; fecha fin + 1; "M") (Plantilla 2027 V2): se guarda en
+        periodo_meses y el VALOR CONTRATADO se recalcula con ese período (debe ser de al menos 1 mes)."""
         nt = self._nt(id_nt)
         ciclo_nt.validar_transicion(nt, "asignar_contrato")
         # Vigencia del contrato: ambas fechas obligatorias y fin >= inicio
@@ -152,16 +155,25 @@ class ConcertacionService:
             raise ErrorNegocio("La fecha de inicio y la fecha de fin del contrato son obligatorias.", 422)
         if fecha_fin < fecha_inicio:
             raise ErrorNegocio("La fecha fin del contrato no puede ser anterior a la fecha inicio.", 422)
+        periodo = periodo_contrato(fecha_inicio, fecha_fin)
+        if periodo < 1:
+            raise ErrorNegocio("La vigencia del contrato debe ser de al menos un mes completo "
+                               "(PERIODO = DATEDIF(inicio; fin + 1; \"M\") > 0).", 422)
 
         numero = (numero or "").strip() or None
-        self.nts.set_datos_contrato(id_nt, numero, fecha_inicio, fecha_fin)
+        items = NotaItemsRepository(self.db)
+        periodo_antes = items.periodo_nt(id_nt)
+        self.nts.set_datos_contrato(id_nt, numero, fecha_inicio, fecha_fin, periodo)
+        totales = items.recalcular_totales(id_nt)       # VALOR CONTRATADO con el PERIODO del contrato
         # Desde que «Guardar Nota Técnica» reserva la población, aquí ya viene marcada; esto
         # solo completa las NT guardadas antes de ese cambio (marca las que sigan pendientes).
         marcados = self.pob.marcar_asignados(nt["codigo_nt"], id_nt)
         estado = ciclo_nt.transicionar(self.db, self.nts, nt, "asignar_contrato", usuario, fecha_concertacion=True,
                                        detalle={"numero_contrato": numero, "fecha_inicio": fecha_inicio.isoformat(),
                                                 "fecha_fin": fecha_fin.isoformat(), "registros_marcados": marcados})
-        vigencia = f"Vigencia {fecha_inicio.isoformat()} a {fecha_fin.isoformat()}"
+        vigencia = f"Vigencia {fecha_inicio.isoformat()} a {fecha_fin.isoformat()} ({periodo} meses)"
+        if periodo != periodo_antes:
+            vigencia += f" · período ajustado de {periodo_antes} a {periodo} meses"
         # Bitácora: «CONTRATO_ASIGNADO» es el TIPO DE ACCIÓN (se asignó el contrato), no un estado;
         # el estado de la NT queda en CONCERTADA.
         self.nts.bitacora(id_nt, usuario, "CONTRATO_ASIGNADO",
@@ -169,7 +181,8 @@ class ConcertacionService:
         self.db.commit()
         return {"codigo_nt": nt["codigo_nt"], "estado": estado,
                 "poblacion_marcada": self.pob.contar_asignados(nt["codigo_nt"]), "numero_contrato": numero,
-                "fecha_inicio": fecha_inicio.isoformat(), "fecha_fin": fecha_fin.isoformat()}
+                "fecha_inicio": fecha_inicio.isoformat(), "fecha_fin": fecha_fin.isoformat(),
+                "periodo_meses": periodo, "valor_total": totales["valor_total"]}
 
     # Fases de atención admitidas (mismas opciones del formulario de la NT)
     FASES = ("Tratamiento", "Promoción", "Prevención", "Diagnóstico", "Rehabilitación")

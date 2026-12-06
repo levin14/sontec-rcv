@@ -247,7 +247,7 @@ export default function EvaluacionDetalle({ consulta = false }) {
               <thead>
                 <tr>
                   <th>Pat.</th><th>Estadio</th><th>CUPS</th><th>Servicio / tecnología</th>
-                  <th className="num" title="Cumplimiento mensual esperado (población esperada × frecuencia mensual)">Programado / mes</th>
+                  <th className="num" title="N° de intervenciones a realizar mensual (M de la V2 = población × frecuencia de uso ÷ período)">Programado / mes</th>
                   {mesesEval.map(m => <th key={m.mes} className="num mes-col" colSpan={2}>{capital(m.mes)}<span className="d-block fw-normal text-muted" style={{ textTransform: 'none' }}>Ejecutado · %</span></th>)}
                   <th className="num">Ejecutado trimestre</th><th>Cumplimiento</th><th>Observación</th><th></th>
                 </tr>

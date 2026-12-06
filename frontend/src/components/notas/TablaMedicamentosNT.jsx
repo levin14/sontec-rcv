@@ -1,11 +1,25 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { listarMedicamentosNT, agregarMedicamentoNT, catalogoMedicamentos } from '../../api/notas';
-// Cálculo ÚNICO de medicamentos (fórmulas de la plantilla NT_RCV)
+// Cálculo ÚNICO de medicamentos (fórmulas de la Plantilla 2027 V2, hoja NT_RCV)
 import { calcularMedicamento } from '../../utils/calculoServicio';
 // Botón de la fila (Eliminar / Excluir en Concertación / Restaurar / Deshacer), el mismo de servicios
 import { AccionFila } from './TablaServiciosNT';
 
 const cop = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
+
+/** Encabezados de la tabla de medicamentos (mismas columnas que el bloque de medicamentos de la V2).
+ *  Los comparte Nueva NT (FormNota) para que las dos tablas se vean igual. */
+export function EncabezadosMedicamentos() {
+  return (<>
+    <th>Cód. CUM</th><th>Nombre</th><th>Principio Activo</th><th>Concentración</th><th>Vía</th>
+    <th>F.Día</th><th>F.Mes</th><th>Pob.</th>
+    <th title="J · Total medicamentos mensual = F.Mes × Pob.">Tot.Mes</th>
+    <th title="K · Total medicamentos del período = Tot.Mes × Período">Tot.Período</th>
+    <th title="L · Costo unitario">Costo U.</th>
+    <th title="M · Costo mensual = Tot.Mes × Costo U.">Costo Mes</th>
+    <th title="N · Costo del período = Tot.Período × Costo U. (suma al valor de la NT)">Costo Período</th>
+  </>);
+}
 
 /**
  * Tabla "Medicamentos" de una NT (modo edición).
@@ -15,26 +29,34 @@ const cop = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
  *
  * eliminados: ids marcados para eliminar · cambios: { id: { poblacion, costo_unitario } }
  * onEliminar(id) / onRestaurar(id) / onCambio(id, campo, valor): los maneja la NT (FormNota)
- * onTotalMedicamentos(total): Σ costo mensual con los cambios pendientes (sin los eliminados)
+ * onTotalMedicamentos(total): Σ costo del PERÍODO con los cambios pendientes (sin los eliminados), como
+ *   el =SUM(N…) de la V2
+ * periodo: meses con que se calcula (en Concertación, el que se simula con «Calcular»); si no se
+ *   indica, el período guardado de la NT (lo envía el backend)
  * enConcertacion: solo se pueden EXCLUIR / RESTAURAR filas (sin «Agregar» ni edición de valores);
  *   la exclusión es local a Concertación y se aplica al «Guardar ajustes».
  * restaurar / onRestaurarExcluido(id, si): filas ya excluidas en Concertación que se vuelven a incluir.
  */
 export default function TablaMedicamentosNT({ idNt, editable = true, onResumen, eliminados = [], cambios = {},
                                               onEliminar, onRestaurar, onCambio, onTotalMedicamentos,
-                                              enConcertacion = false, restaurar = [], onRestaurarExcluido }) {
+                                              enConcertacion = false, restaurar = [], onRestaurarExcluido,
+                                              periodo }) {
   const [items, setItems] = useState([]);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState('');
   const [fQ, setFQ] = useState('');
   const [modal, setModal] = useState(false);
   const [listo, setListo] = useState(false);   // ya se leyó la tabla al menos una vez
+  const [periodoNt, setPeriodoNt] = useState(12);   // período guardado de la NT (lo envía el backend)
 
   const cargar = useCallback(() => {
     setCargando(true); setError('');
     listarMedicamentosNT(idNt)
       .then(r => {
-        if (r.success) { setItems(r.data.items || []); setListo(true); onResumen?.(r.data.resumen); }
+        if (r.success) {
+          setItems(r.data.items || []); setPeriodoNt(r.data.periodo_meses || 12); setListo(true);
+          onResumen?.(r.data.resumen);
+        }
         else setError(r.message || 'No se pudieron cargar los medicamentos.');
       })
       .catch(e => setError(e.response?.data?.message || e.message))
@@ -49,9 +71,13 @@ export default function TablaMedicamentosNT({ idNt, editable = true, onResumen, 
   const fuera = useCallback((m) => (m.excluido_concertacion && !restaurar.includes(m.id)) || eliminados.includes(m.id),
     [eliminados, restaurar]);
   const editaValores = editable && !enConcertacion;   // población / costo unitario y «Agregar»: solo Proyección
-  const totalMedicamentos = useMemo(() => filas.reduce((a, m) => a + (fuera(m) ? 0
-    : calcularMedicamento({ poblacion: m.poblacion, frecMensual: m.frec_mensual, costoUnitario: m.costo_unitario })
-        .costo_mensual), 0), [filas, fuera]);
+  const periodoCalc = Number(periodo) || periodoNt;
+  const calcular = useCallback((m) => calcularMedicamento({
+    poblacion: m.poblacion, frecMensual: m.frec_mensual, costoUnitario: m.costo_unitario, periodo: periodoCalc,
+  }), [periodoCalc]);
+  // Σ Costo período de las filas vigentes = total de medicamentos de la NT (V2: =SUM(N…))
+  const totalMedicamentos = useMemo(() => filas.reduce((a, m) => a + (fuera(m) ? 0 : calcular(m).costo_periodo), 0),
+    [filas, fuera, calcular]);
   // Solo después de la primera lectura (antes informaría 0 y el Resumen NT parpadearía)
   const nFuera = filas.filter(fuera).length;
   useEffect(() => {
@@ -78,20 +104,18 @@ export default function TablaMedicamentosNT({ idNt, editable = true, onResumen, 
         <i className="fas fa-circle-exclamation me-1"></i>{error}</div>}
 
       <div className="tbl-scroll">
-        <table className="table table-bordered s-tbl" style={{ minWidth: 1020 }}>
+        <table className="table table-bordered s-tbl" style={{ minWidth: 1220 }}>
           <thead><tr>
-            <th>Cód. CUM</th><th>Nombre</th><th>Principio Activo</th><th>Concentración</th><th>Vía</th>
-            {/* Tot.Mes = F.Mes × Pob. (J) · Costo Mes = Tot.Mes × Costo U. (M): suma al total de la NT, como el Excel */}
-            <th>F.Día</th><th>F.Mes</th><th>Pob.</th><th>Tot.Mes</th><th>Costo U.</th><th>Costo Mes</th>
+            <EncabezadosMedicamentos />
             {editable && <th>Acc.</th>}
           </tr></thead>
           <tbody>
-            {cargando && <tr><td colSpan={editable ? 12 : 11} className="text-center py-3 text-muted">Cargando…</td></tr>}
+            {cargando && <tr><td colSpan={editable ? 14 : 13} className="text-center py-3 text-muted">Cargando…</td></tr>}
             {!cargando && vis.length === 0 && (
-              <tr><td colSpan={editable ? 12 : 11} className="text-center py-4 text-muted">
+              <tr><td colSpan={editable ? 14 : 13} className="text-center py-4 text-muted">
                 Sin medicamentos. Usa “Agregar medicamento”.</td></tr>)}
             {vis.map(m => {
-              const c = calcularMedicamento({ poblacion: m.poblacion, frecMensual: m.frec_mensual, costoUnitario: m.costo_unitario });
+              const c = calcular(m);
               const tachada = fuera(m);
               const cambiada = !!cambios[m.id] && !tachada;
               return (
@@ -112,11 +136,13 @@ export default function TablaMedicamentosNT({ idNt, editable = true, onResumen, 
                              onChange={e => onCambio?.(m.id, 'poblacion', e.target.value)} />
                     : m.poblacion}</td>
                   <td className="text-center">{Math.round(c.total_mensual)}</td>
+                  <td className="text-center">{Math.round(c.total_periodo)}</td>
                   <td>{editaValores && !tachada
                     ? <input type="number" min={0} value={m.costo_unitario}
                              onChange={e => onCambio?.(m.id, 'costo_unitario', e.target.value)} />
                     : cop(m.costo_unitario)}</td>
-                  <td style={{ fontWeight: 600, color: '#0d3b6e' }}>{cop(c.costo_mensual)}</td>
+                  <td className="tabular">{cop(c.costo_mensual)}</td>
+                  <td style={{ fontWeight: 600, color: '#0d3b6e' }}>{cop(c.costo_periodo)}</td>
                   {editable && (
                     <td className="text-nowrap">
                       {/* Proyección: Eliminar (al «Guardar») · Concertación: Excluir / Restaurar (al

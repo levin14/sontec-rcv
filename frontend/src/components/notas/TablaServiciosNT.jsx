@@ -5,8 +5,8 @@ import {
 // Formulario ÚNICO de servicio (el mismo de «Nuevo servicio» de Modificar Tecnologías)
 import FormServicio, { AvisosForm } from '../FormServicio';
 import ModalAsignarTarifa from './ModalAsignarTarifa';
-// Cálculo ÚNICO de servicios (fórmulas de la plantilla NT_RCV)
-import { calcularServicio, PCT_CUMPLIMIENTO_ANUAL } from '../../utils/calculoServicio';
+// Cálculo ÚNICO de servicios (fórmulas de la Plantilla 2027 V2, hoja NT_RCV)
+import { calcularServicio } from '../../utils/calculoServicio';
 
 const cop = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
 // Números con el formato del resto de la tabla (separador de miles y decimales fijos)
@@ -21,13 +21,19 @@ export const ordenarEstadios = (lista) => [...new Set(lista.filter(Boolean))].so
   return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
 });
 
+// Columnas y orden de la hoja NT_RCV de la Plantilla 2027 V2 (A–O), SIN C (Servicios habilitados),
+// D (Sexo) ni E (Agrupador): no se muestran en la tabla (el sexo sigue usándose para la Pob.Susc.).
+// [encabezado, ancho, clase del encabezado, título completo (tooltip)]
 const COLUMNAS = [
-  ['PAT', 64, ''], ['ESTADIO', 96, ''], ['CUPS', 82, ''], ['Servicio / Tecnología', 300, ''],
-  ['Agrupador', 220, ''], ['Frec.GPC', 110, ''], ['F.Anual', 78, 'text-end'], ['F.Mens.', 88, 'text-end'],
-  ['Pob.Esp.', 84, 'text-end'], ['Cum.An.', 86, 'text-end'], ['Cum.Me.', 90, 'text-end'],
-  // «Costo total» = N de la plantilla (TARIFA × Cum.Me. × Serv. habilitados); en la plantilla esa
-  // columna aparece rotulada como un segundo «TARIFA»
-  ['Tarifa', 104, 'text-end'], ['Costo total', 116, 'text-end'],
+  ['PAT', 64, '', 'A · Patología'], ['ESTADIO', 92, '', 'B · Estadio'],
+  ['Desc. agrupador', 190, '', 'F · Descripción del agrupador'],
+  ['CUPS', 82, '', 'G · Código CUPS'], ['Descripción del servicio', 280, '', 'H · Descripción del servicio'],
+  ['Pob.Susc.', 84, 'text-end', 'I · Población susceptible'], ['Periodicidad', 120, '', 'J · Periodicidad'],
+  ['Frec.Uso', 76, 'text-end', 'K · Frecuencia de uso = MIN(Período; REDONDEAR.MAS(Período / divisor))'],
+  ['Interv.Anual', 96, 'text-end', 'L · N° de intervenciones a realizar anual = K × I'],
+  ['Interv.Mes', 92, 'text-end', 'M · N° de intervenciones a realizar mensual = L / Período'],
+  ['Valor unit.', 104, 'text-end', 'N · Valor unitario (tarifa del catálogo por CUPS)'],
+  ['Valor total', 120, 'text-end', 'O · Valor total = N × L (suma al valor de la NT)'],
 ];
 const ANCHO_TOTAL = COLUMNAS.reduce((a, [, w]) => a + w, 0);
 const ANCHO_ACC = 104;   // columna de acciones (cuando la tabla es editable)
@@ -38,10 +44,10 @@ const ANCHO_ACC = 104;   // columna de acciones (cuando la tabla es editable)
  *   · Nueva Nota Técnica RCV (servicios en memoria, aún sin guardar)       → FormNota
  *   · Editar NT (Proyección) y Concertación (servicios guardados de la NT) → TablaServiciosNT
  *
- * filas:    servicios { id, patologia, estadio, codigo_cups, descripcion, desc_agrupador, frec_gpc,
- *           poblacion_esperada, tarifa, servicios_habilitados }
+ * filas:    servicios { id, patologia, estadio, servicios_habilitados, sexo, agrupador, desc_agrupador,
+ *           codigo_cups, descripcion, poblacion_esperada, frec_gpc, tarifa }
  * calc:     columnas calculadas de cada fila con la función única (mismo orden que `filas`)
- * periodo:  meses del período (para las frecuencias)
+ * periodo:  PERIODO en meses (para la frecuencia de uso y las intervenciones mensuales)
  *           Tarifa y Pob.Esp. son SIEMPRE texto (solo lectura) en Nueva NT, Editar NT y
  *           Concertación. En Concertación la tarifa se cambia con «Asignar tarifa» (modal).
  * acciones(fila): botones de la columna «Acc.» (si no se indica, la columna no aparece)
@@ -53,14 +59,14 @@ export function TablaServicios({ filas, calc, periodo, acciones = null, barra = 
   const [fPat, setFPat] = useState('');
   const [fEst, setFEst] = useState('');     // filtro por ESTADIO
   const [fCups, setFCups] = useState('');   // filtro por código CUPS
-  const [fGpc, setFGpc] = useState('');     // filtro por Frec.GPC
+  const [fGpc, setFGpc] = useState('');     // filtro por periodicidad
   const [fQ, setFQ] = useState('');
 
   // Opciones de los filtros: valores presentes en los servicios
   const estadios = ordenarEstadios(filas.map(s => s.estadio));
   const frecuencias = [...new Set(filas.map(s => s.frec_gpc).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
 
-  // Filtro local (patología, estadio, CUPS, Frec.GPC y búsqueda); «MIXTOS» antiguo = MIXTO
+  // Filtro local (patología, estadio, CUPS, periodicidad y búsqueda); «MIXTOS» antiguo = MIXTO
   const vis = filas.map((s, i) => ({ ...s, _i: i })).filter(s =>
     (!fPat || (s.patologia || '').toUpperCase().replace(/^MIXTOS$/, 'MIXTO') === fPat) &&
     (!fEst || (s.estadio || '') === fEst) &&
@@ -79,15 +85,15 @@ export function TablaServicios({ filas, calc, periodo, acciones = null, barra = 
           <option value="">Todas las patologías</option>
           <option value="DM">DM</option><option value="HTA">HTA</option><option value="MIXTO">MIXTO</option>
         </select>
-        {/* Filtros por ESTADIO, CUPS y Frec.GPC (a la derecha de la patología) */}
+        {/* Filtros por ESTADIO, CUPS y periodicidad (a la derecha de la patología) */}
         <select className="form-select form-select-sm w-auto" value={fEst} onChange={e => setFEst(e.target.value)} aria-label="Estadio">
           <option value="">Estadio: todos</option>
           {estadios.map(e => <option key={e} value={e}>{e}</option>)}
         </select>
         <input className="form-control form-control-sm" placeholder="CUPS" style={{ width: 110 }}
                value={fCups} onChange={e => setFCups(e.target.value)} aria-label="Código CUPS" />
-        <select className="form-select form-select-sm w-auto" value={fGpc} onChange={e => setFGpc(e.target.value)} aria-label="Frecuencia GPC">
-          <option value="">Frec.GPC: todas</option>
+        <select className="form-select form-select-sm w-auto" value={fGpc} onChange={e => setFGpc(e.target.value)} aria-label="Periodicidad">
+          <option value="">Periodicidad: todas</option>
           {frecuencias.map(g => <option key={g} value={g}>{g}</option>)}
         </select>
         <input className="form-control form-control-sm" placeholder="🔍 CUPS o descripción…"
@@ -106,7 +112,7 @@ export function TablaServicios({ filas, calc, periodo, acciones = null, barra = 
             {conAcc && <col style={{ width: ANCHO_ACC }} />}
           </colgroup>
           <thead><tr>
-            {COLUMNAS.map(([t, , cls], i) => <th key={i} className={cls}>{t}</th>)}
+            {COLUMNAS.map(([t, , cls, titulo], i) => <th key={i} className={cls} title={titulo}>{t}</th>)}
             {conAcc && <th>Acc.</th>}
           </tr></thead>
           <tbody>
@@ -116,7 +122,7 @@ export function TablaServicios({ filas, calc, periodo, acciones = null, barra = 
                 {filas.length > 0 ? 'Ningún servicio coincide con los filtros.' : vacio}</td></tr>)}
             {vis.map(s => {
               const bc = s.patologia === 'DM' ? '#2980b9' : s.patologia === 'HTA' ? '#c0392b' : '#8e44ad';
-              // Columnas de la plantilla calculadas con la función única (H, I, K, L y N)
+              // Columnas de la V2 calculadas con la función única (K, L, M y O)
               const r = calc[s._i] || {};
               // Fila marcada para eliminar (pendiente hasta «Guardar»): tachada y atenuada
               const tachada = eliminados?.includes(s.id);
@@ -125,21 +131,22 @@ export function TablaServicios({ filas, calc, periodo, acciones = null, barra = 
                     title={tachada ? 'Fuera de la NT: se elimina / excluye al guardar, o ya excluida en Concertación' : undefined}>
                   <td><span className="badge" style={{ background: bc }}>{s.patologia}</span></td>
                   <td><span className="badge bg-secondary" style={{ fontSize: '.65rem' }}>{s.estadio}</span></td>
-                  <td><code style={{ fontSize: '.67rem' }}>{s.codigo_cups}</code></td>
+                  {/* (Se quitaron Serv.Hab., SEXO y Agrup.) */}
                   {/* Textos largos en una línea con "…" (el completo en el tooltip): no alteran el ancho */}
-                  <td className="celda-corta" style={{ fontSize: '.67rem' }} title={s.descripcion}>{s.descripcion}</td>
                   <td className="celda-corta" style={{ fontSize: '.65rem' }} title={s.desc_agrupador || ''}>{s.desc_agrupador || ''}</td>
-                  <td><span className="badge bg-light text-dark border" style={{ fontSize: '.64rem' }}>{s.frec_gpc || '—'}</span></td>
-                  <td className="text-end tabular">{num(r.frec_anual, 2)}</td>
-                  <td className="text-end tabular">{num(r.frec_mensual, 4)}</td>
-                  {/* Pob.Esp.: SIEMPRE solo lectura (valor calculado por patología/estadio) */}
-                  <td className="text-end tabular" title="Población esperada (calculada)">{num(s.poblacion_esperada, 0)}</td>
-                  <td className="text-end tabular">{num(r.cumplimiento_anual, 2)}</td>
-                  <td className="text-end tabular">{num(r.cumplimiento_mensual, 4)}</td>
-                  {/* Tarifa: solo lectura (texto) en todos los módulos */}
+                  <td><code style={{ fontSize: '.67rem' }}>{s.codigo_cups}</code></td>
+                  <td className="celda-corta" style={{ fontSize: '.67rem' }} title={s.descripcion}>{s.descripcion}</td>
+                  {/* Población susceptible: SIEMPRE solo lectura (calculada por patología, estadio y sexo) */}
+                  <td className="text-end tabular" title="Población susceptible (calculada)">{num(s.poblacion_esperada, 0)}</td>
+                  <td><span className="badge bg-light text-dark border celda-corta" style={{ fontSize: '.64rem', maxWidth: '100%' }}
+                            title={s.frec_gpc || ''}>{s.frec_gpc || '—'}</span></td>
+                  <td className="text-end tabular">{num(r.frecuencia_uso, 0)}</td>
+                  <td className="text-end tabular">{num(r.intervenciones_anual, 0)}</td>
+                  <td className="text-end tabular">{num(r.intervenciones_mensual, 2)}</td>
+                  {/* Valor unitario: solo lectura (texto) en todos los módulos */}
                   <td className="text-end tabular">{cop(s.tarifa)}</td>
-                  <td className="text-end tabular" style={{ fontWeight: 600, color: r.costo_total > 0 ? '#155724' : '#6c757d' }}
-                      title="Tarifa × Cum.Me. × Servicios habilitados (suma al total de la NT)">{cop(r.costo_total)}</td>
+                  <td className="text-end tabular" style={{ fontWeight: 600, color: r.valor_total > 0 ? '#155724' : '#6c757d' }}
+                      title="Valor unitario × intervenciones anuales (suma al total de la NT)">{cop(r.valor_total)}</td>
                   {conAcc && <td className="text-nowrap">{acciones(s)}</td>}
                 </tr>);
             })}
@@ -153,7 +160,7 @@ export function TablaServicios({ filas, calc, periodo, acciones = null, barra = 
 /**
  * Tabla "Servicios y Tecnologías" de una NT (modo edición).
  * Permite agregar (desde catálogo) y eliminar; tras cada cambio informa el resumen de
- * costos al padre (onResumen). Tarifa y Pob.Esp. son SOLO LECTURA (texto), igual que en
+ * costos al padre (onResumen). Valor unitario y población son SOLO LECTURA (texto), igual que en
  * Nueva NT RCV y Concertación; en Concertación la tarifa se cambia con "Asignar tarifa".
  *
  * enConcertacion (vista de Contrataciones): en lugar de "Agregar tecnología" se
@@ -161,8 +168,8 @@ export function TablaServicios({ filas, calc, periodo, acciones = null, barra = 
  *
  * periodo: meses con que se calculan las columnas (en Concertación, el período que se está
  *   simulando con «Calcular»); si no se indica, el período guardado de la NT.
- * onTotalServicios(total): total de servicios de la NT = Σ «Costo total» de las filas (como el
- *   =SUM(N…) del Excel), con la función única calcularServicio, para el Resumen NT. No cuenta las
+ * onTotalServicios(total): total de servicios de la NT = Σ «Valor total» de las filas (como el
+ *   =SUM(O…) de la V2), con la función única calcularServicio, para el Resumen NT. No cuenta las
  *   filas marcadas para eliminar.
  * eliminados / onEliminar(id) / onRestaurar(id): filas marcadas PENDIENTES (tachadas, con «Deshacer»).
  *   · Editar NT (Proyección): se BORRAN al pulsar «Guardar» de la NT.
@@ -203,21 +210,24 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
   // filas (agregar, eliminar, asignar tarifa) o al cambiar el período en Concertación.
   const periodoCalc = Number(periodo) || periodoNt;
   const calc = useMemo(() => items.map(s => calcularServicio({
-    periodo: periodoCalc, periodicidad: s.frec_gpc, poblacion: s.poblacion_esperada,
-    tarifa: s.tarifa, serviciosHabilitados: s.servicios_habilitados,
+    periodo: periodoCalc, periodicidad: s.frec_gpc, poblacion: s.poblacion_esperada, valorUnitario: s.tarifa,
   })), [items, periodoCalc]);
   // Filas FUERA de la versión vigente: excluidas en Concertación (y no marcadas para restaurar) o
   // marcadas como pendientes de eliminar / excluir. Se ven tachadas y no suman.
   const idsFuera = useMemo(() => items.filter(s =>
     (s.excluido_concertacion && !restaurar.includes(s.id)) || eliminados.includes(s.id)).map(s => s.id),
   [items, eliminados, restaurar]);
-  // Σ Costo total de las filas vigentes = total de servicios de la NT (cuadra con la columna)
+  // Σ Valor total de las filas vigentes = total de servicios de la NT (cuadra con la columna)
   const totalServicios = useMemo(() => calc.reduce(
-    (a, r, i) => a + (idsFuera.includes(items[i]?.id) ? 0 : r.costo_total), 0), [calc, items, idsFuera]);
+    (a, r, i) => a + (idsFuera.includes(items[i]?.id) ? 0 : r.valor_total), 0), [calc, items, idsFuera]);
+  // Filas vigentes con VALOR UNITARIO $0: suman 0 (O = N × L). Se informan para que el Resumen NT
+  // explique por qué el valor puede quedar bajo (tarifa sin asignar para ese CUPS).
+  const sinTarifa = useMemo(() => items.filter(s => !idsFuera.includes(s.id) && !(Number(s.tarifa) > 0)).length,
+    [items, idsFuera]);
   // Total + conteo de filas: vigentes (suman) y fuera (excluidas / marcadas), para el Resumen NT
   useEffect(() => {
-    if (items.length) onTotalServicios?.(totalServicios, { vigentes: items.length - idsFuera.length, fuera: idsFuera.length });
-  }, [totalServicios, items.length, idsFuera.length, onTotalServicios]);
+    if (items.length) onTotalServicios?.(totalServicios, { vigentes: items.length - idsFuera.length, fuera: idsFuera.length, sinTarifa });
+  }, [totalServicios, items.length, idsFuera.length, sinTarifa, onTotalServicios]);
 
   // Sin edición en línea (igual que Nueva NT RCV y Concertación): Tarifa y Pob.Esp. son texto.
   // Pob.Esp. es calculada (población según patología/estadio); la tarifa solo se cambia en
@@ -407,8 +417,8 @@ function ModalAgregarServicio({ idNt, periodo, idsEnNT, onCerrar, onAgregado }) 
               opciones: opciones.map(o => ({ ...o, deshabilitado: enNT.has(Number(o.id)),
                                               nota: enNT.has(Number(o.id)) ? 'ya en la NT' : '' })),
             }}
-            sim={{ periodo, poblacion: pob ? pob.poblacion_esperada : null, pct: PCT_CUMPLIMIENTO_ANUAL }}
-            ayudaPoblacion="Población de la NT con esta patología y estadio (misma regla que Nueva NT)" />
+            sim={{ periodo, poblacion: pob ? pob.poblacion_esperada : null }}
+            ayudaPoblacion="Población de la NT con esta patología, estadio y sexo (misma regla que Nueva NT)" />
         </div>
         <div className="modal-sontec-foot">
           <button className="btn btn-sm btn-secondary" onClick={cerrar}>Cancelar</button>

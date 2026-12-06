@@ -52,6 +52,45 @@ def test_me_con_token_200(client, h_admin):
     assert_estandar(client.get("/api/auth/me", headers=h_admin), 200)
 
 
+def _token_vencido(id_usuario) -> str:
+    """Token bien firmado pero con la expiración ya pasada (como uno emitido hace más de 8 horas)."""
+    from datetime import datetime, timedelta, timezone
+    from jose import jwt
+    from app.core.config import settings
+    claims = {"sub": str(id_usuario), "exp": datetime.now(timezone.utc) - timedelta(minutes=1)}
+    return jwt.encode(claims, settings.JWT_SECRET, algorithm=settings.JWT_ALG)
+
+
+def test_token_vencido_401(client, admin):
+    """Un token vencido se rechaza con 401 (el frontend cierra la sesión y vuelve al login)."""
+    h = {"Authorization": f"Bearer {_token_vencido(admin['id'])}"}
+    assert_estandar(client.get("/api/auth/me", headers=h), 401)
+    assert_estandar(client.get("/api/notas", headers=h), 401)
+
+
+def test_token_de_otra_firma_401(client, admin):
+    """Un token firmado con otra clave no es válido."""
+    from jose import jwt
+    from app.core.config import settings
+    falso = jwt.encode({"sub": str(admin["id"])}, "otra-clave", algorithm=settings.JWT_ALG)
+    assert_estandar(client.get("/api/notas", headers={"Authorization": f"Bearer {falso}"}), 401)
+
+
+def test_solo_salud_y_login_son_publicos():
+    """Toda la API exige token salvo la salud del servicio y el login: así, si el token vence o es
+    inválido, CUALQUIER petición de cualquier módulo responde 401 y el frontend vuelve al login."""
+    from fastapi.routing import APIRoute
+    from app.core.deps import get_current_claims
+    from app.main import app
+
+    def depende(dep, objetivo):
+        return dep.call is objetivo or any(depende(d, objetivo) for d in dep.dependencies)
+
+    publicas = {(m, r.path) for r in app.routes if isinstance(r, APIRoute)
+                for m in r.methods if not depende(r.dependant, get_current_claims)}
+    assert publicas == {("GET", "/api/health"), ("GET", "/api/health/db"), ("POST", "/api/auth/login")}
+
+
 def test_usuario_desactivado_pierde_acceso_inmediato(client, db, admin):
     """El permiso se valida con el estado ACTUAL del usuario, no con el del token."""
     db.execute(text("UPDATE usuarios SET activo = FALSE WHERE id = :i"), {"i": admin["id"]})

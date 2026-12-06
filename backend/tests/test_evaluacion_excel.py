@@ -140,7 +140,7 @@ def _nt_de_prestador(db):
 def test_excel_con_plantilla_1_lleva_codigo_nt(client, db, h_admin):
     from app.services.plantilla_nt_service import archivo_de_plantilla
     if archivo_de_plantilla("PLANTILLA 1") is None:
-        pytest.skip("El archivo de la PLANTILLA 1 no está en app/data/plantillas_nt (no se versiona)")
+        pytest.skip("El archivo de la PLANTILLA 1 no está en app/data/plantillas_nt (se versiona en el repositorio)")
     id_nt, codigo, id_p = _nt_de_prestador(db)
     db.execute(text("UPDATE prestadores SET plantilla = 'PLANTILLA 1' WHERE id = :i"), {"i": id_p})
     r = client.get(f"/api/notas/{id_nt}/poblacion-excel", headers=h_admin)
@@ -149,7 +149,69 @@ def test_excel_con_plantilla_1_lleva_codigo_nt(client, db, h_admin):
     libro = load_workbook(io.BytesIO(r.content))
     ws = libro["NT_RCV OK"] if "NT_RCV OK" in libro.sheetnames else libro["NT_RCV"]   # nombre según la plantilla
     assert ws["C4"].value == codigo                              # Código NT en «ID»
-    assert ws["D27"].value and ws["N337"].value == "=SUM(N28:N336)"  # servicios intactos
+    _verificar_bloque_v2(db, ws, id_nt)
+
+
+@pytest.mark.parametrize("plantilla", ["PLANTILLA 1", "PLANTILLA 2", "PLANTILLA 3", "PLANTILLA 4"])
+def test_excel_bloque_de_servicios_v2_en_cada_plantilla(client, db, h_admin, plantilla):
+    """Con cualquier plantilla del prestador, la hoja de la NT sale con las columnas y fórmulas de la V2."""
+    from app.services.plantilla_nt_service import PLANTILLAS_NT, archivo_de_plantilla
+    if plantilla not in PLANTILLAS_NT or archivo_de_plantilla(plantilla) is None:
+        pytest.skip(f"El archivo de la {plantilla} no está en app/data/plantillas_nt (no se versiona)")
+    id_nt, _, id_p = _nt_de_prestador(db)
+    db.execute(text("UPDATE prestadores SET plantilla = :p WHERE id = :i"), {"p": plantilla, "i": id_p})
+    r = client.get(f"/api/notas/{id_nt}/poblacion-excel", headers=h_admin)
+    assert r.status_code == 200, r.text
+    libro = load_workbook(io.BytesIO(r.content))
+    _verificar_bloque_v2(db, libro["NT_RCV OK"] if "NT_RCV OK" in libro.sheetnames else libro["NT_RCV"], id_nt)
+    _verificar_valores_v2(db, r.content, id_nt)
+
+
+def _verificar_bloque_v2(db, ws, id_nt):
+    """Encabezados A–O de la V2 en la fila 27, una fila por servicio VIGENTE con K, L, M, O como fórmulas
+    de la V2, total =SUM(O…), medicamentos con sus totales y el VALOR de la NT = Σ O + Σ N."""
+    from app.services.calculo_servicio import calcular_servicio
+    from app.services.plantilla_nt_excel import COLUMNAS_SERVICIOS, formula_frecuencia_uso
+    assert [ws.cell(27, c).value for c in range(1, 16)] == [t for _, t, _ in COLUMNAS_SERVICIOS]
+    filas = db.execute(text("""SELECT c.codigo_cups, c.frec_gpc, s.poblacion_esperada, s.tarifa
+        FROM nt_cv_servicios_nt s JOIN nt_cv_catalogo_servicios c ON c.id = s.id_catalogo
+        WHERE s.id_nota_tecnica = :i AND NOT s.excluido_concertacion ORDER BY s.id"""), {"i": id_nt}).all()
+    etiquetas = {ws.cell(f, 2).value: f for f in range(3, 21)}
+    fila_p = next(f for e, f in etiquetas.items() if e and str(e).upper().startswith("PERIODO"))
+    periodo = ws.cell(fila_p, 3).value
+    assert isinstance(periodo, int) and periodo >= 1
+    p = f"$C${fila_p}"
+    for i, (cups, gpc, pob, tar) in enumerate(filas, start=28):
+        assert str(ws[f"G{i}"].value) == cups.strip() and ws[f"I{i}"].value == pob and ws[f"N{i}"].value == tar
+        assert ws[f"K{i}"].value == "=" + formula_frecuencia_uso(i, p)
+        assert (ws[f"L{i}"].value, ws[f"M{i}"].value, ws[f"O{i}"].value) == (f"=K{i}*I{i}", f"=L{i}/{p}", f"=N{i}*L{i}")
+    t = 28 + len(filas)
+    assert ws[f"N{t}"].value == "Costo total:"
+    if filas:
+        assert ws[f"O{t}"].value == f"=SUM(O28:O{t - 1})"
+    assert str(ws[f"A{t + 2}"].value).startswith("CODIGO CUM")
+    fila_v = next(f for e, f in etiquetas.items() if e and str(e).upper().startswith("VALOR"))
+    formula_valor = ws.cell(fila_v, 3).value
+    assert formula_valor.startswith(f"=O{t}+N")
+    return t
+
+
+def _verificar_valores_v2(db, contenido: bytes, id_nt):
+    """Resultados guardados en las fórmulas (los que se ven sin recalcular) = función única."""
+    from app.services.calculo_servicio import calcular_servicio
+    libro = load_workbook(io.BytesIO(contenido), data_only=True)
+    ws = libro["NT_RCV OK"] if "NT_RCV OK" in libro.sheetnames else libro["NT_RCV"]
+    p = db.execute(text("SELECT periodo_meses FROM nt_cv_datos_basicos WHERE id_nota_tecnica = :i"), {"i": id_nt}).scalar()
+    filas = db.execute(text("""SELECT c.frec_gpc, s.poblacion_esperada, s.tarifa
+        FROM nt_cv_servicios_nt s JOIN nt_cv_catalogo_servicios c ON c.id = s.id_catalogo
+        WHERE s.id_nota_tecnica = :i AND NOT s.excluido_concertacion ORDER BY s.id"""), {"i": id_nt}).all()
+    total = 0
+    for i, (gpc, pob, tar) in enumerate(filas, start=28):
+        r = calcular_servicio(p or 12, gpc, pob, tar)
+        assert (ws[f"K{i}"].value, ws[f"L{i}"].value, ws[f"O{i}"].value) ==             (r["frecuencia_uso"], r["intervenciones_anual"], r["valor_total"])
+        total += r["valor_total"]
+    if filas:
+        assert ws[f"O{28 + len(filas)}"].value == total
 
 
 def test_excel_sin_plantilla_asignada_409(client, db, h_admin):

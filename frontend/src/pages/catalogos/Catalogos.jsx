@@ -10,9 +10,9 @@ import TotalFilas from '../../components/TotalFilas';
 import FormServicio, {
   AvisosForm, fmtCOP, fmtFrec, PATOLOGIAS, ESTADIOS, AGRUPADORES,
 } from '../../components/FormServicio';
-// Cálculo ÚNICO de servicios (fórmulas de la plantilla NT_RCV)
+// Cálculo ÚNICO de servicios (fórmulas de la Plantilla 2027 V2)
 import {
-  frecuenciasReferencia, PCT_CUMPLIMIENTO_ANUAL, ETIQUETA_PERIODICIDAD, normalizarPeriodicidad,
+  frecuenciasReferencia, ETIQUETA_PERIODICIDAD, normalizarPeriodicidad,
 } from '../../utils/calculoServicio';
 
 const POR_PAGINA = 25;
@@ -20,7 +20,7 @@ const POR_PAGINA = 25;
 const COLOR_PAT = { DM: 'bg-info text-dark', HTA: 'bg-danger', MIXTO: 'bg-primary', MIXTOS: 'bg-primary' };
 
 const svcVacio = {
-  patologia: 'DM', estadio: '1y2', codigo_cups: '', descripcion: '', servicios_habilitados: 1,
+  patologia: 'DM', estadio: '1y2', codigo_cups: '', descripcion: '', servicios_habilitados: 1, sexo: 'AMBOS',
   agrupador: '', desc_agrupador: '', frec_gpc: 'ANUAL', frec_anual: 1, frec_mensual: 0.083333,
   tarifa_referencia: 0, activo: true,
 };
@@ -29,13 +29,14 @@ const svcVacio = {
 const CAMPOS_CUPS = {
   descripcion:           { etiqueta: 'Descripción',           columna: 'descripcion',           ver: v => v },
   desc_agrupador:        { etiqueta: 'Agrupador',             columna: 'desc_agrupador',        ver: v => v },
-  frec_gpc:              { etiqueta: 'Frec. según GPC',       columna: 'frec_gpc',              ver: v => ETIQUETA_PERIODICIDAD[v] || v },
-  tarifa_referencia:     { etiqueta: 'Tarifa de referencia',  columna: 'tarifa_referencia',     ver: v => fmtCOP(v) },
+  frec_gpc:              { etiqueta: 'Periodicidad',          columna: 'frec_gpc',              ver: v => ETIQUETA_PERIODICIDAD[v] || v },
+  // Catálogo de tarifas por CUPS: el valor unitario se iguala SIEMPRE en todo el CUPS (backend)
+  tarifa_referencia:     { etiqueta: 'Valor unitario',        columna: 'tarifa_referencia',     ver: v => fmtCOP(v) },
   servicios_habilitados: { etiqueta: 'Servicios habilitados', columna: 'servicios_habilitados', ver: v => v },
 };
-// Simulación del cálculo en el formulario (no se guarda): período de la NT, población y % de
-// cumplimiento anual. En cada NT se usan su período y su población reales.
-const SIM_INICIAL = { periodo: 12, poblacion: 0, pct: PCT_CUMPLIMIENTO_ANUAL };
+// Simulación del cálculo en el formulario (no se guarda): período y población.
+// En cada NT se usan su período y su población reales.
+const SIM_INICIAL = { periodo: 12, poblacion: 0 };
 const medVacio = {
   codigo_cum: '', nombre: '', forma_farmaceutica: '', principio_activo: '', concentracion: '',
   via_administracion: '', frec_diaria: 1, frec_mensual: 30, costo_unitario_referencia: 0, activo: true,
@@ -125,11 +126,11 @@ export default function Catalogos() {
 
   function validar(m) {
     const faltan = svc
-      ? [['codigo_cups', 'CUPS'], ['descripcion', 'Descripción'], ['desc_agrupador', 'Agrupador'], ['frec_gpc', 'Frec. GPC']]
+      ? [['codigo_cups', 'CUPS'], ['descripcion', 'Descripción'], ['desc_agrupador', 'Agrupador'], ['frec_gpc', 'Periodicidad']]
           .filter(([k]) => !String(m[k] || '').trim())
       : [['codigo_cum', 'CUM/IUM'], ['nombre', 'Nombre']].filter(([k]) => !String(m[k] || '').trim());
     if (faltan.length) return `Complete: ${faltan.map(([, t]) => t).join(', ')}.`;
-    const nums = svc ? [['servicios_habilitados', 'Servicios habilitados'], ['tarifa_referencia', 'Tarifa']]
+    const nums = svc ? [['servicios_habilitados', 'Servicios habilitados'], ['tarifa_referencia', 'Valor unitario']]
                      : [['frec_diaria', 'Frec. diaria'], ['frec_mensual', 'Frec. mensual'], ['costo_unitario_referencia', 'Costo unitario']];
     const malos = nums.filter(([k]) => !(Number(m[k]) >= 0) || m[k] === '');
     return malos.length ? `Valor no válido en: ${malos.map(([, t]) => t).join(', ')}.` : '';
@@ -208,7 +209,7 @@ export default function Catalogos() {
   const hasta = Math.min(data.pagina * POR_PAGINA, data.total);
   // Sin columna «En uso»: el dato en_uso se sigue usando para la eliminación protegida
   // (botón Inactivar en vez de Eliminar y su diálogo) y el aviso del formulario
-  const columnas = 11;
+  const columnas = 11;   // servicios y medicamentos: 11 columnas (en servicios se quitó Sexo)
   const estado = (r) => (r.activo ? <span className="badge bg-success">Activo</span> : <span className="badge bg-secondary">Inactivo</span>);
   const acciones = (r) => (
     <td className="text-nowrap">
@@ -285,7 +286,9 @@ export default function Catalogos() {
           <table className="table table-hover s-tbl tabla-acciones-fija" style={{ minWidth: 1500 }}>
             <thead><tr>
               <th>ID</th><th>Pat.</th><th>Estadio</th><th>CUPS</th><th>Descripción</th><th>Agrupador</th>
-              <th className="text-end">F. anual</th><th className="text-end">F. mensual</th><th className="text-end">Tarifa</th>
+              <th>Periodicidad</th>
+              <th className="text-end" title="Frecuencia de uso para 12 meses: MIN(12; REDONDEAR.MAS(12 / divisor))">Frec. uso (12 m)</th>
+              <th className="text-end" title="Tarifa por CUPS (igual en todos los registros del CUPS)">Valor unitario</th>
               <th>Estado</th><th>Acciones</th>
             </tr></thead>
             <tbody>
@@ -295,11 +298,12 @@ export default function Catalogos() {
                   <td className="text-muted">{r.id}</td>
                   <td><span className={`badge ${COLOR_PAT[r.patologia] || 'bg-secondary'}`}>{r.patologia}</span></td>
                   <td className="text-nowrap">{r.estadio}</td>
+                  {/* (Se quitó la columna Sexo: se ve y se edita en el formulario del servicio) */}
                   <td><code>{r.codigo_cups}</code></td>
                   <td className="celda-multilinea" style={{ minWidth: 340 }}>{r.descripcion}</td>
                   <td className="celda-multilinea" style={{ minWidth: 260 }}>{r.desc_agrupador || '—'}</td>
+                  <td className="text-nowrap" style={{ fontSize: '.72rem' }}>{ETIQUETA_PERIODICIDAD[r.frec_gpc] || r.frec_gpc || '—'}</td>
                   <td className="text-end tabular">{fmtFrec(r.frec_anual)}</td>
-                  <td className="text-end tabular">{fmtFrec(r.frec_mensual)}</td>
                   <td className="text-end tabular">{fmtCOP(r.tarifa_referencia)}</td>
                   <td>{estado(r)}</td>
                   {acciones(r)}

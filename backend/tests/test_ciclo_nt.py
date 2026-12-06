@@ -18,7 +18,8 @@ FILTROS = {"cod": COD, "modalidad_pago": "PGP"}
 def poblacion_pgp(client, db, h_admin):
     """Carga 3 pacientes PGP pendientes (HTA estadio 1, DM estadio 2 y MIXTO sin estadio)."""
     p = prestador(db, COD)
-    filas = [fila_susceptible(p, identificacion="QANT1", patologia="HTA", estadio_erc="1", genero="F"),
+    filas = [fila_susceptible(p, identificacion="QANT1", patologia="HTA", estadio_erc="1", genero="F",
+                              direccion="CALLE QA 1"),
              fila_susceptible(p, identificacion="QANT2", patologia="DM", estadio_erc="2", genero="M"),
              fila_susceptible(p, identificacion="QANT3", patologia="MIXTO", estadio_erc="SIN ESTADIO", genero="F")]
     h = cs.PLANTILLA_HEADERS["susceptible"]
@@ -357,7 +358,7 @@ def test_excluir_fila_de_otra_nt_404_sin_cambios(client, db, h_admin, poblacion_
 
 def test_calcular_concertacion_suma_solo_vigentes_para_el_periodo(client, db, h_admin, poblacion_pgp):
     """«Calcular» / «Guardar ajustes» en Concertación: el valor = Σ función única (período ajustado) de los
-    servicios VIGENTES + Σ costo mensual de los medicamentos vigentes (sin los excluidos)."""
+    servicios VIGENTES + Σ costo del período de los medicamentos vigentes (sin los excluidos)."""
     from app.services.calculo_servicio import calcular_medicamento, calcular_servicio
     id_nt = _en_concertacion(client, db, h_admin)
     ids = sorted(_filas(db, id_nt))
@@ -365,13 +366,176 @@ def test_calcular_concertacion_suma_solo_vigentes_para_el_periodo(client, db, h_
                      {"i": id_nt}).scalar()
     assert_estandar(client.put(f"/api/notas/{id_nt}/ajustes-concertacion", headers=h_admin, json={
         "periodo_meses": 5, "excluir_servicios": ids[:4], "excluir_medicamentos": [med]}), 200)
-    svc = db.execute(text("""SELECT s.poblacion_esperada, s.tarifa, c.frec_gpc, c.servicios_habilitados
+    svc = db.execute(text("""SELECT s.poblacion_esperada, s.tarifa, c.frec_gpc
         FROM nt_cv_servicios_nt s JOIN nt_cv_catalogo_servicios c ON c.id = s.id_catalogo
         WHERE s.id_nota_tecnica = :i AND NOT s.excluido_concertacion"""), {"i": id_nt}).all()
     meds = db.execute(text("""SELECT poblacion, frec_mensual_cache, costo_unitario FROM nt_cv_medicamentos_nt
         WHERE id_nota_tecnica = :i AND NOT excluido_concertacion"""), {"i": id_nt}).all()
-    esperado_svc = sum(calcular_servicio(5, g, p, t, c)["costo_total"] for p, t, g, c in svc)
-    esperado_med = sum(calcular_medicamento(p, f, cu, 5)["costo_mensual"] for p, f, cu in meds)
+    esperado_svc = sum(calcular_servicio(5, g, p, t)["valor_total"] for p, t, g in svc)
+    esperado_med = sum(calcular_medicamento(p, f, cu, 5)["costo_periodo"] for p, f, cu in meds)
     assert len(svc) == len(ids) - 4 and len(meds) == 1
     assert db.execute(text("SELECT valor_total_servicios, valor_total_medicamentos FROM notas_tecnicas WHERE id = :i"),
                       {"i": id_nt}).one() == (esperado_svc, esperado_med)
+
+
+# ───────── PERIODO del contrato = DATEDIF(inicio; fin + 1; "M") (Plantilla 2027 V2) ─────────
+def test_asignar_contrato_fija_periodo_por_datedif_y_recalcula(client, db, h_admin, poblacion_pgp):
+    """Vigencia 01/01/2027–30/06/2027 → PERIODO 6: periodo_meses = 6 y el valor contratado se recalcula
+    con ese período (servicios Σ O + medicamentos Σ N)."""
+    from app.services.calculo_servicio import calcular_medicamento, calcular_servicio
+    id_nt = _en_concertacion(client, db, h_admin)
+    d = assert_estandar(client.post(f"/api/notas/{id_nt}/asignar-contrato", headers=h_admin, json={
+        "numero_contrato": "QA-DATEDIF", "fecha_inicio": "2027-01-01", "fecha_fin": "2027-06-30"}), 200)["data"]
+    assert d["periodo_meses"] == 6
+    assert db.execute(text("SELECT periodo_meses FROM nt_cv_datos_basicos WHERE id_nota_tecnica = :i"),
+                      {"i": id_nt}).scalar() == 6
+    svc = db.execute(text("""SELECT s.poblacion_esperada, s.tarifa, c.frec_gpc FROM nt_cv_servicios_nt s
+        JOIN nt_cv_catalogo_servicios c ON c.id = s.id_catalogo
+        WHERE s.id_nota_tecnica = :i AND NOT s.excluido_concertacion"""), {"i": id_nt}).all()
+    meds = db.execute(text("""SELECT poblacion, frec_mensual_cache, costo_unitario FROM nt_cv_medicamentos_nt
+        WHERE id_nota_tecnica = :i AND NOT excluido_concertacion"""), {"i": id_nt}).all()
+    esperado = (sum(calcular_servicio(6, g, p, t)["valor_total"] for p, t, g in svc)
+                + sum(calcular_medicamento(p, f, cu, 6)["costo_periodo"] for p, f, cu in meds))
+    assert d["valor_total"] == esperado
+    assert db.execute(text("SELECT valor_nota_tecnica FROM nt_cv_datos_basicos WHERE id_nota_tecnica = :i"),
+                      {"i": id_nt}).scalar() == esperado
+
+
+def test_asignar_contrato_de_menos_de_un_mes_422(client, db, h_admin, poblacion_pgp):
+    """PERIODO > 0: una vigencia de menos de un mes completo (DATEDIF = 0) se rechaza sin cambios."""
+    id_nt = _en_concertacion(client, db, h_admin, con_med=False)
+    j = assert_estandar(client.post(f"/api/notas/{id_nt}/asignar-contrato", headers=h_admin, json={
+        "numero_contrato": "QA-CORTO", "fecha_inicio": "2027-03-10", "fecha_fin": "2027-03-20"}), 422)
+    assert "al menos un mes" in j["message"]
+    assert _estado(db, id_nt) == "REVISION_PSS"
+
+
+def test_migracion_0009_lleva_las_nt_de_concertacion_a_la_v2(client, db, h_admin, poblacion_pgp):
+    """NT en Concertación con tarifas anteriores ($0) y valor viejo: la 0009 aplica la tarifa del
+    catálogo por CUPS (salvo las ajustadas en Concertación), recalcula sin las excluidas y audita."""
+    import importlib.util
+    from pathlib import Path
+
+    from app.services.calculo_servicio import calcular_servicio
+
+    ruta = Path(__file__).resolve().parents[1] / "migrations" / "versions" / "0009_nt_concertacion_v2.py"
+    spec = importlib.util.spec_from_file_location("m0009", ruta)
+    m0009 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m0009)
+
+    id_nt = _en_concertacion(client, db, h_admin, con_med=False)
+    ids = sorted(_filas(db, id_nt))
+    # Estado anterior a la V2: tarifas en $0 sin versión enviada y un valor guardado viejo
+    db.execute(text("UPDATE nt_cv_servicios_nt SET tarifa = 0, tarifa_enviada = NULL WHERE id_nota_tecnica = :i"),
+               {"i": id_nt})
+    # Una fila con tarifa AJUSTADA en Concertación (enviada 0 → 777) y otra excluida
+    db.execute(text("UPDATE nt_cv_servicios_nt SET tarifa = 777, tarifa_enviada = 0 WHERE id = :i"), {"i": ids[-1]})
+    db.execute(text("UPDATE nt_cv_servicios_nt SET excluido_concertacion = TRUE WHERE id = :i"), {"i": ids[0]})
+    db.execute(text("UPDATE notas_tecnicas SET valor_total_servicios = 1, valor_total_medicamentos = 0 WHERE id = :i"),
+               {"i": id_nt})
+
+    r = m0009.recalcular(db.connection())[id_nt]
+    filas = db.execute(text("""
+        SELECT s.id, s.tarifa, s.tarifa_enviada, s.poblacion_esperada, s.excluido_concertacion, c.frec_gpc,
+               c.tarifa_referencia
+          FROM nt_cv_servicios_nt s JOIN nt_cv_catalogo_servicios c ON c.id = s.id_catalogo
+         WHERE s.id_nota_tecnica = :i"""), {"i": id_nt}).mappings().all()
+    for f in filas:
+        if f["id"] == ids[-1]:
+            assert (f["tarifa"], f["tarifa_enviada"]) == (777, 0)                  # ajuste respetado
+        else:
+            assert f["tarifa"] == f["tarifa_enviada"] == f["tarifa_referencia"]    # catálogo por CUPS
+    p = _periodo(db, id_nt)
+    esperado = sum(calcular_servicio(p, f["frec_gpc"], f["poblacion_esperada"], f["tarifa"])["valor_total"]
+                   for f in filas if not f["excluido_concertacion"])
+    assert r["antes"] == 1 and r["despues"] == esperado == _valor(db, id_nt)
+    assert r["tarifas"] == len(ids) - 1
+    assert db.execute(text("SELECT COUNT(*) FROM auditoria_log WHERE id_registro = :i AND accion = 'RECALCULO_V2'"),
+                      {"i": id_nt}).scalar() == 1
+    # Idempotente: una segunda ejecución no cambia nada ni vuelve a auditar
+    assert m0009.recalcular(db.connection())[id_nt] == {"antes": esperado, "despues": esperado, "tarifas": 0}
+    assert db.execute(text("SELECT COUNT(*) FROM auditoria_log WHERE id_registro = :i AND accion = 'RECALCULO_V2'"),
+                      {"i": id_nt}).scalar() == 1
+
+
+# ───────── Excel de la NT desde Concertación = versión de Concertación ─────────
+def test_excel_de_concertacion_refleja_tarifa_por_cups_y_exclusiones(client, db, h_admin, poblacion_pgp):
+    """«Descargar NT-RCV (Excel)» en Concertación: la hoja NT_RCV de la Plantilla 2027 V2 (PLANTILLA 1)
+    trae la tarifa asignada por CUPS como VALOR UNITARIO en TODAS las filas de ese CUPS, con su VALOR
+    TOTAL (O = N × L) recalculado; NO trae los servicios excluidos; y el VALOR CONTRATADO = valor guardado.
+    La versión enviada (snapshot / tarifa_enviada) no cambia."""
+    import io
+
+    from openpyxl import load_workbook
+
+    from app.services.calculo_servicio import calcular_servicio
+    from app.services.plantilla_nt_service import archivo_de_plantilla
+    if archivo_de_plantilla("PLANTILLA 1") is None:
+        pytest.skip("El archivo de la PLANTILLA 1 no está en app/data/plantillas_nt (se versiona en el repositorio)")
+    db.execute(text("UPDATE prestadores SET plantilla = 'PLANTILLA 1' WHERE TRIM(codigo_habilitacion) = :c"),
+               {"c": COD})
+    id_nt = _en_concertacion(client, db, h_admin, con_med=False)
+    filas = db.execute(text("""SELECT s.id, TRIM(c.codigo_cups) AS cups, s.tarifa_enviada
+        FROM nt_cv_servicios_nt s JOIN nt_cv_catalogo_servicios c ON c.id = s.id_catalogo
+        WHERE s.id_nota_tecnica = :i ORDER BY s.id"""), {"i": id_nt}).mappings().all()
+    # CUPS con varias filas (para comprobar «todas las filas del CUPS»)
+    por_cups: dict = {}
+    for f in filas:
+        por_cups.setdefault(f["cups"], []).append(f["id"])
+    cups = max(por_cups, key=lambda k: len(por_cups[k]))
+    assert len(por_cups[cups]) > 1
+    enviadas = {f["id"]: f["tarifa_enviada"] for f in filas}
+    # Concertación: tarifa 4.321 al CUPS y se excluyen 2 servicios de OTROS CUPS («Guardar ajustes»)
+    assert_estandar(client.put(f"/api/notas/{id_nt}/tarifa-cups", headers=h_admin,
+                               json={"codigo_cups": cups, "tarifa": 4321}), 200)
+    excluidos = [f["id"] for f in filas if f["cups"] != cups][:2]
+    assert_estandar(client.put(f"/api/notas/{id_nt}/ajustes-concertacion", headers=h_admin,
+                               json={"periodo_meses": 12, "excluir_servicios": excluidos}), 200)
+
+    r = client.get(f"/api/notas/{id_nt}/poblacion-excel", headers=h_admin)
+    assert r.status_code == 200, r.text
+    ws = load_workbook(io.BytesIO(r.content), data_only=True)["NT_RCV"]
+    vigentes = db.execute(text("""SELECT TRIM(c.codigo_cups), c.frec_gpc, s.poblacion_esperada, s.tarifa
+        FROM nt_cv_servicios_nt s JOIN nt_cv_catalogo_servicios c ON c.id = s.id_catalogo
+        WHERE s.id_nota_tecnica = :i AND NOT s.excluido_concertacion ORDER BY s.id"""), {"i": id_nt}).all()
+    assert len(vigentes) == len(filas) - 2
+    # Una fila por servicio VIGENTE (fila 28 en adelante) y luego «Costo total:»
+    assert ws[f"N{28 + len(vigentes)}"].value == "Costo total:"
+    p, total = _periodo(db, id_nt), 0
+    for i, (c, gpc, pob, tar) in enumerate(vigentes, start=28):
+        assert str(ws[f"G{i}"].value) == c and ws[f"N{i}"].value == tar
+        o = calcular_servicio(p, gpc, pob, tar)["valor_total"]
+        assert ws[f"O{i}"].value == o
+        if c == cups:
+            assert tar == 4321 and o == 4321 * ws[f"L{i}"].value          # O = VALOR UNITARIO × L
+        total += o
+    assert sum(1 for v in vigentes if v[0] == cups) == len(por_cups[cups])   # todas las filas del CUPS
+    assert ws[f"O{28 + len(vigentes)}"].value == total == _valor(db, id_nt)
+    fila_valor = next(f for f in range(3, 21) if str(ws.cell(f, 2).value or "").upper().startswith("VALOR"))
+    assert ws.cell(fila_valor, 3).value == _valor(db, id_nt)                 # VALOR CONTRATADO
+    # La versión enviada no cambia (al devolver se restauran tarifas y filas)
+    assert dict(db.execute(text("SELECT id, tarifa_enviada FROM nt_cv_servicios_nt WHERE id_nota_tecnica = :i"),
+                           {"i": id_nt}).all()) == enviadas
+
+
+def test_direccion_de_la_poblacion_llega_a_la_foto_y_al_excel_de_la_nt(client, db, h_admin, poblacion_pgp):
+    """La DIRECCION cargada en población susceptible se copia a la foto de la NT
+    (nt_cv_base_susceptible) y sale en la columna Q (DIRECCION) de BASE POBLACION SUCEPTIBLE."""
+    import io
+
+    from openpyxl import load_workbook
+
+    from app.services.plantilla_nt_service import archivo_de_plantilla
+    id_nt = assert_estandar(_generar(client, h_admin), 200)["data"]["id"]
+    foto = dict(db.execute(text("SELECT identificacion, direccion FROM nt_cv_base_susceptible "
+                                "WHERE id_nota_tecnica = :i"), {"i": id_nt}).all())
+    assert foto == {"QANT1": "CALLE QA 1", "QANT2": None, "QANT3": None}
+    if archivo_de_plantilla("PLANTILLA 1") is None:
+        pytest.skip("El archivo de la PLANTILLA 1 no está en app/data/plantillas_nt (se versiona en el repositorio)")
+    db.execute(text("UPDATE prestadores SET plantilla = 'PLANTILLA 1' WHERE TRIM(codigo_habilitacion) = :c"),
+               {"c": COD})
+    r = client.get(f"/api/notas/{id_nt}/poblacion-excel", headers=h_admin)
+    assert r.status_code == 200, r.text
+    ws = load_workbook(io.BytesIO(r.content), read_only=True)["BASE POBLACION SUCEPTIBLE"]
+    filas = {f[2]: f[16] for f in ws.iter_rows(min_row=2, max_row=4, values_only=True)}   # C → Q
+    assert filas == {"QANT1": "CALLE QA 1", "QANT2": None, "QANT3": None}

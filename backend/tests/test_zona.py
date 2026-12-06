@@ -1,5 +1,5 @@
 """ZONA: filtro de población en Nueva NT RCV (RURAL → R1, R2 · URBANA → U1, U2), «Actualizar datos»
-respeta la zona de la NT, y zona del prestador (AMBAS / RURAL / URBANA)."""
+respeta la zona de la NT, y zona del prestador (TODAS / RURAL / URBANA)."""
 import pytest
 from sqlalchemy import text
 
@@ -36,7 +36,8 @@ def test_mapeo_zona_poblacion():
     assert codigos_zona_poblacion("RURAL") == ("R1", "R2")
     assert codigos_zona_poblacion("urbana") == ("U1", "U2")
     assert codigos_zona_poblacion("") is None and codigos_zona_poblacion(None) is None
-    assert codigos_zona_poblacion("AMBAS") is None
+    assert codigos_zona_poblacion("TODAS") is None
+    assert codigos_zona_poblacion("AMBAS") is None      # nombre anterior de TODAS: también sin filtro
     with pytest.raises(ErrorNegocio) as e:
         codigos_zona_poblacion("MARINA")
     assert e.value.code == 422
@@ -53,7 +54,8 @@ def test_zona_de_nt_por_conteos():
 @pytest.mark.parametrize("zona, esperado, geo", [
     ("RURAL", 2, {"r1": 1, "r2": 1, "u1": 0, "u2": 0}),
     ("URBANA", 2, {"r1": 0, "r2": 0, "u1": 1, "u2": 1}),
-    ("AMBAS", 4, {"r1": 1, "r2": 1, "u1": 1, "u2": 1}),  # AMBAS (zona del prestador) = todas
+    ("TODAS", 4, {"r1": 1, "r2": 1, "u1": 1, "u2": 1}),  # TODAS (zona del prestador) = sin filtro
+    ("AMBAS", 4, {"r1": 1, "r2": 1, "u1": 1, "u2": 1}),  # nombre anterior: igual que TODAS
     ("", 4, {"r1": 1, "r2": 1, "u1": 1, "u2": 1}),     # sin zona = todas
 ])
 def test_preview_filtra_por_zona(client, h_admin, poblacion_zonas, zona, esperado, geo):
@@ -85,9 +87,10 @@ def test_generar_rural_y_actualizar_no_agrega_urbana(client, db, h_admin, poblac
 
 # ───────────────────────────── Prestador ─────────────────────────────
 @pytest.mark.parametrize("entrada, guardado", [
-    ("AMBAS", "AMBAS"), ("RURAL", "RURAL"), ("URBANA", "URBANA"),
+    ("TODAS", "TODAS"), ("RURAL", "RURAL"), ("URBANA", "URBANA"),
     ("Rural", "RURAL"), ("Urbano", "URBANA"),            # valores anteriores → opción nueva
-    ("", "AMBAS"), (None, "AMBAS"),                       # sin zona → AMBAS (valor por defecto)
+    ("AMBAS", "TODAS"), ("Ambos", "TODAS"),               # AMBAS (nombre anterior) → TODAS
+    ("", "TODAS"), (None, "TODAS"),                       # sin zona → TODAS (valor por defecto)
 ])
 def test_normalizar_zona_prestador(entrada, guardado):
     assert normalizar_zona_prestador(entrada) == guardado

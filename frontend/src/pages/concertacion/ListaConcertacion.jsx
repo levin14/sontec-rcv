@@ -10,6 +10,8 @@ import FiltroAnio, { ANIO_INICIAL, conAnio } from '../../components/FiltroAnio';
 import EstadoNT from '../../components/ciclo/EstadoNT';
 import FiltroEstadoNT from '../../components/ciclo/FiltroEstadoNT';
 import { EDITABLE_EN } from '../../utils/cicloNT';
+// PERIODO del contrato = DATEDIF(inicio; fin + 1; "M") (Plantilla 2027 V2), igual que el backend
+import { periodoContrato } from '../../utils/calculoServicio';
 // Departamento + municipio del catálogo único del sistema (el mismo de Prestadores; sin internet)
 import FiltroGeo from '../../components/FiltroGeo';
 import CeldaPrestador from '../../components/CeldaPrestador';
@@ -307,13 +309,18 @@ function ModalContrato({ nt, onCerrar, onHecho, onError }) {
   // Fechas en formato AAAA-MM-DD: la comparación de texto equivale a la de fechas
   const fechasCompletas = !!fInicio && !!fFin;
   const fechasInvalidas = fechasCompletas && fFin < fInicio;
+  // Período contractual que fijará el contrato (el valor de la NT se recalcula con él al asignarlo)
+  const periodo = fechasCompletas && !fechasInvalidas ? periodoContrato(fInicio, fFin) : null;
+  const periodoCorto = periodo !== null && periodo < 1;
   async function confirmar() {
     if (!fechasCompletas) { onError('Indique la fecha de inicio y la fecha de fin del contrato.'); return; }
     if (fechasInvalidas) { onError('La fecha fin no puede ser anterior a la fecha inicio.'); return; }
+    if (periodoCorto) { onError('La vigencia del contrato debe ser de al menos un mes completo.'); return; }
     setProc(true);
     try {
       const r = await asignarContrato(nt.id, numero.trim() || null, fInicio, fFin);
-      if (r.success) onHecho(`Contrato asignado a ${nt.codigo_nt}. Población marcada: ${r.data.poblacion_marcada} registros.`);
+      if (r.success) onHecho(`Contrato asignado a ${nt.codigo_nt}. Período: ${r.data.periodo_meses} meses · `
+        + `Valor contratado: ${fmtCOP(r.data.valor_total)}. Población marcada: ${r.data.poblacion_marcada} registros.`);
       else onError(r.message);
     } catch (e) { onError(e.response?.data?.message || e.message); }
     finally { setProc(false); }
@@ -369,6 +376,17 @@ function ModalContrato({ nt, onCerrar, onHecho, onError }) {
               {fechasInvalidas && <div className="invalid-feedback">La fecha fin no puede ser anterior a la fecha inicio.</div>}
             </div>
           </div>
+          {/* Período contractual (V2: DATEDIF(inicio; fin + 1; "M")): con él se recalcula el valor contratado */}
+          {periodo !== null && (
+            <div className={`alert ${periodoCorto ? 'alert-danger' : 'alert-info'} py-2 mt-2 mb-0`} style={{ fontSize: '.78rem' }}>
+              <i className={`fas ${periodoCorto ? 'fa-triangle-exclamation' : 'fa-calendar-days'} me-1`}></i>
+              {periodoCorto
+                ? 'La vigencia debe ser de al menos un mes completo (período contractual = 0 meses).'
+                : <>Período contractual: <strong>{periodo} {periodo === 1 ? 'mes' : 'meses'}</strong>
+                    {d?.periodo_meses && Number(d.periodo_meses) !== periodo
+                      ? <> (la NT está calculada a {d.periodo_meses} meses: el valor contratado se recalculará con {periodo})</>
+                      : null}.</>}
+            </div>)}
           {/* Advertencia explícita: acción irreversible (debajo de los datos del contrato) */}
           <div className="alert alert-warning py-2 mt-3 mb-0" style={{ fontSize: '.78rem' }}>
             <i className="fas fa-triangle-exclamation me-1"></i>
@@ -382,7 +400,7 @@ function ModalContrato({ nt, onCerrar, onHecho, onError }) {
         </div>
         <div className="modal-sontec-foot">
           <button className="btn btn-sm btn-secondary" onClick={onCerrar}>Cancelar</button>
-          <button className="btn btn-sm btn-success" disabled={proc || !fechasCompletas || fechasInvalidas} onClick={confirmar}
+          <button className="btn btn-sm btn-success" disabled={proc || !fechasCompletas || fechasInvalidas || periodoCorto} onClick={confirmar}
                   title={!fechasCompletas ? 'Indique la vigencia del contrato' : undefined}>
             <i className="fas fa-check me-1"></i>Confirmar y asignar</button>
         </div>

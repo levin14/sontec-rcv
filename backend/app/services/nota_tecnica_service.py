@@ -5,6 +5,8 @@ Son funciones SEPARADAS:
   - actualizar(): agrega a una NT existente solo los registros NUEVOS que
     cumplan sus mismos filtros, sin duplicar, acotado a esa NT.
 """
+import re
+import unicodedata
 from datetime import date
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -31,12 +33,16 @@ def _pat_norm(p) -> str:
 def poblacion_por_servicio(filas, svc) -> int:
     """Pob.Esp. de un servicio: pacientes de la población con su PATOLOGÍA y ESTADIO.
     Regla ÚNICA: la usan Nueva NT (al generar) y Editar NT («Agregar Servicio / Tecnología»).
-    filas: [{patologia, estadio_erc}] · svc: {patologia, estadio} del catálogo."""
+    Columna SEXO de la V2: AMBOS (o vacío) cuenta a todos; FEMENINO / MASCULINO solo a los pacientes
+    de ese sexo (F / M en la base).
+    filas: [{patologia, estadio_erc, genero}] · svc: {patologia, estadio, sexo} del catálogo."""
     ests = [e.upper() for e in ESTADIO_MAP.get(str(svc["estadio"]).upper(), [str(svc["estadio"])])]
     pat = _pat_norm(svc["patologia"])
+    sexo = (str(svc.get("sexo") or "AMBOS").strip().upper() or "AMBOS")[:1]   # A, F o M
     return sum(1 for r in filas
                if _pat_norm(r.get("patologia")) == pat
-               and (r.get("estadio_erc") or "SIN ESTADIO").upper() in ests)
+               and (r.get("estadio_erc") or "SIN ESTADIO").upper() in ests
+               and (sexo == "A" or str(r.get("genero") or "").strip().upper()[:1] == sexo))
 
 
 def _cv_norm(g) -> str:
@@ -81,7 +87,7 @@ class NotaTecnicaService:
         cv = {g: {"total": 0, "dm": 0, "hta": 0, "mixtos": 0} for g in GRUPOS}
         est = {p: {"i": 0, "ii": 0, "3a": 0, "3b": 0, "iv": 0, "v": 0, "se": 0} for p in PATOLOGIAS}
         geo = {"u1": 0, "u2": 0, "r1": 0, "r2": 0}
-        # Tipo de población: solo "Comunidades indígenas" u "Otro grupo poblacional"
+        # Tipo de población: solo "Comunidades indígenas" (indigena) o "No indígena" (otro_grupo)
         tipo = {"indigena": 0, "otro_grupo": 0}
         estudiada = 0
 
@@ -106,8 +112,12 @@ class NotaTecnicaService:
             z = (r.get("zona") or "").strip().upper()
             if z in ("U1", "U2", "R1", "R2"):
                 geo[z.lower()] += 1
-            d = (r.get("desc_tipo_poblacion") or r.get("tipo_poblacion") or "").lower()
-            if "indígena" in d or "indigena" in d:
+            # «No indígena» CONTIENE «indígena»: se descarta primero la negación (si no, toda la población
+            # contaría como indígena). Sin tildes, para aceptar «indígena» e «indigena».
+            d = "".join(c for c in unicodedata.normalize(
+                "NFD", (r.get("desc_tipo_poblacion") or r.get("tipo_poblacion") or "").strip().lower())
+                if unicodedata.category(c) != "Mn")
+            if "indigena" in d and not re.match(r"no[\s_-]*indigena", d):
                 tipo["indigena"] += 1
             else:
                 tipo["otro_grupo"] += 1
@@ -210,8 +220,8 @@ class NotaTecnicaService:
 
     def _catalogo_servicios_full(self) -> list[dict]:
         return [dict(r._mapping) for r in self.db.execute(text(
-            "SELECT id, patologia, estadio, codigo_cups, descripcion, desc_agrupador, frec_gpc, "
-            "servicios_habilitados, frec_anual, frec_mensual, tarifa_referencia "
+            "SELECT id, patologia, estadio, servicios_habilitados, sexo, agrupador, desc_agrupador, "
+            "codigo_cups, descripcion, frec_gpc, frec_anual, frec_mensual, tarifa_referencia "
             "FROM nt_cv_catalogo_servicios WHERE activo = TRUE ORDER BY id"))]
 
     def _catalogo_medicamentos_full(self) -> list[dict]:
@@ -444,10 +454,10 @@ class NotaTecnicaService:
                     (id_nota_tecnica, id_prestador, tipo_documento, identificacion, nombre1,
                      sexo, fecha_nacimiento, edad, curso_vida, area_residencia, tipo_poblacion,
                      telefono, nit, codigo_habilitacion, ips_primaria, departamento, municipio,
-                     regimen, estado, patologia, resultado_creatinina, fecha_creatinina,
+                     direccion, regimen, estado, patologia, resultado_creatinina, fecha_creatinina,
                      tasa_filtracion, estadio, created_at)
                 VALUES (:id,:pss,:tdoc,:ident,:nom,:sexo,:fnac,:edad,:cv,:zona,:tpob,:tel,:nit,
-                        :cod,:ips,:dep,:mun,:reg,:est,:pat,:crea,:fcrea,:tfg,:estadio,NOW())
+                        :cod,:ips,:dep,:mun,:dir,:reg,:est,:pat,:crea,:fcrea,:tfg,:estadio,NOW())
                 ON CONFLICT (id_nota_tecnica, identificacion) DO NOTHING
             """), {"id": id_nt, "pss": id_pss, "tdoc": r.get("tipo_id"), "ident": r.get("identificacion"),
                    "nom": r.get("nombre_completo"), "sexo": r.get("genero"),
@@ -455,6 +465,7 @@ class NotaTecnicaService:
                    "zona": r.get("zona"), "tpob": r.get("desc_tipo_poblacion") or r.get("tipo_poblacion"),
                    "tel": r.get("telefono"), "nit": r.get("nit_prestador"), "cod": r.get("cod_habilitacion"),
                    "ips": r.get("razon_social"), "dep": r.get("departamento"), "mun": r.get("municipio"),
+                   "dir": r.get("direccion"),
                    "reg": r.get("regimen"), "est": r.get("estado"), "pat": r.get("patologia"),
                    "crea": r.get("creatinina"), "fcrea": r.get("fecha_creatinina"),
                    "tfg": r.get("tfg"), "estadio": (r.get("estadio_erc") or "SIN ESTADIO")})
@@ -467,7 +478,7 @@ class NotaTecnicaService:
 
     def _catalogo_servicios(self):
         return [dict(r._mapping) for r in self.db.execute(
-            text("SELECT id, patologia, estadio, frec_anual, frec_mensual, tarifa_referencia "
+            text("SELECT id, patologia, estadio, sexo, frec_anual, frec_mensual, tarifa_referencia "
                  "FROM nt_cv_catalogo_servicios WHERE activo = TRUE"))]
 
     def _pob_por_servicio(self, filas, svc) -> int:
@@ -476,7 +487,7 @@ class NotaTecnicaService:
     def _poblar_servicios(self, id_nt, filas, edits: dict | None = None):
         """Inserta las filas de servicios de la NT. Si el formulario envió valores
         editados (población/tarifa por id de catálogo) se guardan esos; si no, se usa
-        la población calculada por COUNTIFS y la tarifa de referencia del catálogo."""
+        la población calculada por COUNTIFS y la tarifa del catálogo por CUPS (VALOR UNITARIO)."""
         edits = edits or {}
         for svc in self._catalogo_servicios():
             ed = edits.get(int(svc["id"]), {})

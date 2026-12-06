@@ -149,23 +149,26 @@ class NotaTecnicaRepository:
                 "INSERT INTO nt_cv_datos_basicos (id_nota_tecnica, id_prestador, numero_contrato) "
                 "VALUES (:id, :pss, :n)"), {"id": id_nt, "pss": pss, "n": numero})
 
-    def set_datos_contrato(self, id_nt: int, numero: str | None, fecha_inicio, fecha_fin) -> None:
-        """Guarda la vigencia del contrato (fecha_inicio / fecha_fin) y, si se indica,
-        el número de contrato. Crea la fila de datos básicos si no existiera."""
+    def set_datos_contrato(self, id_nt: int, numero: str | None, fecha_inicio, fecha_fin,
+                           periodo_meses: int | None = None) -> None:
+        """Guarda la vigencia del contrato (fecha_inicio / fecha_fin), el PERIODO que sale de ella
+        (DATEDIF; si no se indica se conserva el actual) y, si se indica, el número de contrato.
+        Crea la fila de datos básicos si no existiera."""
         existe = self.db.execute(text(
             "SELECT id FROM nt_cv_datos_basicos WHERE id_nota_tecnica = :id"), {"id": id_nt}).first()
-        p = {"id": id_nt, "n": numero, "fi": fecha_inicio, "ff": fecha_fin}
+        p = {"id": id_nt, "n": numero, "fi": fecha_inicio, "ff": fecha_fin, "pm": periodo_meses}
         if existe:
             # COALESCE: sin número nuevo se conserva el que ya tuviera
             self.db.execute(text(
                 "UPDATE nt_cv_datos_basicos SET numero_contrato = COALESCE(:n, numero_contrato), "
-                "fecha_inicio = :fi, fecha_fin = :ff WHERE id_nota_tecnica = :id"), p)
+                "fecha_inicio = :fi, fecha_fin = :ff, periodo_meses = COALESCE(:pm, periodo_meses) "
+                "WHERE id_nota_tecnica = :id"), p)
         else:
             p["pss"] = self.db.execute(text(
                 "SELECT id_prestador FROM notas_tecnicas WHERE id = :id"), {"id": id_nt}).scalar()
             self.db.execute(text(
                 "INSERT INTO nt_cv_datos_basicos (id_nota_tecnica, id_prestador, numero_contrato, "
-                "fecha_inicio, fecha_fin) VALUES (:id, :pss, :n, :fi, :ff)"), p)
+                "fecha_inicio, fecha_fin, periodo_meses) VALUES (:id, :pss, :n, :fi, :ff, COALESCE(:pm, 12))"), p)
 
     def datos_ajuste(self, id_nt: int) -> dict | None:
         """Valores actuales que se ajustan en Concertación (para auditoría)."""

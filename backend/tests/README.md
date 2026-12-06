@@ -20,8 +20,9 @@ Aun así, ejecútelas contra la base de **desarrollo**, nunca contra producción
 
 Necesitan la base de desarrollo configurada en `backend/.env`, con las migraciones aplicadas y
 los datos de ejemplo (prestadores, catálogo de servicios y NT de ejemplo). Las pruebas que
-dependen de datos que no existan (p. ej. una NT «En evaluación» o el archivo de la PLANTILLA 1,
-que no se versiona) se omiten con `SKIPPED` y el motivo.
+dependen de datos que no existan (p. ej. una NT «En evaluación» o los archivos de las PLANTILLAS 2–4,
+que no se versionan) se omiten con `SKIPPED` y el motivo. La PLANTILLA 1 («Plantilla Nota Tecnica 2027
+V2.xlsx») sí se versiona, en su copia LIMPIA (sin pacientes): ver `scripts/limpiar_plantilla_nt.py`.
 
 ## Archivos
 

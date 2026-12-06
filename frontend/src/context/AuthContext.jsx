@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import api from '../api/client';
+import { registrarActividad, guardarMotivoCierre } from '../utils/sesion';
 
 // Pantallas EPS en orden de menú, con el módulo de permisos que las habilita.
 // Se usa para mostrar el menú y para elegir la pantalla de inicio de cada usuario.
@@ -26,9 +27,13 @@ export function AuthProvider({ children }) {
   const [usuario, setUsuario] = useState(null);
   const [cargando, setCargando] = useState(true);
 
-  // Trae el usuario y sus permisos ACTUALES desde el backend
-  const refrescar = useCallback(() => api.get('/auth/me')
-    .then((r) => { if (r.data.success) setUsuario(r.data.data); })
+  // Trae el usuario y sus permisos ACTUALES desde el backend.
+  // sinActividad: es una petición automática (al cargar o al volver a la pestaña), no del usuario,
+  // así que NO reinicia el contador de inactividad.
+  // Solo se aplica si el token sigue guardado: si mientras tanto la sesión se cerró (p. ej. por
+  // inactividad al volver a la pestaña), la respuesta no la «revive».
+  const refrescar = useCallback(() => api.get('/auth/me', { sinActividad: true })
+    .then((r) => { if (r.data.success && localStorage.getItem('sontec_token')) setUsuario(r.data.data); })
     .catch((e) => {
       if (e.response?.status === 401) { localStorage.removeItem('sontec_token'); setUsuario(null); }
     }), []);
@@ -53,11 +58,16 @@ export function AuthProvider({ children }) {
     const { usuario, token, destino } = r.data.data;
     localStorage.setItem('sontec_token', token);
     localStorage.setItem('sontec_user', JSON.stringify(usuario));
+    guardarMotivoCierre(null);
+    registrarActividad(true);        // el contador de inactividad arranca desde el ingreso
     setUsuario(usuario);
     return destino;
   }
 
-  function logout() {
+  // Cierra la sesión local. motivo ('inactividad', 'expirada'…) queda guardado para que las
+  // demás pestañas abiertas también se cierren y muestren el mismo mensaje.
+  function logout(motivo = null) {
+    guardarMotivoCierre(motivo);
     localStorage.removeItem('sontec_token');
     localStorage.removeItem('sontec_user');
     setUsuario(null);

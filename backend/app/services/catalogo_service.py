@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.responses import ErrorNegocio
 from app.repositories.catalogo_repository import CatalogoRepository
 from app.services import auditoria_service
-from app.services.calculo_servicio import (PERIODICIDADES, frecuencias_referencia,
+from app.services.calculo_servicio import (PERIODICIDADES, SEXOS, frecuencias_referencia,
                                            normalizar_periodicidad, periodicidad_valida)
 
 TABLA = {"svc": "nt_cv_catalogo_servicios", "med": "nt_cv_catalogo_medicamentos"}
@@ -50,6 +50,7 @@ class CatalogoService:
         payload = {
             "patologia": d["patologia"], "estadio": d["estadio"],
             "hab": int(d.get("servicios_habilitados", 1)),
+            "sexo": (d.get("sexo") or "AMBOS").strip().upper(),          # columna D (SEXO) de la V2
             "codigo_cups": d["codigo_cups"].strip(), "descripcion": d["descripcion"].strip(),
             # Agrupador: la descripción (lista cerrada) define su código; no se toma el código del formulario
             "agrupador": AGRUPADORES[d["desc_agrupador"].strip()], "desc_agrupador": d["desc_agrupador"].strip(),
@@ -58,6 +59,7 @@ class CatalogoService:
             "tarifa_referencia": int(d["tarifa_referencia"]), "activo": bool(d.get("activo", True)),
         }
         otros: list[int] = []
+        tarifa_cups: list[int] = []
         if id_:
             antes = self.repo.registro(TABLA["svc"], id_)
             if not antes:
@@ -78,11 +80,26 @@ class CatalogoService:
                         despues={**valores, "codigo_cups": antes["codigo_cups"], "desde_id": id_})
         else:
             id_ = self.repo.crear_servicio(payload); antes = None; accion = "CREATE"
+        # Catálogo de TARIFAS POR CUPS: el VALOR UNITARIO (N) es uno solo por código CUPS. La tarifa
+        # guardada se iguala SIEMPRE en todos los registros del CUPS (aunque no se marque el campo),
+        # para que todas las filas de la NT con ese CUPS tengan el mismo valor unitario.
+        previos_tar = {r["id"]: r["tarifa_referencia"] for r in self.repo.servicios_por_cups(payload["codigo_cups"])
+                       if r["id"] != id_ and r["tarifa_referencia"] != payload["tarifa_referencia"]}
+        if previos_tar:
+            tarifa_cups = self.repo.actualizar_por_cups(payload["codigo_cups"], id_,
+                                                       {"tarifa_referencia": payload["tarifa_referencia"]})
+            for i in tarifa_cups:
+                auditoria_service.registrar(
+                    self.db, usuario, TABLA["svc"], i, "UPDATE_CUPS",
+                    antes={"tarifa_referencia": previos_tar.get(i)},
+                    despues={"tarifa_referencia": payload["tarifa_referencia"],
+                             "codigo_cups": payload["codigo_cups"], "desde_id": id_})
+        actualizados = {id_} | set(otros) | set(i for i in tarifa_cups if i in previos_tar)
         auditoria_service.registrar(self.db, usuario, TABLA["svc"], id_, accion,
                                     antes=antes, despues={"codigo_cups": payload["codigo_cups"],
-                                                          "registros_mismo_cups": len(otros)})
+                                                          "registros_mismo_cups": len(actualizados) - 1})
         self.db.commit()
-        return {"id": id_, "codigo_cups": payload["codigo_cups"], "actualizados": 1 + len(otros)}
+        return {"id": id_, "codigo_cups": payload["codigo_cups"], "actualizados": len(actualizados)}
 
     # Campo del formulario → columnas que se igualan en el mismo CUPS
     CAMPOS_CUPS = {
@@ -169,6 +186,8 @@ class CatalogoService:
         if not (d.get("descripcion") or "").strip(): err.append("La descripción es obligatoria.")
         if (d.get("desc_agrupador") or "").strip() not in AGRUPADORES:
             err.append("Agrupador no válido. Use: " + " · ".join(AGRUPADORES) + ".")
+        if (d.get("sexo") or "AMBOS").strip().upper() not in SEXOS:
+            err.append(f"Sexo no válido. Use: {', '.join(SEXOS)}.")
         if not periodicidad_valida(d.get("frec_gpc")):
             err.append(f"Frecuencia GPC no válida. Use: {', '.join(PERIODICIDADES)} o «A LOS n MESES DE …».")
         for campo, entero in (("servicios_habilitados", True), ("tarifa_referencia", True)):

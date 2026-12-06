@@ -4,9 +4,9 @@
     R1, R2 → RURAL      U1, U2 → URBANA
   El filtro «Zona» de Nueva NT RCV envía RURAL / URBANA y aquí se traduce a esos códigos.
 
-· Prestador (prestadores.zona) guarda una de: AMBAS / RURAL / URBANA (por defecto AMBAS).
-  Los valores anteriores ('Rural' / 'Urbano') se normalizan a las nuevas opciones.
-  Nueva NT RCV precarga su filtro «Zona» con la zona del prestador (AMBAS = sin filtro).
+· Prestador (prestadores.zona) guarda una de: TODAS / RURAL / URBANA (por defecto TODAS).
+  Los valores anteriores ('Rural' / 'Urbano' / 'AMBAS') se normalizan a las opciones vigentes.
+  Nueva NT RCV precarga su filtro «Zona» con la zona del prestador (TODAS = sin filtro).
 """
 from app.core.responses import ErrorNegocio
 
@@ -14,10 +14,14 @@ from app.core.responses import ErrorNegocio
 ZONAS_POBLACION = {"RURAL": ("R1", "R2"), "URBANA": ("U1", "U2")}
 
 # Opciones válidas de prestadores.zona
-ZONAS_PRESTADOR = ("AMBAS", "RURAL", "URBANA")
+ZONAS_PRESTADOR = ("TODAS", "RURAL", "URBANA")
+# Opción «todas las zonas» (sin filtro de población). Antes se llamaba AMBAS.
+ZONA_TODAS = "TODAS"
 
-# Valores anteriores / variantes → opción nueva (comparación en mayúsculas, sin espacios)
-_ALIAS = {"RURAL": "RURAL", "URBANA": "URBANA", "URBANO": "URBANA", "AMBAS": "AMBAS", "AMBOS": "AMBAS"}
+# Valores anteriores / variantes → opción vigente (comparación en mayúsculas, sin espacios).
+# AMBAS / AMBOS se aceptan todavía y se guardan como TODAS (registros o pantallas anteriores al cambio).
+_ALIAS = {"RURAL": "RURAL", "URBANA": "URBANA", "URBANO": "URBANA",
+          "TODAS": ZONA_TODAS, "AMBAS": ZONA_TODAS, "AMBOS": ZONA_TODAS}
 
 
 def _limpia(valor) -> str:
@@ -25,10 +29,10 @@ def _limpia(valor) -> str:
 
 
 def codigos_zona_poblacion(valor) -> tuple[str, ...] | None:
-    """RURAL → ('R1','R2') · URBANA → ('U1','U2') · vacío o AMBAS → None (sin filtro).
+    """RURAL → ('R1','R2') · URBANA → ('U1','U2') · vacío o TODAS (o el anterior AMBAS) → None (sin filtro).
     Un valor desconocido es un error 422 (no se ignora en silencio: cambiaría la población)."""
     z = _ALIAS.get(_limpia(valor), _limpia(valor))
-    if not z or z == "AMBAS":
+    if not z or z == ZONA_TODAS:
         return None
     if z not in ZONAS_POBLACION:
         raise ErrorNegocio(f"Zona '{valor}' no válida. Use: RURAL o URBANA.", 422)
@@ -36,11 +40,11 @@ def codigos_zona_poblacion(valor) -> tuple[str, ...] | None:
 
 
 def normalizar_zona_prestador(valor) -> str:
-    """'Rural' → RURAL · 'Urbano' → URBANA · 'Ambas' → AMBAS · vacío → AMBAS (todo prestador tiene
-    zona; AMBAS es el valor por defecto). Otro valor → 422."""
+    """'Rural' → RURAL · 'Urbano' → URBANA · 'Ambas' → TODAS · vacío → TODAS (todo prestador tiene
+    zona; TODAS es el valor por defecto). Otro valor → 422."""
     z = _limpia(valor)
     if not z:
-        return "AMBAS"
+        return ZONA_TODAS
     if z not in _ALIAS:
         raise ErrorNegocio(f"Zona '{valor}' no válida. Use: {', '.join(ZONAS_PRESTADOR)}.", 422)
     return _ALIAS[z]

@@ -67,7 +67,7 @@ class PoblacionRepository:
         if f.get("regimen"):
             cond.append("LOWER(TRIM(regimen)) = LOWER(TRIM(:regimen))"); params["regimen"] = f["regimen"]
         # Filtro por ZONA (Nueva NT RCV): RURAL → R1, R2 · URBANA → U1, U2 (mapeo único en services/zona).
-        # Vacío / AMBAS → sin filtro. (Sin " AND " en la condición: consultar() parte el WHERE por ahí.)
+        # Vacío / TODAS → sin filtro. (Sin " AND " en la condición: consultar() parte el WHERE por ahí.)
         zonas = codigos_zona_poblacion(f.get("zona"))
         if zonas:
             cond.append("UPPER(TRIM(zona)) = ANY(:zonas)"); params["zonas"] = list(zonas)

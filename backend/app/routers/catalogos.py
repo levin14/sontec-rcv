@@ -17,6 +17,7 @@ MOD = "modificar_tecnologias"
 class ServicioIn(BaseModel):
     patologia: str; estadio: str; codigo_cups: str; descripcion: str
     servicios_habilitados: int = 1
+    sexo: str = "AMBOS"                 # columna D (SEXO) de la V2: AMBOS | FEMENINO | MASCULINO
     agrupador: str | None = None; desc_agrupador: str | None = None; frec_gpc: str | None = None
     frec_anual: float = 1.0; frec_mensual: float = 0.083333
     tarifa_referencia: int = 0; activo: bool = True

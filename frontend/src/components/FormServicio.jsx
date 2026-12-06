@@ -1,7 +1,7 @@
 import CampoLectura from './CampoLectura';
-// Cálculo ÚNICO de servicios (fórmulas de la plantilla NT_RCV)
+// Cálculo ÚNICO de servicios (fórmulas de la Plantilla 2027 V2, hoja NT_RCV)
 import {
-  calcularServicio, PERIODICIDADES, ETIQUETA_PERIODICIDAD, esUnicaVez,
+  calcularServicio, PERIODICIDADES, ETIQUETA_PERIODICIDAD, esUnicaVez, SEXOS,
 } from '../utils/calculoServicio';
 
 /* ════════════════════════════════════════════════════════════════════
@@ -14,20 +14,20 @@ import {
 
    Secciones (mismo orden en los dos):
      1. Identificación:      Patología · Estadio · CUPS · (Estado) · Descripción · Agrupador
-     2. Frecuencia y tarifa: Frec. según GPC · Servicios habilitados · Tarifa
-     3. Cálculo según la plantilla: Período · Población · % → Frec. anual (H), Frec. mensual (I),
-        Cumpl. anual (K), Cumpl. mensual (L) y Costo total (N), con calcularServicio.
+     2. Periodicidad y valor:  Periodicidad (J) · Servicios habilitados (C) · Sexo (D) · Valor unitario (N)
+     3. Cálculo según la plantilla V2: Período · Población (I) → Frecuencia de uso (K),
+        Intervenciones anual (L) y mensual (M) y Valor total (O), con calcularServicio.
 
    Props:
      servicio   { patologia, estadio, codigo_cups, descripcion, desc_agrupador, frec_gpc,
-                  servicios_habilitados, tarifa_referencia, activo }
+                  servicios_habilitados, sexo, tarifa_referencia, activo }
      onCampo(k, v)  cambia un campo; sin onCampo todo es solo lectura
      editables      campos que se editan con onCampo (por defecto todos)
      cups           { opciones: [{ id, codigo_cups, descripcion, deshabilitado, nota }], valor, onChange }
                     → el CUPS es un select para ELEGIR un servicio del catálogo (Editar NT)
      mostrarEstado  muestra el campo Estado (Activo / Inactivo) — solo en el catálogo
-     sim            { periodo, poblacion, pct } del bloque de cálculo
-     onSim(fn)      si se indica, Período / Población / % son editables (simulación del catálogo);
+     sim            { periodo, poblacion } del bloque de cálculo
+     onSim(fn)      si se indica, Período / Población son editables (simulación del catálogo);
                     si no, son de solo lectura (en la NT: su período y su Pob.Esp. calculada)
      ayudaPoblacion tooltip / texto de ayuda de la población
    ════════════════════════════════════════════════════════════════════ */
@@ -46,7 +46,7 @@ export const AGRUPADORES = [
   { codigo: '90', nombre: 'LABORATORIO CLÍNICO' },
 ];
 const TODOS = ['patologia', 'estadio', 'codigo_cups', 'activo', 'descripcion', 'desc_agrupador',
-  'frec_gpc', 'servicios_habilitados', 'tarifa_referencia'];
+  'frec_gpc', 'servicios_habilitados', 'sexo', 'tarifa_referencia'];
 
 /** Avisos del formulario: éxito al guardar (DENTRO del formulario, arriba de los campos) y error. */
 export function AvisosForm({ exito, onCerrarExito, error }) {
@@ -62,7 +62,7 @@ export function AvisosForm({ exito, onCerrarExito, error }) {
 
 export default function FormServicio({
   servicio, onCampo = null, editables = TODOS, cups = null, mostrarEstado = true,
-  sim, onSim = null, ayudaPoblacion = 'Población (J)',
+  sim, onSim = null, ayudaPoblacion = 'Población susceptible (I)',
 }) {
   const s = servicio || {};
   const ed = (k) => !!onCampo && editables.includes(k);
@@ -70,8 +70,7 @@ export default function FormServicio({
 
   // Cálculo con la función única (se actualiza al cambiar cualquier entrada)
   const r = calcularServicio({
-    periodo: sim.periodo, periodicidad: s.frec_gpc, poblacion: sim.poblacion,
-    tarifa: s.tarifa_referencia, serviciosHabilitados: s.servicios_habilitados, pctCumplimiento: sim.pct,
+    periodo: sim.periodo, periodicidad: s.frec_gpc, poblacion: sim.poblacion, valorUnitario: s.tarifa_referencia,
   });
   const simEd = !!onSim;
 
@@ -132,71 +131,71 @@ export default function FormServicio({
       </div>
 
       {/* ── 2. Datos del servicio que se GUARDAN (entradas) ── */}
-      <div className="sec-label">Frecuencia y tarifa</div>
+      <div className="sec-label">Periodicidad y valor</div>
       <div className="row g-2">
-        <div className="col-md-4">{ed('frec_gpc')
-          ? <><label className="form-label-xs" htmlFor="svc-gpc">Frec. según GPC (G) *</label>
-              {/* Periodicidad: define la frecuencia anual (PERIODO ÷ meses del ciclo) */}
+        <div className="col-md-3">{ed('frec_gpc')
+          ? <><label className="form-label-xs" htmlFor="svc-gpc">Periodicidad (J) *</label>
+              {/* Periodicidad: define el divisor de la frecuencia de uso (ANUAL 12, SEMESTRAL 6…) */}
               <select id="svc-gpc" className="form-select form-select-sm" value={s.frec_gpc || ''} onChange={set('frec_gpc')}>
                 {!PERIODICIDADES.includes(s.frec_gpc) && !esUnicaVez(s.frec_gpc) && <option value="">— Seleccionar —</option>}
                 {PERIODICIDADES.map(p => <option key={p} value={p}>{ETIQUETA_PERIODICIDAD[p] || p}</option>)}
                 {/* Control de seguimiento del catálogo («A LOS 3 MESES DE LA PRIMERA»…): se conserva
-                    su texto y se calcula como ÚNICA VEZ */}
+                    su texto y se calcula con divisor 12, como en la V2 */}
                 {esUnicaVez(s.frec_gpc) && !PERIODICIDADES.includes(s.frec_gpc) &&
                   <option value={s.frec_gpc}>{s.frec_gpc} (única vez)</option>}
               </select></>
-          : <CampoLectura etiqueta="Frec. según GPC (G)" requerido
+          : <CampoLectura etiqueta="Periodicidad (J)" requerido
                           valor={s.frec_gpc ? (ETIQUETA_PERIODICIDAD[s.frec_gpc] || s.frec_gpc) : ''} />}</div>
-        <div className="col-md-4">{ed('servicios_habilitados')
+        <div className="col-md-3">{ed('servicios_habilitados')
           ? <><label className="form-label-xs" htmlFor="svc-hab">Servicios habilitados (C) *</label>
               <input id="svc-hab" type="number" min={0} step={1} className="form-control form-control-sm"
                      value={s.servicios_habilitados ?? ''} onChange={set('servicios_habilitados')} /></>
           : <CampoLectura etiqueta="Servicios habilitados (C)" requerido valor={s.servicios_habilitados} />}</div>
-        <div className="col-md-4">{ed('tarifa_referencia')
-          ? <><label className="form-label-xs" htmlFor="svc-tarifa">Tarifa de referencia (M) *</label>
+        <div className="col-md-3">{ed('sexo')
+          ? <><label className="form-label-xs" htmlFor="svc-sexo">Sexo (D) *</label>
+              {/* AMBOS cuenta a toda la población; FEMENINO / MASCULINO solo a ese sexo */}
+              <select id="svc-sexo" className="form-select form-select-sm" value={s.sexo || 'AMBOS'} onChange={set('sexo')}>
+                {SEXOS.map(x => <option key={x}>{x}</option>)}</select></>
+          : <CampoLectura etiqueta="Sexo (D)" requerido valor={s.sexo || 'AMBOS'} />}</div>
+        <div className="col-md-3">{ed('tarifa_referencia')
+          ? <><label className="form-label-xs" htmlFor="svc-tarifa">Valor unitario (N) *</label>
               <input id="svc-tarifa" type="number" min={0} className="form-control form-control-sm"
-                     value={s.tarifa_referencia ?? ''} onChange={set('tarifa_referencia')} />
-              <small className="text-muted" style={{ fontSize: '.66rem' }}>{fmtCOP(s.tarifa_referencia)}</small></>
-          : <CampoLectura etiqueta="Tarifa de referencia (M)" requerido
+                     value={s.tarifa_referencia ?? ''} onChange={set('tarifa_referencia')}
+                     title="Tarifa por CUPS: al guardar se aplica a todos los registros con este CUPS" />
+              <small className="text-muted" style={{ fontSize: '.66rem' }}>{fmtCOP(s.tarifa_referencia)} · igual en todo el CUPS</small></>
+          : <CampoLectura etiqueta="Valor unitario (N)" requerido
                           valor={s.tarifa_referencia != null && s.tarifa_referencia !== '' ? fmtCOP(s.tarifa_referencia) : ''} />}</div>
       </div>
 
-      {/* ── 3. Cálculo con las fórmulas de la plantilla (función única calcularServicio) ──
-          En el catálogo, Período, Población y % son de SIMULACIÓN (en cada NT se usan los suyos);
+      {/* ── 3. Cálculo con las fórmulas de la V2 (función única calcularServicio) ──
+          En el catálogo, Período y Población son de SIMULACIÓN (en cada NT se usan los suyos);
           en la NT son los de la NT (solo lectura). Los valores calculados son siempre de solo lectura. */}
-      <div className="sec-label">Cálculo según la plantilla</div>
+      <div className="sec-label">Cálculo según la plantilla V2</div>
       <div className="row g-2 align-items-end">
-        <div className="col-md-4">{simEd
-          ? <><label className="form-label-xs" htmlFor="sim-periodo">Período de la NT (meses)</label>
+        <div className="col-md-6">{simEd
+          ? <><label className="form-label-xs" htmlFor="sim-periodo">Período (meses)</label>
               <select id="sim-periodo" className="form-select form-select-sm" value={sim.periodo}
                       onChange={e => onSim(x => ({ ...x, periodo: Number(e.target.value) }))}>
-                {Array.from({ length: 12 }, (_, i) => i + 1).map(m => <option key={m} value={m}>{m}</option>)}
+                {Array.from({ length: 24 }, (_, i) => i + 1).map(m => <option key={m} value={m}>{m}</option>)}
               </select></>
           : <CampoLectura etiqueta="Período de la NT (meses)" valor={sim.periodo} />}</div>
-        <div className="col-md-4">{simEd
-          ? <><label className="form-label-xs" htmlFor="sim-pob">Población (J)</label>
+        <div className="col-md-6">{simEd
+          ? <><label className="form-label-xs" htmlFor="sim-pob">Población susceptible (I)</label>
               <input id="sim-pob" type="number" min={0} step={1} className="form-control form-control-sm" value={sim.poblacion}
                      onChange={e => onSim(x => ({ ...x, poblacion: e.target.value }))} /></>
-          : <CampoLectura etiqueta="Pob. esperada (J)" valor={sim.poblacion} vacio="Elija el servicio…"
+          : <CampoLectura etiqueta="Población susceptible (I)" valor={sim.poblacion} vacio="Elija el servicio…"
                           title={ayudaPoblacion} />}</div>
-        <div className="col-md-4">{simEd
-          ? <><label className="form-label-xs" htmlFor="sim-pct">% cumplimiento anual</label>
-              <input id="sim-pct" type="number" min={0} max={100} step="any" className="form-control form-control-sm" value={sim.pct}
-                     onChange={e => onSim(x => ({ ...x, pct: e.target.value }))} /></>
-          : <CampoLectura etiqueta="% cumplimiento anual" valor={sim.pct} />}</div>
       </div>
       <div className="row g-2 mt-1">
-        <div className="col-6 col-md-2"><CampoLectura etiqueta="Frec. anual (H)" valor={fmtFrec(r.frec_anual)}
-          title="PERIODO ÷ meses del ciclo (ANUAL = 1)" /></div>
-        <div className="col-6 col-md-2"><CampoLectura etiqueta="Frec. mensual (I)" valor={fmtFrec(r.frec_mensual)}
-          title="Frec. anual ÷ PERIODO" /></div>
-        <div className="col-6 col-md-2"><CampoLectura etiqueta="Cumpl. anual (K)" valor={fmtFrec(r.cumplimiento_anual)}
-          title="Población × Frec. anual × %" /></div>
-        <div className="col-6 col-md-2"><CampoLectura etiqueta="Cumpl. mensual (L)" valor={fmtFrec(r.cumplimiento_mensual)}
-          title="Población × Frec. mensual" /></div>
-        {/* N = M × L × C, igual que el Excel; es lo que suma al valor de la NT */}
-        <div className="col-12 col-md-4"><CampoLectura etiqueta="Costo total (N)" valor={fmtCOP(r.costo_total)}
-          title="Tarifa × Cumpl. mensual × Servicios habilitados (Excel =M*L*C)" /></div>
+        <div className="col-6 col-md-2"><CampoLectura etiqueta="Frec. de uso (K)" valor={fmtFrec(r.frecuencia_uso)}
+          title="MIN(Período; REDONDEAR.MAS(Período ÷ divisor)) · divisor: MENSUAL 1, TRIMESTRAL 3, SEMESTRAL 6, ANUAL 12, BIENAL 24" /></div>
+        <div className="col-6 col-md-3"><CampoLectura etiqueta="Interv. anual (L)" valor={fmtFrec(r.intervenciones_anual)}
+          title="Frecuencia de uso × Población (K × I)" /></div>
+        <div className="col-6 col-md-3"><CampoLectura etiqueta="Interv. mensual (M)" valor={fmtFrec(r.intervenciones_mensual)}
+          title="Intervenciones anual ÷ Período (L / P)" /></div>
+        {/* O = N × L, igual que la V2; es lo que suma al valor de la NT */}
+        <div className="col-6 col-md-4"><CampoLectura etiqueta="Valor total (O)" valor={fmtCOP(r.valor_total)}
+          title="Valor unitario × Intervenciones anual (V2 =N*L)" /></div>
       </div>
     </>
   );

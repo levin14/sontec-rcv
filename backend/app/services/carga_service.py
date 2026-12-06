@@ -62,9 +62,15 @@ MAX_SIRIS = 15
 GENERO_VALIDOS = {"F", "M"}
 ZONA_VALIDOS = {"R1", "R2", "U1", "U2"}
 REGIMEN_CANON = {"subsidiado": "Subsidiado", "contributivo": "Contributivo"}
+# Tipo de población (DRESCPOBLAC en susceptible, TIPO DE POBLACION en objeto): solo estos 2 valores.
+# «No indígena» reemplaza al anterior «Otro grupo poblacional» (es el texto que cuenta la hoja NT_RCV
+# de la Plantilla 2027 V2: CONTAR.SI(…; "No indígena")).
+TIPO_POB_INDIGENA = "Comunidades indígenas"
+TIPO_POB_NO_INDIGENA = "No indígena"
+MSG_TIPO_POBLACION = f'Valor no permitido (solo "{TIPO_POB_INDIGENA}" o "{TIPO_POB_NO_INDIGENA}").'
 DRESCPOBLAC_CANON = {
-    "comunidades indígenas": "Comunidades indígenas",
-    "otro grupo poblacional": "Otro grupo poblacional",
+    TIPO_POB_INDIGENA.lower(): TIPO_POB_INDIGENA,
+    TIPO_POB_NO_INDIGENA.lower(): TIPO_POB_NO_INDIGENA,
 }
 # PATOLOGIA: valores permitidos HTA, DM, MIXTO (se guarda 'MIXTO').
 PATOLOGIA_CANON = {"HTA": "HTA", "DM": "DM", "MIXTO": "MIXTO"}
@@ -168,7 +174,7 @@ ETIQUETA_BASENT = {
     "desc_tipo_poblacion": "DRESCPOBLAC", "zona": "ZONA", "regimen": "REGIMEN",
     "patologia": "PATOLOGIA", "estadio_erc": "EstadiodeERC", "nit_prestador": "NIT",
     "cod_habilitacion": "CODHABILITA", "razon_social": "RAZONSOCIAL",
-    "departamento": "Departamento", "municipio": "Municipio",
+    "departamento": "Departamento", "municipio": "Municipio", "direccion": "DIRECCION",
     "ModalidadPago": "ModalidadPago",
     "tipo_id": "TIPO", "nombre_completo": "NOMBRE COMPLETO", "estado": "ESTADO",
     "tipo_poblacion": "TIPO POBLACION", "codigoSiris": "CODIGO SIRIS",
@@ -177,7 +183,7 @@ ETIQUETA_BASENT = {
 # Campos OBLIGATORIOS de población susceptible (en el orden del archivo). Si alguno viene vacío
 # (celda vacía, nula, solo espacios o un valor "basura" de SENTINELAS como NULL, N/A o "-")
 # se reporta «Campo obligatorio vacío.» y no se carga nada.
-# Opcionales: telefono, creatinina, fecha_creatinina, tfg, edad y curso_vida (edad y curso de
+# Opcionales: telefono, direccion, creatinina, fecha_creatinina, tfg, edad y curso_vida (edad y curso de
 # vida se calculan desde la fecha de nacimiento cuando vienen vacíos).
 SUS_OBLIGATORIOS = [
     "tipo_id", "identificacion", "nombre_completo", "fecha_nacimiento", "genero", "estado",
@@ -185,6 +191,19 @@ SUS_OBLIGATORIOS = [
     "nit_prestador", "cod_habilitacion", "razon_social", "patologia", "estadio_erc",
     "codigoSiris", "ModalidadPago",
 ]
+# Fórmulas de la plantilla_susceptible.xlsx (solo susceptible, en las 5 primeras filas de datos):
+# EDAD = años cumplidos desde la fecha de nacimiento y CURSO DE VIDA según la EDAD. Se escriben en
+# la sintaxis interna de Excel (inglés, separador «,»): Excel en español las muestra como
+# =SIFECHA(D2;HOY();"y") y =SI(E2<>"";SI(E2<=5;…);""). {fnac} y {edad} son las celdas de la fila.
+SUS_FILAS_FORMULA = 5
+SUS_FORMULA_EDAD = '=DATEDIF({fnac},TODAY(),"y")'
+SUS_FORMULA_CURSO_VIDA = (
+    '=IF({edad}<>"",IF({edad}<=5,"Primera infancia: 0–5 años",IF({edad}<=11,"Infancia: 6–11 años",'
+    'IF({edad}<=17,"Adolescencia: 12–17 años",IF({edad}<=26,"Juventud: 18–26 años",'
+    'IF({edad}<=59,"Adultez: 27–59 años","VEJEZ : 60 años y más"))))),"")')
+# Columnas que en la plantilla traen fórmula: una fila con valor SOLO en ellas (las fórmulas de
+# una fila sin diligenciar: SIFECHA de una fecha vacía da 126 y «VEJEZ…») se trata como vacía.
+SUS_CALCULADAS = {"edad", "curso_vida"}
 # Caracteres invisibles que Excel puede dejar en una celda «vacía» (espacio de ancho cero, BOM…)
 _INVISIBLES = dict.fromkeys(map(ord, "​‌‍⁠﻿"), None)
 
@@ -225,7 +244,7 @@ OBJ_MAXLEN = {"codigoSiris": 15, "tipo_id": 5, "identificacion": 25, "nombre_com
 # Listas cerradas: coincidencia EXACTA (con trim; respeta mayúsculas y tildes)
 OBJ_SEXO = {"F", "M"}
 OBJ_AREA = {"R1", "R2", "U1", "U2"}
-OBJ_TIPO_POBLACION = {"Comunidades indígenas", "Otro grupo poblacional"}
+OBJ_TIPO_POBLACION = {TIPO_POB_INDIGENA, TIPO_POB_NO_INDIGENA}
 OBJ_REGIMEN = {"S": "Subsidiado", "C": "Contributivo"}   # el archivo trae S/C; se guarda el nombre completo
 OBJ_FECHA_RE = re.compile(r"(\d{2})/(\d{2})/(\d{4})")    # dd/mm/aaaa
 
@@ -266,6 +285,17 @@ class CargaService:
             celda.font = Font(bold=True)
             celda.fill = relleno
             ws.column_dimensions[celda.column_letter].width = 20
+        # Solo susceptible: EDAD y CURSO DE VIDA con fórmula en las 5 primeras filas de datos
+        # (se ubican por nombre de columna, no por letra fija)
+        if tipo == "susceptible":
+            from openpyxl.utils import get_column_letter
+            col_fnac = get_column_letter(SUS_IDX["fecha_nacimiento"] + 1)
+            col_edad = get_column_letter(SUS_IDX["edad"] + 1)
+            col_cv = get_column_letter(SUS_IDX["curso_vida"] + 1)
+            for fila in range(2, 2 + SUS_FILAS_FORMULA):
+                ws[f"{col_edad}{fila}"] = SUS_FORMULA_EDAD.format(fnac=f"{col_fnac}{fila}")
+                ws[f"{col_cv}{fila}"] = SUS_FORMULA_CURSO_VIDA.format(edad=f"{col_edad}{fila}")
+            ws.column_dimensions[col_cv].width = 28
         ws.freeze_panes = "A2"
         buf = io.BytesIO()
         wb.save(buf)
@@ -401,10 +431,10 @@ class CargaService:
                 err(nfila, "genero", raw("genero", fila), "Valor no permitido (solo F o M).")
 
             # DRESCPOBLAC
-            dp = self._txt(raw("desc_tipo_poblacion", fila)).lower()
+            dp = self._t(raw("desc_tipo_poblacion", fila)).lower()   # NFC: tilde compuesta o combinada
             if "desc_tipo_poblacion" not in vacios and dp not in DRESCPOBLAC_CANON:
                 err(nfila, "desc_tipo_poblacion", raw("desc_tipo_poblacion", fila),
-                    'Valor no permitido (solo "Comunidades indígenas" u "Otro grupo poblacional").')
+                    MSG_TIPO_POBLACION)
 
             # ZONA ∈ {R1,R2,U1,U2}
             z = self._txt(raw("zona", fila)).upper()
@@ -754,8 +784,11 @@ class CargaService:
         if self._fila_vacia(encabezados):
             return [], [], "El archivo está vacío (no tiene encabezados ni datos)."
         datos, cada = [], _cada(total_hoja)
+        # Susceptible: las columnas con fórmula de la plantilla (EDAD, CURSO DE VIDA) no cuentan para
+        # decidir si la fila está vacía; así las filas con fórmula que no se diligenciaron se descartan
+        ignorar = {SUS_IDX[c] for c in SUS_CALCULADAS} if tipo == "susceptible" else set()
         for n, f in enumerate(filas, start=2):
-            if not self._fila_vacia(f):
+            if not self._fila_vacia([v for i, v in enumerate(f) if i not in ignorar]):
                 datos.append(f)
             if total_hoja and n % cada == 0:
                 yield _progreso("estructura", n, total_hoja,
@@ -903,7 +936,7 @@ class CargaService:
                 err("zona", t["zona"], "Valor no permitido (solo R1, R2, U1 o U2).")
             if t["tipo_poblacion"] and t["tipo_poblacion"] not in OBJ_TIPO_POBLACION:
                 err("tipo_poblacion", t["tipo_poblacion"],
-                    'Valor no permitido (solo "Comunidades indígenas" u "Otro grupo poblacional").')
+                    MSG_TIPO_POBLACION)
             if t["regimen"] and t["regimen"] not in OBJ_REGIMEN:
                 err("regimen", t["regimen"], "Valor no permitido (solo S o C).")
 
@@ -1080,7 +1113,7 @@ class CargaService:
             # El archivo trae S / C (validado antes); se guarda el nombre completo
             return OBJ_REGIMEN.get(s.strip(), REGIMEN_CANON.get(s.strip().lower(), s))
         if col == "desc_tipo_poblacion":
-            return DRESCPOBLAC_CANON.get(s.strip().lower(), s)
+            return DRESCPOBLAC_CANON.get(unicodedata.normalize("NFC", s).lower(), s)
         if col == "ModalidadPago":
             return MODALIDAD_CANON.get(s.strip().lower(), s)   # 'Cápita' / 'PGP'
         if col == "genero":
