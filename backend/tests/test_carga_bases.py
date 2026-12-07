@@ -280,6 +280,49 @@ def _plantilla(client, h_admin, tipo):
     return load_workbook(io.BytesIO(r.content)).active
 
 
+ESTRUCTURA_OFICIAL_SUS = [
+    "tipo_id", "identificacion", "nombre_completo", "fecha_nacimiento", "edad", "curso_vida", "genero",
+    "estado", "desc_tipo_poblacion", "departamento", "municipio", "direccion", "zona", "telefono", "regimen",
+    "nit_prestador", "cod_habilitacion", "razon_social", "patologia", "creatinina", "fecha_creatinina", "tfg",
+    "estadio_erc", "codigoSiris", "ModalidadPago",
+]
+
+
+def test_plantilla_susceptible_estructura_oficial_25_columnas_sin_tipo_poblacion(client, h_admin):
+    ws = _plantilla(client, h_admin, "susceptible")
+    assert ws.title == "POB_SUSCEPTIBLE"
+    enc = [c.value for c in ws[1]]
+    assert enc == ESTRUCTURA_OFICIAL_SUS and len(enc) == 25 and "tipo_poblacion" not in enc
+    # El endpoint de columnas y la validación esperan la misma estructura
+    r = client.get("/api/admin/cargas/plantilla-columnas", params={"tipo": "susceptible"}, headers=h_admin)
+    assert assert_estandar(r, 200)["data"]["columnas"] == ESTRUCTURA_OFICIAL_SUS
+    assert cs.CargaService._esperados("susceptible") == ESTRUCTURA_OFICIAL_SUS
+
+
+def test_susceptible_archivo_con_tipo_poblacion_falla_en_paso_1(client, h_admin, pss):
+    """Un archivo con la estructura anterior (26 columnas, con tipo_poblacion) ya no se acepta."""
+    viejo = H_SUS[:8] + ["tipo_poblacion"] + H_SUS[8:]
+    fila = fila_susceptible(pss, tipo_poblacion="1")
+    data, err = _errores(subir_carga(client, h_admin, "susceptible", excel(viejo, [[fila.get(h) for h in viejo]])))
+    assert data["cargado"] is False and data["paso_fallido"] == 1, data
+    assert any(m.startswith("Columna no permitida") or m.startswith("Orden incorrecto") for _, m in err), err
+
+
+def test_susceptible_lee_la_hoja_pob_susceptible_aunque_no_sea_la_activa(client, db, h_admin, pss):
+    from openpyxl import Workbook
+    import io
+    wb = Workbook()
+    wb.active.title = "INSTRUCCIONES"
+    ws = wb.create_sheet("POB_SUSCEPTIBLE")
+    ws.append(H_SUS)
+    f = fila_susceptible(pss, identificacion="QAHOJA")
+    ws.append([f.get(h) for h in H_SUS])
+    buf = io.BytesIO()
+    wb.save(buf)
+    data, err = _errores(subir_carga(client, h_admin, "susceptible", buf.getvalue()))
+    assert data["cargado"] is True and data["filas_ok"] == 1, err
+
+
 def test_plantilla_susceptible_direccion_junto_a_municipio_y_formulas_en_5_filas(client, h_admin):
     ws = _plantilla(client, h_admin, "susceptible")
     enc = [c.value for c in ws[1]]
@@ -325,41 +368,68 @@ def test_susceptible_direccion_mas_larga_que_la_columna(client, h_admin, pss):
     assert ("DIRECCION", "Supera la longitud máxima de la columna (250 caracteres).") in err, err
 
 
-# ───────────────────── Tipo de población: «No indígena» (antes «Otro grupo poblacional») ─────────────────────
-MSG_TIPO = 'Valor no permitido (solo "Comunidades indígenas" o "No indígena").'
+# ───────────────────── Tipo de población ─────────────────────
+# Las dos bases: solo «Indígena» / «No indígena» (antes «Comunidades indígenas» / «Otro grupo poblacional»)
+MSG_TIPO = 'Valor no permitido (solo "Indígena" o "No indígena").'
+NO_INDIGENA_NFD = "No indígena"          # tilde combinada (NFD)
+
+
+def _msg_desc(fila, valor):
+    """Mensaje de la validación de desc_tipo_poblacion (población susceptible)."""
+    return (f"Valor no permitido en desc_tipo_poblacion (fila {fila}): '{valor}'. "
+            "Solo se permite 'Indígena' o 'No indígena'.")
 
 
 @pytest.mark.parametrize("valor, guardado", [
-    ("No indígena", "No indígena"), ("  no INDÍGENA ", "No indígena"),
-    ("No indígena", "No indígena"),                # tilde combinada (NFD) → misma opción
-    ("Comunidades indígenas", "Comunidades indígenas"),
+    ("No indígena", "No indígena"), ("  no INDÍGENA ", "No indígena"), ("NO INDIGENA", "No indígena"),
+    (NO_INDIGENA_NFD, "No indígena"),
+    ("Indígena", "Indígena"), ("indigena", "Indígena"), (" INDÍGENA  ", "Indígena"),
 ])
-def test_susceptible_tipo_poblacion_no_indigena(client, db, h_admin, pss, valor, guardado):
+def test_susceptible_desc_tipo_poblacion_permitidos(client, db, h_admin, pss, valor, guardado):
     data, err = _errores(subir_carga(client, h_admin, "susceptible",
                                      _sus([fila_susceptible(pss, identificacion="QATP1", desc_tipo_poblacion=valor)])))
     assert data["cargado"] is True, err
-    assert db.execute(text("SELECT desc_tipo_poblacion FROM base_pob_suceptible WHERE id_carga = :c"),
-                      {"c": data["id_carga"]}).scalar() == guardado
+    fila = db.execute(text("SELECT desc_tipo_poblacion, tipo_poblacion FROM base_pob_suceptible WHERE id_carga = :c"),
+                      {"c": data["id_carga"]}).first()
+    assert tuple(fila) == (guardado, None)         # tipo_poblacion ya no viene en la plantilla
 
 
-def test_susceptible_rechaza_otro_grupo_poblacional(client, h_admin, pss):
+@pytest.mark.parametrize("valor, mostrado", [
+    ("Otro grupo poblacional", "Otro grupo poblacional"), ("Comunidades indígenas", "Comunidades indígenas"),
+    ("No-indígena", "No-indígena"), ("Indigenas", "Indigenas"), ("NULL", "NULL"), (None, ""), ("   ", "   "),
+])
+def test_susceptible_desc_tipo_poblacion_no_permitido(client, db, h_admin, pss, valor, mostrado):
+    antes = db.execute(text("SELECT COUNT(*) FROM base_pob_suceptible")).scalar()
     data, err = _errores(subir_carga(client, h_admin, "susceptible",
-                                     _sus([fila_susceptible(pss, desc_tipo_poblacion="Otro grupo poblacional")])))
-    assert data["cargado"] is False and ("DRESCPOBLAC", MSG_TIPO) in err, err
+                                     _sus([fila_susceptible(pss, identificacion="QATP0"),
+                                           fila_susceptible(pss, identificacion="QATP2", desc_tipo_poblacion=valor)])))
+    assert data["cargado"] is False and data["paso_fallido"] == 2, data
+    # Un solo error (no se duplica como «Campo obligatorio vacío.»), en la fila 3, con el valor hallado
+    assert err == {("desc_tipo_poblacion", _msg_desc(3, mostrado))}, err
+    assert db.execute(text("SELECT COUNT(*) FROM base_pob_suceptible")).scalar() == antes
 
 
-def test_objeto_rechaza_otro_grupo_poblacional(client, h_admin, pss):
-    data, err = _errores(subir_carga(client, h_admin, "objeto",
-                                     _obj([_fila_obj(pss, tipo_poblacion="Otro grupo poblacional")])))
+@pytest.mark.parametrize("valor", ["Otro grupo poblacional", "Comunidades indígenas"])
+def test_objeto_rechaza_valores_anteriores(client, h_admin, pss, valor):
+    data, err = _errores(subir_carga(client, h_admin, "objeto", _obj([_fila_obj(pss, tipo_poblacion=valor)])))
     assert data["cargado"] is False and ("TIPO DE POBLACION", MSG_TIPO) in err, err
+
+
+@pytest.mark.parametrize("valor", ["Indígena", " No indígena "])
+def test_objeto_acepta_indigena_y_no_indigena(client, db, h_admin, pss, valor):
+    data, err = _errores(subir_carga(client, h_admin, "objeto",
+                                     _obj([_fila_obj(pss, identificacion="QAOBJTP", tipo_poblacion=valor)])))
+    assert data["cargado"] is True, err
+    assert db.execute(text("SELECT tipo_poblacion FROM base_pob_objeto WHERE id_carga = :c"),
+                      {"c": data["id_carga"]}).scalar() == valor.strip()
 
 
 def test_nt_cuenta_no_indigena_aparte_de_indigena():
     """«No indígena» contiene «indígena»: no debe contarse como indígena en el Tipo de Población de la NT."""
     from app.services.nota_tecnica_service import NotaTecnicaService
     filas = [{"desc_tipo_poblacion": v} for v in
-             ("Comunidades indígenas", "No indígena", "NO INDIGENA", "No indígena", "Otro grupo poblacional")]
-    assert NotaTecnicaService(None)._agregados(filas)["tipo"] == {"indigena": 1, "otro_grupo": 4}
+             ("Comunidades indígenas", "Indígena", "No indígena", "NO INDIGENA", "No indígena", "Otro grupo poblacional")]
+    assert NotaTecnicaService(None)._agregados(filas)["tipo"] == {"indigena": 2, "otro_grupo": 4}
 
 
 # ───────────────────── Catálogo geo ampliado (departamentos y municipios agregados) ─────────────────────

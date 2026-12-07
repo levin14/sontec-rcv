@@ -63,8 +63,8 @@ class NtCvDatosBasicos(Base):
     pob_u2_centro = Column(Integer, default=0)
     pob_r1_rural = Column(Integer, default=0)
     pob_r2_disperso = Column(Integer, default=0)
-    # Tipo de población: Comunidades indígenas / No indígena (pob_otro_grupo cuenta «No indígena», antes
-    # «Otro grupo poblacional»; se conserva el nombre de la columna)
+    # Tipo de población: Indígena (antes «Comunidades indígenas») / No indígena (pob_otro_grupo cuenta
+    # «No indígena», antes «Otro grupo poblacional»; se conserva el nombre de la columna)
     pob_indigena = Column(Integer, default=0)
     pob_otro_grupo = Column(Integer, default=0)
 

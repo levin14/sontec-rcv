@@ -87,7 +87,8 @@ class NotaTecnicaService:
         cv = {g: {"total": 0, "dm": 0, "hta": 0, "mixtos": 0} for g in GRUPOS}
         est = {p: {"i": 0, "ii": 0, "3a": 0, "3b": 0, "iv": 0, "v": 0, "se": 0} for p in PATOLOGIAS}
         geo = {"u1": 0, "u2": 0, "r1": 0, "r2": 0}
-        # Tipo de población: solo "Comunidades indígenas" (indigena) o "No indígena" (otro_grupo)
+        # Tipo de población: solo "Indígena" (indigena) o "No indígena" (otro_grupo); el anterior
+        # "Comunidades indígenas" también cuenta como indígena
         tipo = {"indigena": 0, "otro_grupo": 0}
         estudiada = 0
 

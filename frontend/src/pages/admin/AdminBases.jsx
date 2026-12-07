@@ -122,11 +122,16 @@ export default function AdminBases() {
           sin modificar los encabezados (mismas columnas y mismo orden). Al pulsar <strong>Cargar</strong> el archivo
           se valida en 3 pasos —estructura, datos y cruce con la base de datos— y solo si los 3 pasan se cargan
           los registros; si hay un error, no se carga ninguno.
+          {/* Reglas propias de la población susceptible (estructura oficial de 25 columnas) */}
+          {tipo === 'susceptible' && (
+            <> Población susceptible: hoja <strong>POB_SUSCEPTIBLE</strong> con las 25 columnas en el orden de la
+              plantilla; en <code>desc_tipo_poblacion</code> solo se permite <strong>Indígena</strong> o{' '}
+              <strong>No indígena</strong>.</>)}
           {/* Reglas propias de la población objeto (validación estricta en el backend) */}
           {tipo === 'objeto' && (
             <> Población objeto: hoja <strong>BASE POBLACÓN OBJETO</strong> con las 18 columnas en el orden de la
               plantilla; fecha de nacimiento en formato <code>dd/mm/aaaa</code>; sexo F/M; área R1, R2, U1 o U2;
-              régimen S o C; el prestador (código, NIT e IPS) debe estar registrado. Si hay un solo error, no se
+              tipo de población <strong>Indígena</strong> o <strong>No indígena</strong>; régimen S o C; el prestador (código, NIT e IPS) debe estar registrado. Si hay un solo error, no se
               carga ningún registro.</>)}
         </div>
 

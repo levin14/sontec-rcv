@@ -58,19 +58,33 @@ MAX_SIRIS = 15
 
 # ─────────── Dominios de lista cerrada para la validación estricta ───────────
 # Para texto se compara con TRIM y sin distinguir mayúsculas; luego se guarda la
-# forma canónica. Los acentos SÍ importan (DRESCPOBLAC).
+# forma canónica. (desc_tipo_poblacion tampoco distingue tildes; ver _clave_tipo_pob.)
 GENERO_VALIDOS = {"F", "M"}
 ZONA_VALIDOS = {"R1", "R2", "U1", "U2"}
 REGIMEN_CANON = {"subsidiado": "Subsidiado", "contributivo": "Contributivo"}
-# Tipo de población (DRESCPOBLAC en susceptible, TIPO DE POBLACION en objeto): solo estos 2 valores.
-# «No indígena» reemplaza al anterior «Otro grupo poblacional» (es el texto que cuenta la hoja NT_RCV
-# de la Plantilla 2027 V2: CONTAR.SI(…; "No indígena")).
-TIPO_POB_INDIGENA = "Comunidades indígenas"
+# Tipo de población: solo «Indígena» o «No indígena», en las dos bases (son los textos que cuenta la
+# hoja NT_RCV de la Plantilla 2027 V2: CONTAR.SI(…; "indígena") y CONTAR.SI(…; "No indígena")).
+# «Indígena» reemplaza al anterior «Comunidades indígenas» y «No indígena» a «Otro grupo poblacional».
+TIPO_POB_INDIGENA = "Indígena"
 TIPO_POB_NO_INDIGENA = "No indígena"
+# Población OBJETO (columna TIPO DE POBLACION): coincidencia exacta (con trim), como sus demás listas
 MSG_TIPO_POBLACION = f'Valor no permitido (solo "{TIPO_POB_INDIGENA}" o "{TIPO_POB_NO_INDIGENA}").'
-DRESCPOBLAC_CANON = {
-    TIPO_POB_INDIGENA.lower(): TIPO_POB_INDIGENA,
-    TIPO_POB_NO_INDIGENA.lower(): TIPO_POB_NO_INDIGENA,
+# Población SUSCEPTIBLE (desc_tipo_poblacion, plantilla oficial de 25 columnas): se compara con trim,
+# sin distinguir mayúsculas ni tildes, y se guarda EXACTAMENTE la forma canónica (con su tilde).
+SUS_DESC_INDIGENA = TIPO_POB_INDIGENA
+SUS_DESC_NO_INDIGENA = TIPO_POB_NO_INDIGENA
+
+
+def _clave_tipo_pob(valor: str) -> str:
+    """Clave de comparación del tipo de población: sin espacios en los extremos, en minúsculas y
+    sin tildes («  NO INDÍGENA » → «no indigena»). No corrige otras variantes (guiones, letras…)."""
+    s = unicodedata.normalize("NFD", (valor or "").strip().lower())
+    return "".join(c for c in s if unicodedata.category(c) != "Mn")
+
+
+DESC_TIPO_POB_CANON = {
+    _clave_tipo_pob(SUS_DESC_INDIGENA): SUS_DESC_INDIGENA,
+    _clave_tipo_pob(SUS_DESC_NO_INDIGENA): SUS_DESC_NO_INDIGENA,
 }
 # PATOLOGIA: valores permitidos HTA, DM, MIXTO (se guarda 'MIXTO').
 PATOLOGIA_CANON = {"HTA": "HTA", "DM": "DM", "MIXTO": "MIXTO"}
@@ -97,16 +111,27 @@ def _cols_tabla(modelo) -> list[str]:
     return [c.name for c in modelo.__table__.columns if c.name not in COLS_EXCLUIR_PLANTILLA]
 
 
+# POBLACIÓN SUSCEPTIBLE: estructura OFICIAL de plantilla_susceptible.xlsx (hoja POB_SUSCEPTIBLE):
+# EXACTAMENTE estas 25 columnas, en este orden. Son nombres reales de base_pob_suceptible; la columna
+# tipo_poblacion sigue en la tabla pero ya NO va en la plantilla ni se exige al cargar (queda NULL).
+SUS_HOJA = "POB_SUSCEPTIBLE"
+SUS_COLUMNAS = [
+    "tipo_id", "identificacion", "nombre_completo", "fecha_nacimiento", "edad", "curso_vida",
+    "genero", "estado", "desc_tipo_poblacion", "departamento", "municipio", "direccion", "zona",
+    "telefono", "regimen", "nit_prestador", "cod_habilitacion", "razon_social", "patologia",
+    "creatinina", "fecha_creatinina", "tfg", "estadio_erc", "codigoSiris", "ModalidadPago",
+]
+# Toda columna de la plantilla debe existir en la tabla (si no, la inserción fallaría)
+assert set(SUS_COLUMNAS) <= set(_cols_tabla(BasePobSusceptible)), "Columna de la plantilla susceptible fuera de la tabla"
+
 PLANTILLA_HEADERS = {
-    "susceptible": _cols_tabla(BasePobSusceptible),
+    "susceptible": SUS_COLUMNAS,
     "objeto": _cols_tabla(BasePobObjeto),
 }
 
 TIPOS_BASE = ("susceptible", "objeto")
 
-# POBLACIÓN SUSCEPTIBLE: columnas EXACTAS del archivo (las de la plantilla, en su orden) y la
-# posición de cada una (la estructura es fija, así que la posición identifica la columna).
-SUS_COLUMNAS = PLANTILLA_HEADERS["susceptible"]
+# Posición de cada columna en el archivo (la estructura es fija, así que la posición identifica la columna)
 SUS_IDX = {c: i for i, c in enumerate(SUS_COLUMNAS)}
 # Longitud máxima de las columnas de texto de base_pob_suceptible (se lee del modelo). Se excluyen
 # las de lista cerrada (su regla ya limita el valor) y codigoSiris (se recorta, como antes).
@@ -171,13 +196,13 @@ def _estado_pasos(paso_fallido: int | None, total_errores: int = 0) -> list[dict
 ETIQUETA_BASENT = {
     "identificacion": "IDENTIFICACION", "fecha_nacimiento": "FNACIMIENTO",
     "fecha_creatinina": "FechaCreatinina", "genero": "GENERO",
-    "desc_tipo_poblacion": "DRESCPOBLAC", "zona": "ZONA", "regimen": "REGIMEN",
+    "desc_tipo_poblacion": "desc_tipo_poblacion", "zona": "ZONA", "regimen": "REGIMEN",
     "patologia": "PATOLOGIA", "estadio_erc": "EstadiodeERC", "nit_prestador": "NIT",
     "cod_habilitacion": "CODHABILITA", "razon_social": "RAZONSOCIAL",
     "departamento": "Departamento", "municipio": "Municipio", "direccion": "DIRECCION",
     "ModalidadPago": "ModalidadPago",
     "tipo_id": "TIPO", "nombre_completo": "NOMBRE COMPLETO", "estado": "ESTADO",
-    "tipo_poblacion": "TIPO POBLACION", "codigoSiris": "CODIGO SIRIS",
+    "codigoSiris": "CODIGO SIRIS",
 }
 
 # Campos OBLIGATORIOS de población susceptible (en el orden del archivo). Si alguno viene vacío
@@ -185,9 +210,11 @@ ETIQUETA_BASENT = {
 # se reporta «Campo obligatorio vacío.» y no se carga nada.
 # Opcionales: telefono, direccion, creatinina, fecha_creatinina, tfg, edad y curso_vida (edad y curso de
 # vida se calculan desde la fecha de nacimiento cuando vienen vacíos).
+# desc_tipo_poblacion también es obligatoria, pero tiene su propia regla (vacío u otro valor →
+# «Valor no permitido en desc_tipo_poblacion…»), así que no se lista aquí para no reportarla dos veces.
 SUS_OBLIGATORIOS = [
     "tipo_id", "identificacion", "nombre_completo", "fecha_nacimiento", "genero", "estado",
-    "tipo_poblacion", "desc_tipo_poblacion", "departamento", "municipio", "zona", "regimen",
+    "departamento", "municipio", "zona", "regimen",
     "nit_prestador", "cod_habilitacion", "razon_social", "patologia", "estadio_erc",
     "codigoSiris", "ModalidadPago",
 ]
@@ -275,8 +302,9 @@ class CargaService:
         wb = Workbook()
         ws = wb.active
         # Población objeto: hoja y 18 encabezados exactos que exige la validación
-        ws.title = "POB_SUSCEPTIBLE" if tipo == "susceptible" else OBJ_HOJA
-        encabezados = PLANTILLA_HEADERS[tipo] if tipo == "susceptible" else OBJ_ENCABEZADOS
+        # Población susceptible: hoja POB_SUSCEPTIBLE con las 25 columnas oficiales (sin tipo_poblacion)
+        ws.title = SUS_HOJA if tipo == "susceptible" else OBJ_HOJA
+        encabezados = SUS_COLUMNAS if tipo == "susceptible" else OBJ_ENCABEZADOS
         ws.append(encabezados)
         # Estilo del encabezado (gris + negrita) y ancho de columnas
         relleno = PatternFill("solid", fgColor="E6E6E6")
@@ -430,11 +458,14 @@ class CargaService:
             if "genero" not in vacios and g not in GENERO_VALIDOS:
                 err(nfila, "genero", raw("genero", fila), "Valor no permitido (solo F o M).")
 
-            # DRESCPOBLAC
-            dp = self._t(raw("desc_tipo_poblacion", fila)).lower()   # NFC: tilde compuesta o combinada
-            if "desc_tipo_poblacion" not in vacios and dp not in DRESCPOBLAC_CANON:
-                err(nfila, "desc_tipo_poblacion", raw("desc_tipo_poblacion", fila),
-                    MSG_TIPO_POBLACION)
+            # desc_tipo_poblacion: solo «Indígena» o «No indígena» (trim, sin distinguir mayúsculas ni
+            # tildes). Vacío, otro texto o una variante mal escrita → error con la fila y el valor hallado.
+            dp_raw = raw("desc_tipo_poblacion", fila)
+            if _clave_tipo_pob(self._txt(dp_raw)) not in DESC_TIPO_POB_CANON:
+                dp_txt = "" if dp_raw is None else str(dp_raw)
+                err(nfila, "desc_tipo_poblacion", dp_raw,
+                    f"Valor no permitido en desc_tipo_poblacion (fila {nfila}): '{dp_txt}'. "
+                    f"Solo se permite '{SUS_DESC_INDIGENA}' o '{SUS_DESC_NO_INDIGENA}'.")
 
             # ZONA ∈ {R1,R2,U1,U2}
             z = self._txt(raw("zona", fila)).upper()
@@ -753,7 +784,8 @@ class CargaService:
 
     def _leer_archivo(self, tipo: str, contenido: bytes):
         """PASO 1 (lectura): abre el Excel y devuelve (encabezados_crudos, filas_de_datos, error).
-        Susceptible: hoja activa. Objeto: hoja «BASE POBLACÓN OBJETO» (o «BASE POBLACIÓN OBJETO»);
+        Susceptible: hoja «POB_SUSCEPTIBLE» si existe; si no, la hoja activa (como antes).
+        Objeto: hoja «BASE POBLACÓN OBJETO» (o «BASE POBLACIÓN OBJETO»);
         si el libro tiene una sola hoja, esa. Las filas totalmente vacías se descartan.
         Generador: informa el avance de lectura (filas leídas sobre el total de la hoja)."""
         from openpyxl import load_workbook
@@ -772,7 +804,8 @@ class CargaService:
                                     + ", ".join(wb.sheetnames) + ".")
             ws = wb[hoja]
         else:
-            ws = wb.active
+            hoja = next((n for n in wb.sheetnames if _norm(n) == _norm(SUS_HOJA)), None)
+            ws = wb[hoja] if hoja else wb.active
         # Total de filas según la dimensión de la hoja (puede faltar en algunos archivos: entonces
         # la lectura se informa al terminar)
         total_hoja = ws.max_row or 0
@@ -1113,7 +1146,8 @@ class CargaService:
             # El archivo trae S / C (validado antes); se guarda el nombre completo
             return OBJ_REGIMEN.get(s.strip(), REGIMEN_CANON.get(s.strip().lower(), s))
         if col == "desc_tipo_poblacion":
-            return DRESCPOBLAC_CANON.get(unicodedata.normalize("NFC", s).lower(), s)
+            # Se guarda exactamente «Indígena» o «No indígena» (validado en el paso 2)
+            return DESC_TIPO_POB_CANON.get(_clave_tipo_pob(s), s)
         if col == "ModalidadPago":
             return MODALIDAD_CANON.get(s.strip().lower(), s)   # 'Cápita' / 'PGP'
         if col == "genero":
