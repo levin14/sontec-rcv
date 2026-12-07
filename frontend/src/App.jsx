@@ -2,6 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import ProtectedRoute, { Inicio, SinAcceso } from './components/ProtectedRoute';
 import Layout from './components/Layout';
+import ControlSesion from './components/ControlSesion';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import PrestadorHome from './pages/PrestadorHome';
@@ -17,6 +18,7 @@ import ConsultaPoblacion from './pages/consulta/ConsultaPoblacion';
 import GraficasPoblacion from './pages/consulta/GraficasPoblacion';
 import ListaEvaluacion from './pages/evaluacion/ListaEvaluacion';
 import EvaluacionDetalle from './pages/evaluacion/EvaluacionDetalle';
+import ListaNtEvaluadas from './pages/evaluacion/ListaNtEvaluadas';
 import SeguimientoNT from './pages/seguimiento/SeguimientoNT';
 
 // Enrutamiento: /login pública; el resto protegido por sesión.
@@ -24,6 +26,8 @@ export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
+        {/* Cierre de sesión por inactividad y por token vencido: activo en TODOS los módulos */}
+        <ControlSesion />
         <Routes>
           <Route path="/login" element={<Login />} />
           <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
@@ -32,14 +36,20 @@ export default function App() {
             <Route path="/prestador" element={<ProtectedRoute tipo="IPS" modulo="evaluacion"><RevisarNT /></ProtectedRoute>} />
             {/* Módulo NT-RCV (Fase 2) */}
             <Route path="/notas" element={<ProtectedRoute tipo="EPS" modulo="nt_cv"><ListaNotas /></ProtectedRoute>} />
-            <Route path="/notas/nueva" element={<ProtectedRoute tipo="EPS" modulo="nt_cv" accion="crear"><FormNota /></ProtectedRoute>} />
+            {/* key: al volver desde una NT guardada (/notas/:id) el formulario se monta LIMPIO,
+                sin arrastrar el estado de la NT anterior */}
+            <Route path="/notas/nueva" element={<ProtectedRoute key="nt-nueva" tipo="EPS" modulo="nt_cv" accion="crear"><FormNota /></ProtectedRoute>} />
             {/* Ver una NT: también desde Concertación (botón Revisar) */}
             <Route path="/notas/:id" element={<ProtectedRoute tipo="EPS" modulo={['nt_cv', 'concertacion']}><FormNota /></ProtectedRoute>} />
             {/* Concertación (Fase 3) */}
             <Route path="/concertacion" element={<ProtectedRoute tipo="EPS" modulo="concertacion"><ListaConcertacion /></ProtectedRoute>} />
-            {/* Evaluación de Nota Técnica: programado de la NT vs ejecutado según RIPS (módulo evaluacion_nt) */}
+            {/* Evaluación NT — submódulo 1: REALIZAR la evaluación (programado vs ejecutado RIPS; módulo evaluacion_nt) */}
             <Route path="/evaluacion" element={<ProtectedRoute tipo="EPS" modulo="evaluacion_nt"><ListaEvaluacion /></ProtectedRoute>} />
             <Route path="/evaluacion/:id" element={<ProtectedRoute tipo="EPS" modulo="evaluacion_nt"><EvaluacionDetalle /></ProtectedRoute>} />
+            {/* Evaluación NT — submódulo 2: NT Evaluadas, CONSULTA en solo lectura (módulo nt_evaluadas).
+                La ruta fija /evaluacion/evaluadas tiene prioridad sobre /evaluacion/:id. */}
+            <Route path="/evaluacion/evaluadas" element={<ProtectedRoute tipo="EPS" modulo="nt_evaluadas"><ListaNtEvaluadas /></ProtectedRoute>} />
+            <Route path="/evaluacion/evaluadas/:id" element={<ProtectedRoute tipo="EPS" modulo="nt_evaluadas"><EvaluacionDetalle consulta /></ProtectedRoute>} />
             {/* Seguimiento NT (módulo seguimiento_nt) */}
             <Route path="/seguimiento" element={<ProtectedRoute tipo="EPS" modulo="seguimiento_nt"><SeguimientoNT /></ProtectedRoute>} />
             {/* Catálogos de tecnologías (Fase 4) */}

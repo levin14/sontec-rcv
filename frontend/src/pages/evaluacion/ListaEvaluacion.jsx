@@ -3,6 +3,9 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { listarNotasEvaluar, finalizarEvaluacionNT } from '../../api/evaluacion';
 import TotalFilas from '../../components/TotalFilas';
+import FiltroAnio, { ANIO_INICIAL, conAnio } from '../../components/FiltroAnio';
+import FiltroGeo from '../../components/FiltroGeo';
+import CeldaPrestador from '../../components/CeldaPrestador';
 import Semaforo from '../../components/evaluacion/Semaforo';
 import ModalCalcularEvaluacion from '../../components/evaluacion/ModalCalcularEvaluacion';
 import EstadoNT from '../../components/ciclo/EstadoNT';
@@ -10,12 +13,14 @@ import EstadoNT from '../../components/ciclo/EstadoNT';
 const fecha = (s) => (s ? String(s).slice(0, 10) : '—');
 
 /**
- * Módulo «Evaluación NT» — listado (etapa ③ del ciclo de vida de la NT).
- * Muestra las NT que Concertación envió a evaluación («En evaluación») y las ya «Evaluadas»
- * (solo lectura), con sus evaluaciones trimestrales.
+ * Submódulo «Evaluación NT» (menú Evaluación NT → Evaluación NT): REALIZAR la evaluación
+ * (etapa ③ del ciclo de vida). Rol: Evaluación + Administrador (permiso evaluacion_nt).
+ * Muestra SOLO las NT pendientes de evaluar («En evaluación»), con sus evaluaciones trimestrales;
+ * las ya «Evaluadas» se consultan en el submódulo «NT Evaluadas» (otro rol).
  * «Evaluar» abre la ventana de cálculo (año, trimestre, meses, RIPS); al terminar se abre
  * la evaluación. Cada chip (ej. «T2 2026 · 87,5 %») abre esa evaluación.
- * «Finalizar» cierra el ciclo: la NT pasa a «Evaluada» (requiere evaluaciones cerradas).
+ * «Finalizar» cierra el ciclo: la NT pasa a «Evaluada» (requiere evaluaciones cerradas; queda en
+ * auditoria_log) y sale de esta lista hacia «NT Evaluadas».
  */
 export default function ListaEvaluacion() {
   const navigate = useNavigate();
@@ -27,6 +32,11 @@ export default function ListaEvaluacion() {
   const [msg, setMsg] = useState('');
   const [aviso, setAviso] = useState('');
   const [q, setQ] = useState('');
+  // Año de la NT (código NT); por defecto 2027, '' = «Todos»
+  const [anio, setAnio] = useState(ANIO_INICIAL);
+  // (Sin filtro de estado: aquí todas las NT están «En evaluación»)
+  // Departamento / municipio del prestador (catálogo único); se filtran en el backend
+  const [geo, setGeo] = useState({ depto: '', mun: '' });
   const [evaluar, setEvaluar] = useState(null);     // NT para la ventana de cálculo
   const [finalizar, setFinalizar] = useState(null); // NT para confirmar «Finalizar evaluación»
   const [procesando, setProcesando] = useState(false);
@@ -50,10 +60,13 @@ export default function ListaEvaluacion() {
 
   const cargar = useCallback(() => {
     setCargando(true); setMsg('');
-    listarNotasEvaluar().then(r => r.success ? setNotas(r.data) : setMsg(r.message))
+    const params = {};
+    if (geo.depto) params.depto = geo.depto;
+    if (geo.mun) params.mun = geo.mun;
+    listarNotasEvaluar(conAnio(params, anio)).then(r => r.success ? setNotas(r.data) : setMsg(r.message))
       .catch(e => setMsg(e.response?.data?.message || e.message))
       .finally(() => setCargando(false));
-  }, []);
+  }, [anio, geo]);   // al cambiar el año, el departamento o el municipio se recarga la lista
   useEffect(() => { cargar(); }, [cargar]);
 
   // Búsqueda en pantalla por código de NT, prestador o contrato
@@ -65,7 +78,7 @@ export default function ListaEvaluacion() {
     // card-tabla: tarjeta de alto parejo; la tabla ocupa el espacio que deja la búsqueda
     <div className="card p-3 card-tabla">
       <div className="d-flex align-items-center mb-2">
-        <h5 className="fw-bold mb-0"><i className="fas fa-clipboard-list me-2 text-secondary"></i>Evaluación NT</h5>
+        <h5 className="fw-bold mb-0"><i className="fas fa-clipboard-check me-2 text-secondary"></i>Evaluación NT</h5>
         <span className="ms-2 text-muted" style={{ fontSize: '.78rem' }}>Programado de la NT frente a lo ejecutado según RIPS</span>
       </div>
 
@@ -77,32 +90,40 @@ export default function ListaEvaluacion() {
         </div>)}
 
       <div className="d-flex flex-wrap align-items-center gap-2 mb-2">
+        {/* Año de la NT (2027–2035 + Todos; por defecto 2027) */}
+        <FiltroAnio valor={anio} onChange={setAnio} />
         <input type="text" className="form-control form-control-sm" style={{ width: 300 }} value={q}
                placeholder="🔍 Buscar NT, prestador, contrato o municipio…" onChange={e => setQ(e.target.value)}
                aria-label="Buscar" />
-        {q && <button className="btn btn-sm btn-outline-secondary" onClick={() => setQ('')}><i className="fas fa-eraser me-1"></i>Limpiar</button>}
+        {/* Departamento + Municipio (dependiente) del prestador: catálogo único del sistema */}
+        <FiltroGeo depto={geo.depto} mun={geo.mun} onChange={(depto, mun) => setGeo({ depto, mun })} />
+        {(q || geo.depto) && <button className="btn btn-sm btn-outline-secondary" onClick={() => { setQ(''); setGeo({ depto: '', mun: '' }); }}>
+          <i className="fas fa-eraser me-1"></i>Limpiar</button>}
         {/* Total de NT mostradas (con la búsqueda aplicada) */}
         <TotalFilas total={visibles.length} cargando={cargando} />
       </div>
 
       {/* Alto fijo (tabla-scroll): igual que las demás tablas del sistema */}
-      <div className="tbl-scroll tabla-scroll">
-        <table className="table table-hover s-tbl tabla-acciones-fija" style={{ minWidth: 1200 }}>
+      {/* tbl-scroll-x: barra horizontal visible; minWidth deja espacio a Departamento/Municipio */}
+      <div className="tbl-scroll tabla-scroll tbl-scroll-x">
+        <table className="table table-hover s-tbl tabla-acciones-fija" style={{ minWidth: 1330 }}>
           <thead><tr>
-            <th>Código NT</th><th>Prestador</th><th>Municipio</th><th>N.º contrato</th><th>Vigencia del contrato</th>
+            <th>Código NT</th><th>Prestador</th><th>Departamento</th><th>Municipio</th><th>N.º contrato</th><th>Vigencia del contrato</th>
             <th className="text-center">Actividades</th><th>Estado</th><th>Evaluaciones</th><th>Acciones</th>
           </tr></thead>
           <tbody>
             {!cargando && visibles.length === 0 && (
-              <tr><td colSpan={9} className="text-center py-4 text-muted">
+              <tr><td colSpan={10} className="text-center py-4 text-muted">
                 <i className="fas fa-clipboard-list fa-2x d-block mb-2 opacity-25"></i>
-                {q ? 'Ninguna NT coincide con la búsqueda.'
-                   : <>No hay notas técnicas en evaluación.<br /><span className="small">Llegan aquí cuando Concertación las envía desde la pestaña «Contratadas» con «Enviar a evaluación».</span></>}</td></tr>)}
+                {(q || geo.depto) ? 'Ninguna NT coincide con los filtros.'
+                   : <>No hay notas técnicas pendientes de evaluar.<br /><span className="small">Llegan aquí cuando Concertación pasa una NT «Concertada» (con N.º Contrato) con «Evaluación».</span></>}</td></tr>)}
             {visibles.map(n => (
               <tr key={n.id}>
                 <td><code>{n.codigo_nt}</code></td>
-                <td title={n.prestador} style={{ maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{n.prestador}</td>
-                <td className="text-nowrap">{n.municipio}</td>
+                {/* Prestador: nombre y, debajo, su código de habilitación (texto pequeño y gris) */}
+                <CeldaPrestador nombre={n.prestador} codigo={n.codigo_habilitacion} ancho={260} />
+                <td className="text-nowrap">{n.departamento || '—'}</td>
+                <td className="text-nowrap">{n.municipio || '—'}</td>
                 <td>{n.numero_contrato
                   ? <span className="badge bg-success-subtle text-success border border-success-subtle">{n.numero_contrato}</span>
                   : <span className="text-muted">Sin número</span>}</td>
@@ -155,7 +176,8 @@ export default function ListaEvaluacion() {
             <div className="modal-sontec-body small">
               <p className="mb-2">La NT quedará <strong>Evaluada</strong> y su ciclo de vida completo
                 (Proyección → Concertación → Evaluación), con {finalizar.evaluaciones.filter(e => e.estado === 'CERRADA').length} evaluación(es) trimestral(es) cerrada(s).</p>
-              <div className="alert alert-warning py-2 mb-0"><i className="fas fa-lock me-1"></i>Después no se podrán agregar ni modificar evaluaciones de esta NT.</div>
+              <div className="alert alert-warning py-2 mb-0"><i className="fas fa-lock me-1"></i>Después no se podrán agregar ni modificar evaluaciones de esta NT.
+                Saldrá de esta lista y se consultará en <strong>NT Evaluadas</strong>.</div>
             </div>
             <div className="modal-sontec-foot">
               <button className="btn btn-sm btn-secondary" onClick={() => setFinalizar(null)}>Cancelar</button>

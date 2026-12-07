@@ -38,9 +38,9 @@ class CatalogoRepository:
     def crear_servicio(self, d: dict) -> int:
         return int(self.db.execute(text("""
             INSERT INTO nt_cv_catalogo_servicios
-                (patologia, estadio, servicios_habilitados, codigo_cups, descripcion,
+                (patologia, estadio, servicios_habilitados, sexo, codigo_cups, descripcion,
                  agrupador, desc_agrupador, frec_gpc, frec_anual, frec_mensual, tarifa_referencia, activo)
-            VALUES (:patologia,:estadio,:hab,:codigo_cups,:descripcion,:agrupador,:desc_agrupador,
+            VALUES (:patologia,:estadio,:hab,:sexo,:codigo_cups,:descripcion,:agrupador,:desc_agrupador,
                     :frec_gpc,:frec_anual,:frec_mensual,:tarifa_referencia,:activo)
             RETURNING id"""), d).scalar())
 
@@ -48,11 +48,34 @@ class CatalogoRepository:
         d = dict(d, id=id_)
         self.db.execute(text("""
             UPDATE nt_cv_catalogo_servicios SET
-                patologia=:patologia, estadio=:estadio, servicios_habilitados=:hab,
+                patologia=:patologia, estadio=:estadio, servicios_habilitados=:hab, sexo=:sexo,
                 codigo_cups=:codigo_cups, descripcion=:descripcion, agrupador=:agrupador,
                 desc_agrupador=:desc_agrupador, frec_gpc=:frec_gpc, frec_anual=:frec_anual,
                 frec_mensual=:frec_mensual, tarifa_referencia=:tarifa_referencia, activo=:activo
             WHERE id=:id"""), d)
+
+    # Columnas que se pueden igualar entre los registros de un mismo CUPS (nunca patología,
+    # estadio ni estado: cada fila conserva los suyos). Lista cerrada: evita inyectar columnas.
+    COLUMNAS_CUPS = ("descripcion", "agrupador", "desc_agrupador", "frec_gpc", "frec_anual",
+                     "frec_mensual", "tarifa_referencia", "servicios_habilitados")
+
+    def servicios_por_cups(self, codigo_cups: str, bloquear: bool = False) -> list[dict]:
+        """Registros del catálogo con ese CUPS. bloquear=True los reserva (FOR UPDATE) hasta el
+        commit, para que nadie los cambie a mitad de la actualización en grupo."""
+        return [dict(r._mapping) for r in self.db.execute(text(
+            "SELECT * FROM nt_cv_catalogo_servicios WHERE codigo_cups = :c ORDER BY id"
+            + (" FOR UPDATE" if bloquear else "")), {"c": codigo_cups})]
+
+    def actualizar_por_cups(self, codigo_cups: str, excluir_id: int, valores: dict) -> list[int]:
+        """UPDATE de las columnas dadas en TODOS los registros del CUPS, salvo el ya editado."""
+        cols = [c for c in valores if c in self.COLUMNAS_CUPS]
+        if not cols:
+            return []
+        sets = ", ".join(f"{c} = :{c}" for c in cols)
+        return list(self.db.execute(text(f"""
+            UPDATE nt_cv_catalogo_servicios SET {sets}
+            WHERE codigo_cups = :_cups AND id <> :_id RETURNING id"""),
+            {**{c: valores[c] for c in cols}, "_cups": codigo_cups, "_id": excluir_id}).scalars())
 
     # ─────────────── MEDICAMENTOS ───────────────
     def listar_medicamentos(self, f: dict, pagina: int, por_pagina: int) -> dict:

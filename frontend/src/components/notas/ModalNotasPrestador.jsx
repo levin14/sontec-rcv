@@ -155,10 +155,11 @@ export default function ModalNotasPrestador({ prestador, onCerrar }) {
                     <td className="text-end tabular">{cop(n.costo_total)}</td>
                     <td><BadgeEstado estado={n.estado} /></td>
                     <td className="text-end">
-                      {/* Abre/consulta la NT en una PESTAÑA NUEVA */}
-                      <button className="btn btn-xs btn-outline-primary" title="Abrir la NT en una pestaña nueva"
-                              onClick={() => window.open(`/notas/${n.id}`, '_blank', 'noopener')}>
-                        <i className="fas fa-up-right-from-square me-1"></i>Abrir
+                      {/* Consulta la NT en una PESTAÑA NUEVA, en SOLO LECTURA (?ver=1): este modal es «Ver NT»
+                          (antes abría en modo edición). Para editar: «Editar NT» en Notas Técnicas RCV. */}
+                      <button className="btn btn-xs btn-outline-primary" title="Ver la NT (solo lectura) en una pestaña nueva"
+                              onClick={() => window.open(`/notas/${n.id}?ver=1`, '_blank', 'noopener')}>
+                        <i className="fas fa-up-right-from-square me-1"></i>Ver
                       </button>
                     </td>
                   </tr>))}

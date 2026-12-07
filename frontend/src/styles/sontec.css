@@ -308,9 +308,15 @@ h5.fw-bold{font-size:15px;}
   /* Fondo plano con un degradado muy suave del color principal */
   background:radial-gradient(1200px 600px at 0% 0%, var(--principal-claro), transparent 60%),
              radial-gradient(900px 500px at 100% 100%, var(--principal-suave), transparent 60%), var(--plano);}
+/* Tarjeta del login: esquinas más redondeadas, borde fino en DEGRADADO (del azul claro del panel
+   de marca al verde azulado principal de SONTEC) y sombra en capas teñida del color principal.
+   El borde en degradado se logra con dos fondos: el blanco ocupa el interior (padding-box) y el
+   degradado solo asoma en el borde transparente de 1px (border-box). */
 .login-panel{width:100%;max-width:880px;display:grid;grid-template-columns:1.05fr 1fr;
-  background:var(--superficie);border:1px solid var(--borde);border-radius:10px;overflow:hidden;
-  box-shadow:0 12px 32px rgba(24,24,27,.08);}
+  border:1px solid transparent;border-radius:18px;overflow:hidden;
+  background:linear-gradient(var(--superficie),var(--superficie)) padding-box,
+             linear-gradient(135deg,var(--login-color) 0%,var(--principal) 100%) border-box;
+  box-shadow:0 2px 6px rgba(47,95,97,.06),0 18px 40px -8px rgba(47,95,97,.22),0 40px 80px -24px rgba(30,58,76,.18);}
 /* Panel de marca */
 /* Solo contiene la sigla y su significado: centrados verticalmente */
 /* Fondo: #ADD8E6 con un degradado suave hacia un tono más claro del mismo azul */
@@ -335,6 +341,9 @@ h5.fw-bold{font-size:15px;}
 /* Significado: un solo tipo de letra y grosor en toda la frase, mismo color que la sigla */
 .login-sigla-significado{font-size:15px;font-weight:600;margin:0;color:var(--login-tinta);   /* ≈ 8,5:1 sobre #ADD8E6 */
   letter-spacing:.04em;line-height:1.5;}
+/* Versión de SONTEC en el pie del formulario, en su propia línea debajo de «Desarrollado por»:
+   más pequeña que el autor y del mismo tono tenue (dato secundario) */
+.login-version{display:block;margin-top:4px;font-size:11px;font-weight:500;letter-spacing:.06em;}
 /* Panel del formulario */
 .login-card{padding:40px 38px;display:flex;flex-direction:column;justify-content:center;}
 .login-brand{margin-bottom:26px;}
@@ -350,7 +359,7 @@ h5.fw-bold{font-size:15px;}
 .login-campo:focus-within .login-campo-icono{color:var(--principal-texto);}
 /* En pantallas angostas: paneles apilados; la marca queda compacta arriba */
 @media (max-width:767.98px){
-  .login-panel{grid-template-columns:1fr;max-width:440px;}
+  .login-panel{grid-template-columns:1fr;max-width:440px;border-radius:14px;}
   .login-marca{padding:24px 24px 22px;gap:14px;}
   .login-sigla-nombre{font-size:36px;}
   .login-sigla-nombre::after{margin:12px auto 10px;}
@@ -396,6 +405,9 @@ h5.fw-bold{font-size:15px;}
 .tabla-fija{table-layout:fixed;border-collapse:separate;border-spacing:0;}
 .tabla-fija th,.tabla-fija td{overflow:hidden;white-space:nowrap;}
 .celda-corta{text-overflow:ellipsis;}
+/* Celda de texto largo que se parte en varias líneas (no se recorta con «…»); el ancho mínimo
+   lo pone cada tabla y el resto se recorre con el scroll horizontal del contenedor */
+.s-tbl td.celda-multilinea{white-space:normal;overflow-wrap:anywhere;line-height:1.3;}
 /* Badge dentro de una columna de ancho fijo: no la deforma; si no cabe, se recorta con «…» */
 .badge-corta{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:middle;}
 /* Fila de estado vacío en tabla fija: el mensaje sí puede partirse en líneas (ocupa todas las columnas) */
@@ -487,6 +499,51 @@ h5.fw-bold{font-size:15px;}
 /* Texto de ayuda bajo la etiqueta (p. ej. «40 % del total») */
 .kpi-ayuda{font-size:11px;color:var(--tinta-3);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .min-w-0{min-width:0;}
+/* Aviso «No hay población pendiente por asignar a notas técnicas» (componente AvisoSinPendiente):
+   reemplaza el «0» del contador de población pendiente. Discreto, con los tonos del color principal
+   (texto --principal-texto: contraste ≥ 4,5:1 sobre el fondo suave). */
+.aviso-sin-pendiente{display:inline-flex;align-items:center;gap:5px;padding:1px 8px;font-size:12px;
+  font-weight:500;line-height:1.5;letter-spacing:0;color:var(--principal-texto);background:var(--principal-suave);
+  border:1px solid var(--principal-linea);border-radius:var(--radio);white-space:nowrap;vertical-align:middle;}
+/* Variante plana: dentro de botones u otros contenedores con su propio color y tamaño */
+.aviso-sin-pendiente.aviso-plano{padding:0;background:none;border:0;color:inherit;font-size:inherit;}
+/* En la tarjeta KPI (Dashboard) el aviso puede partirse en dos líneas para no desbordar la columna */
+.kpi-fila .aviso-sin-pendiente{white-space:normal;text-align:left;}
+
+/* ── Carga de Bases: barra de avance de los 3 pasos (componente BarraAvanceCarga) ──
+   Marcas Paso 1 → Paso 2 → Paso 3 → Carga unidas por una línea; la terminada usa el color
+   principal, la actual lo resalta, la que falló va en rojo y las pendientes en gris. */
+.carga-avance{border:1px solid var(--principal-linea);border-radius:var(--radio);background:var(--principal-suave);
+  padding:10px 12px;}
+.carga-pasos{display:flex;list-style:none;margin:0 0 10px;padding:0;}
+.carga-paso{flex:1 1 0;display:flex;align-items:center;gap:8px;position:relative;min-width:0;}
+/* Línea que une cada marca con la siguiente */
+.carga-paso:not(:last-child)::after{content:"";flex:1 1 auto;height:2px;margin:0 8px;background:var(--principal-linea);}
+.carga-paso.ok:not(:last-child)::after{background:var(--principal);}
+.carga-paso-icono{flex:0 0 28px;width:28px;height:28px;border-radius:50%;display:inline-flex;align-items:center;
+  justify-content:center;font-size:12px;font-weight:600;border:2px solid var(--principal-linea);
+  background:var(--superficie);color:var(--tinta-3);}
+.carga-paso-icono .spinner-border{width:14px;height:14px;border-width:2px;}
+.carga-paso-txt{display:flex;flex-direction:column;line-height:1.15;white-space:nowrap;}
+.carga-paso-txt strong{font-size:12px;color:var(--tinta);}
+.carga-paso-txt small{font-size:11px;color:var(--tinta-3);}
+.carga-paso.ok .carga-paso-icono{background:var(--principal);border-color:var(--principal);color:var(--principal-sobre);}
+.carga-paso.actual .carga-paso-icono{border-color:var(--principal);color:var(--principal-texto);
+  box-shadow:0 0 0 3px var(--principal-anillo);}
+.carga-paso.actual .carga-paso-txt strong{color:var(--principal-texto);}
+.carga-paso.error .carga-paso-icono{background:#d03b3b;border-color:#d03b3b;color:#fff;}
+.carga-paso.error .carga-paso-txt strong{color:#b02a37;}
+/* Barra: color principal (texto oscuro, contraste 5,81:1); rojo si el proceso se detuvo */
+.carga-barra{height:18px;background:var(--superficie);border:1px solid var(--principal-linea);border-radius:var(--radio);}
+.carga-barra .progress-bar{background-color:var(--principal);color:var(--principal-sobre);font-size:11px;font-weight:600;
+  transition:width .3s ease;}
+.carga-barra .progress-bar.error{background-color:#d03b3b;color:#fff;}
+/* En pantallas angostas solo se ven los íconos de las marcas */
+@media (max-width:575.98px){ .carga-paso-txt{display:none;} }
+/* Modal de resultado: una fila por paso (y la carga) con su estado a la derecha */
+.carga-resultado-pasos{border:1px solid var(--principal-linea);border-radius:var(--radio);font-size:.8rem;}
+.carga-resultado-pasos li{display:flex;align-items:center;padding:6px 10px;}
+.carga-resultado-pasos li + li{border-top:1px solid var(--principal-linea);}
 /* En pantallas angostas (2 tarjetas por fila) se oculta el ícono y se reduce el valor
    para que etiqueta y valor sigan cabiendo en una sola línea */
 @media (max-width:575.98px){
@@ -611,6 +668,11 @@ h5.fw-bold{font-size:15px;}
 .dev-texto{font-size:13px;color:var(--tinta);white-space:pre-wrap;word-break:break-word;}
 .modal-sontec-foot{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;padding:12px 20px;
   border-top:1px solid var(--linea);background:var(--superficie);}
+/* Aviso de cierre de sesión por inactividad (components/ControlSesion.jsx): por encima de
+   cualquier otro modal, con la cuenta regresiva destacada */
+.aviso-sesion{z-index:1090;}
+.aviso-sesion-reloj{font-size:32px;font-weight:600;color:var(--tinta);text-align:center;
+  font-variant-numeric:tabular-nums;margin:6px 0 12px;}
 /* Separador de secciones dentro de formularios */
 .sec-label{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.025em;
   color:var(--tinta-3);border-bottom:1px solid var(--linea);padding-bottom:4px;margin:10px 0 6px;}
@@ -624,10 +686,33 @@ h5.fw-bold{font-size:15px;}
   border-radius:var(--radio) var(--radio) 0 0;}
 .nt-sh > i{color:var(--tinta-3);}
 .nt-sb{padding:10px 14px;}
+/* Resumen NT (FormNota): TAMAÑO FIJO. Ancho fijo; la tarjeta va en posición absoluta, así su
+   contenido no agranda la fila: toma el alto de las tarjetas vecinas (con un mínimo fijo) y los
+   avisos de Concertación se desplazan dentro de su zona. */
+.row > .resumen-nt-col{flex:0 0 272px;width:272px;}
+.resumen-nt-caja{position:relative;height:100%;min-height:280px;}
+.resumen-nt{position:absolute;inset:0;margin-bottom:0;display:flex;flex-direction:column;overflow:hidden;}
+.resumen-nt .nt-sh{flex:0 0 auto;white-space:nowrap;}
+.resumen-nt-cuerpo{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:.5rem;}
+.resumen-nt-cuerpo .fw-semibold,.resumen-nt-cuerpo .fw-bold{white-space:nowrap;}
+.resumen-nt-notas{flex:1 1 auto;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:4px;
+  font-size:.7rem;line-height:1.35;}
 /* Separación entre filas de campos dentro de una sección (línea fina, sin título) */
 .nt-fila-sep{margin-top:10px;padding-top:2px;border-top:1px solid var(--linea);}
 /* Campos bloqueados (solo lectura) */
 .nt-ro{background:var(--plano)!important;color:var(--tinta-2)!important;cursor:not-allowed;}
+/* Campo de SOLO LECTURA como texto (componente CampoLectura): etiqueta pequeña arriba y el valor en
+   gris semibold, sin caja de input. Mide lo mismo que un form-select-sm (30px) para alinearse con
+   los controles editables de la misma fila; una línea punteada discreta marca el campo. */
+.campo-lectura{min-width:0;}
+.campo-lectura-val{display:flex;align-items:center;min-height:30px;padding:0 2px;
+  font-size:13px;font-weight:600;color:var(--tinta-2);border-bottom:1px dashed var(--linea);}
+.campo-lectura-txt{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.campo-lectura-val.vacio{color:var(--tinta-3);font-weight:400;font-style:italic;}
+/* Columna de 1/8 del ancho (Bootstrap no la trae): en la sección de datos de la NT, Prestador ocupa
+   1/4 y los otros seis campos 1/8 cada uno; la fila de abajo usa las mismas medidas y queda alineada.
+   En celular se comporta como col-6 (dos campos por fila). */
+@media (min-width:768px){ .nt-col-8{flex:0 0 auto;width:12.5%;} }
 /* Tablas de curso de vida, estadios y distribución geográfica */
 .cv-tbl,.est-tbl,.geo-tbl{font-size:12px;margin-bottom:0;}
 .cv-tbl th,.est-tbl th{background:var(--plano);color:var(--tinta-2);font-size:11px;font-weight:600;

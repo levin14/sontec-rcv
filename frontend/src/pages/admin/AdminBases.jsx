@@ -1,21 +1,27 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 // (plantillaColumnas ya no se usa aquí: la lista de columnas se reemplazó por un texto informativo)
-import { listarCargas, subirCarga, validarCarga, descargarPlantilla } from '../../api/admin';
+// procesarCarga: «Cargar» en 3 pasos informando el avance (reemplaza a subirCarga en esta pantalla)
+// (Se quitó «Validar estructura»: la validación completa se hace al pulsar «Cargar»)
+import { listarCargas, procesarCarga, descargarPlantilla } from '../../api/admin';
 
 export default function AdminBases() {
   const [cargas, setCargas] = useState([]);
   const [tipo, setTipo] = useState('susceptible');
   const [file, setFile] = useState(null);
   const [subiendo, setSubiendo] = useState(false);
-  const [validando, setValidando] = useState(false);
-  const [reporte, setReporte] = useState(null);       // resultado de "Validar estructura"
   const [resultado, setResultado] = useState(null);   // resultado de "Cargar" (para el modal)
   const [modalAbierto, setModalAbierto] = useState(false);
   const [msg, setMsg] = useState('');
+  // Avance de «Cargar»: { fase: 'subida'|'proceso'|'fin', subida, paso, porcentaje, mensaje,
+  //                      estado: 'corriendo'|'ok'|'error', pasoFallido }
+  const [avance, setAvance] = useState(null);
+  // Candado contra la doble carga: se marca al instante (el estado de React tarda un render)
+  const enCurso = useRef(false);
 
   const cargar = useCallback(() => { listarCargas().then(r => r.success && setCargas(r.data)); }, []);
   useEffect(() => { cargar(); }, [cargar]);
-  useEffect(() => { setReporte(null); }, [tipo, file]);
+  // Otro tipo u otro archivo: se limpia la barra de avance de la carga anterior
+  useEffect(() => { setAvance(null); }, [tipo, file]);
 
   // Descarga la plantilla Excel con los encabezados del tipo seleccionado
   async function descargar() {
@@ -40,29 +46,45 @@ export default function AdminBases() {
     return m;
   }
 
-  async function validar() {
-    if (!file) { setMsg('Selecciona un archivo .xlsx'); return; }
-    setValidando(true); setMsg(''); setReporte(null);
-    try {
-      const r = await validarCarga(tipo, file);
-      setReporte(r.data);
-      if (!r.success) setMsg(r.message);
-    } catch (e) { setMsg(mensajeError(e)); }
-    finally { setValidando(false); }
-  }
-
+  // «Cargar»: el backend valida en 3 pasos (estructura → datos → cruce con la base) e inserta
+  // SOLO si los 3 pasan. Mientras tanto se muestra la barra con el avance real que informa.
   async function subir() {
     if (!file) { setMsg('Selecciona un archivo .xlsx'); return; }
+    if (enCurso.current) return;                       // evita la doble carga
+    enCurso.current = true;
     setSubiendo(true); setMsg(''); setResultado(null);
+    setAvance({ fase: 'subida', subida: 0, paso: 0, porcentaje: 0, estado: 'corriendo',
+                mensaje: 'Enviando el archivo…' });
     try {
-      const r = await subirCarga(tipo, file);
-      // El resultado (éxito o reporte de errores) se muestra SIEMPRE en el modal
-      const data = { ...(r.data || {}), _mensaje: r.message };
-      setResultado(data);
-      setModalAbierto(true);
-      if (data.cargado) cargar();   // refrescar historial si se cargó
-    } catch (e) { setMsg(mensajeError(e)); }
-    finally { setSubiendo(false); }
+      const r = await procesarCarga(tipo, file, {
+        // Avance de la subida (solo mientras el servidor no haya empezado a procesar)
+        onSubida: (p) => setAvance(a => (a?.fase === 'subida'
+          ? { ...a, subida: p, mensaje: p < 100 ? `Enviando el archivo… ${p} %` : 'Archivo enviado. Iniciando la validación…' }
+          : a)),
+        // Avance real del proceso: paso actual, porcentaje y mensaje (filas validadas, lotes insertados…)
+        onAvance: (d) => setAvance(a => ({ ...a, fase: 'proceso', paso: d.paso, porcentaje: d.porcentaje,
+                                           mensaje: d.mensaje })),
+      });
+      const data = r.data;
+      if (data?.tipo === 'resultado') {
+        // El resultado (éxito o reporte de errores) se muestra SIEMPRE en el modal
+        setResultado({ ...data, _mensaje: r.message });
+        setModalAbierto(true);
+        setAvance(a => ({ ...a, fase: 'fin', estado: data.cargado ? 'ok' : 'error', pasoFallido: data.paso_fallido,
+                          porcentaje: data.cargado ? 100 : a.porcentaje, mensaje: r.message }));
+        if (data.cargado) cargar();   // refrescar historial si se cargó
+      } else {
+        // Error antes de empezar (permiso, tipo inválido…) o inesperado durante la carga
+        setAvance(a => ({ ...a, fase: 'fin', estado: 'error', mensaje: r.message }));
+        setMsg(r.message);
+      }
+    } catch (e) {
+      setAvance(a => (a ? { ...a, fase: 'fin', estado: 'error', mensaje: 'No se completó la carga.' } : a));
+      setMsg(mensajeError(e));
+    } finally {
+      enCurso.current = false;
+      setSubiendo(false);
+    }
   }
 
   return (
@@ -74,72 +96,48 @@ export default function AdminBases() {
 
         <div className="d-flex gap-2 flex-wrap align-items-end">
           <div><label className="form-label-xs">Tipo de base</label>
-            <select className="form-select form-select-sm" value={tipo} onChange={e => setTipo(e.target.value)} style={{ width: 200 }}>
+            {/* Tipo y archivo bloqueados mientras se carga (cambiar el archivo a mitad haría fallar la subida) */}
+            <select className="form-select form-select-sm" value={tipo} onChange={e => setTipo(e.target.value)} style={{ width: 200 }}
+                    disabled={subiendo}>
               <option value="susceptible">Población Susceptible</option>
               <option value="objeto">Población Objeto</option>
             </select></div>
           <div><label className="form-label-xs">Archivo Excel (.xlsx)</label>
             <input type="file" accept=".xlsx" className="form-control form-control-sm" style={{ width: 300 }}
-                   onChange={e => setFile(e.target.files[0])} /></div>
+                   onChange={e => setFile(e.target.files[0])} disabled={subiendo} /></div>
           <button className="btn btn-sm btn-outline-secondary" onClick={descargar}>
             <i className="fas fa-file-excel me-1"></i>Descargar plantilla</button>
-          <button className="btn btn-sm btn-outline-primary" onClick={validar} disabled={validando || !file}>
-            <i className="fas fa-list-check me-1"></i>{validando ? 'Validando…' : 'Validar estructura'}</button>
-          <button className="btn btn-sm btn-success" onClick={subir} disabled={subiendo || (reporte && !reporte.valido)}>
-            <i className="fas fa-upload me-1"></i>{subiendo ? 'Procesando…' : 'Cargar'}</button>
+          {/* (Se quitó «Validar estructura»: «Cargar» valida la estructura en su paso 1)
+              Deshabilitado mientras corre: no se permite la doble carga */}
+          <button className="btn btn-sm btn-success" onClick={subir} disabled={subiendo}>
+            {subiendo ? <span className="spinner-border spinner-border-sm me-1"></span> : <i className="fas fa-upload me-1"></i>}
+            {subiendo ? 'Cargando…' : 'Cargar'}</button>
         </div>
 
         {/* Texto informativo sobre la plantilla (reemplaza la lista de columnas en badges).
             El nombre del archivo sigue al tipo de base seleccionado: plantilla_susceptible / plantilla_objeto */}
         <div className="mt-2 small text-muted">
           <i className="fas fa-circle-info me-1"></i>
-          Use <strong>Descargar plantilla</strong> para obtener <code>plantilla_{tipo}.xlsx</code>, diligénciela
-          sin modificar los encabezados, valide la estructura y luego cárguela.
+          Use <strong>Descargar plantilla</strong> para obtener <code>plantilla_{tipo}.xlsx</code> y diligénciela
+          sin modificar los encabezados (mismas columnas y mismo orden). Al pulsar <strong>Cargar</strong> el archivo
+          se valida en 3 pasos —estructura, datos y cruce con la base de datos— y solo si los 3 pasan se cargan
+          los registros; si hay un error, no se carga ninguno.
+          {/* Reglas propias de la población susceptible (estructura oficial de 25 columnas) */}
+          {tipo === 'susceptible' && (
+            <> Población susceptible: hoja <strong>POB_SUSCEPTIBLE</strong> con las 25 columnas en el orden de la
+              plantilla; en <code>desc_tipo_poblacion</code> solo se permite <strong>Indígena</strong> o{' '}
+              <strong>No indígena</strong>.</>)}
           {/* Reglas propias de la población objeto (validación estricta en el backend) */}
           {tipo === 'objeto' && (
             <> Población objeto: hoja <strong>BASE POBLACÓN OBJETO</strong> con las 18 columnas en el orden de la
               plantilla; fecha de nacimiento en formato <code>dd/mm/aaaa</code>; sexo F/M; área R1, R2, U1 o U2;
-              régimen S o C; el prestador (código, NIT e IPS) debe estar registrado. Si hay un solo error, no se
+              tipo de población <strong>Indígena</strong> o <strong>No indígena</strong>; régimen S o C; el prestador (código, NIT e IPS) debe estar registrado. Si hay un solo error, no se
               carga ningún registro.</>)}
         </div>
 
-        {/* Resultado de la validación */}
-        {reporte && (
-          <div className={'alert mt-2 py-2 ' + (reporte.valido ? 'alert-success' : 'alert-danger')} style={{ fontSize: '.78rem' }}>
-            <strong>
-              <i className={'me-1 fas ' + (reporte.valido ? 'fa-circle-check' : 'fa-circle-xmark')}></i>
-              {reporte.valido ? 'Estructura válida — puedes cargar.' : 'Estructura inválida — corrige el archivo.'}
-            </strong>
-            {reporte.requeridas_faltantes?.length > 0 && (
-              <div className="mt-1">Faltan obligatorias: {reporte.requeridas_faltantes.map(c => <span key={c} className="badge bg-danger me-1">{c}</span>)}</div>)}
-            {/* Población objeto: detalle de la estructura (columna fuera de orden, faltante o sobrante) */}
-            {reporte.errores_estructura?.length > 0 && (
-              <ul className="mb-0 mt-1 ps-3">
-                {reporte.errores_estructura.map((e, i) => (
-                  <li key={i}><strong>{e.columna}</strong>{e.valor ? <> (<code>{e.valor}</code>)</> : null}: {e.motivo}</li>))}
-              </ul>)}
-            <div className="mt-1">Reconocidas: {reporte.columnas_reconocidas.map(c => <span key={c} className="badge bg-success me-1">{c}</span>)}</div>
-            {reporte.columnas_faltantes?.length > 0 && (
-              <div className="mt-1 text-muted">Opcionales no incluidas: {reporte.columnas_faltantes.join(', ')}</div>)}
-            {reporte.columnas_no_reconocidas?.length > 0 && (
-              <div className="mt-1 text-muted">Columnas que se ignorarán: {reporte.columnas_no_reconocidas.join(', ')}</div>)}
-            {reporte.advertencias?.length > 0 && (
-              <div className="mt-2">
-                <span className="text-warning fw-semibold"><i className="fas fa-triangle-exclamation me-1"></i>Advertencias de datos:</span>
-                <ul className="mb-0 mt-1 ps-3">
-                  {reporte.advertencias.map((a, i) => <li key={i}>{a}</li>)}
-                </ul>
-              </div>)}
-          </div>
-        )}
-
-        {/* Indicador de carga mientras se valida/procesa el archivo */}
-        {subiendo && (
-          <div className="alert alert-info mt-2 py-2 d-flex align-items-center gap-2" style={{ fontSize: '.8rem' }}>
-            <span className="spinner-border spinner-border-sm"></span>
-            Validando y procesando el archivo…
-          </div>
-        )}
+        {/* Barra de avance de «Cargar» (reemplaza el aviso «Validando y procesando el archivo…»).
+            Queda visible al terminar, con el paso en que se detuvo o el 100 %. */}
+        {avance && <BarraAvanceCarga avance={avance} />}
       </div>
 
       {/* Modal con el resultado de la carga */}
@@ -170,6 +168,87 @@ export default function AdminBases() {
           </table>
         </div>
       </div>
+    </div>
+  );
+}
+
+// ─── Barra de avance de «Cargar» ───
+// Marcas del proceso: los 3 pasos de validación y la inserción («Carga», al cierre del paso 3).
+// `paso` coincide con el que informa el backend (4 = inserción de los registros).
+const MARCAS_CARGA = [
+  { paso: 1, titulo: 'Paso 1', detalle: 'Estructura' },
+  { paso: 2, titulo: 'Paso 2', detalle: 'Datos' },
+  { paso: 3, titulo: 'Paso 3', detalle: 'Cruce con la BD' },
+  { paso: 4, titulo: 'Carga', detalle: 'Registros' },
+];
+// La subida del archivo ocupa el primer 5 % de la barra; el proceso del backend, el 95 % restante
+const PESO_SUBIDA = 5;
+
+// Estado de cada marca: ok (terminada), actual (en curso), error (se detuvo ahí) o pendiente
+function estadoMarca(paso, a) {
+  if (a.estado === 'ok') return 'ok';
+  // Si el backend informó en qué paso falló, se usa ese; si no (error de red o interno), el último en curso
+  const detenido = a.estado === 'error' ? (a.pasoFallido || a.paso || 1) : null;
+  if (detenido) return paso < detenido ? 'ok' : paso === detenido ? 'error' : 'pendiente';
+  return paso < a.paso ? 'ok' : paso === a.paso ? 'actual' : 'pendiente';
+}
+
+/**
+ * Barra de avance REAL de la carga: el porcentaje y el mensaje vienen del backend (filas leídas,
+ * filas validadas, filas cruzadas, lotes insertados). Muestra el paso actual y, al final, el 100 %
+ * o el paso en que se detuvo (en rojo).
+ */
+function BarraAvanceCarga({ avance }) {
+  const pct = avance.estado === 'ok' ? 100
+    : avance.fase === 'subida' ? (avance.subida * PESO_SUBIDA) / 100
+    : PESO_SUBIDA + (avance.porcentaje * (100 - PESO_SUBIDA)) / 100;
+  const corriendo = avance.estado === 'corriendo';
+  return (
+    <div className="carga-avance mt-2" role="status" aria-live="polite">
+      <ol className="carga-pasos">
+        {MARCAS_CARGA.map(m => {
+          const e = estadoMarca(m.paso, avance);
+          return (
+            <li key={m.paso} className={`carga-paso ${e}`}>
+              <span className="carga-paso-icono">
+                {e === 'ok' ? <i className="fas fa-check"></i>
+                  : e === 'error' ? <i className="fas fa-xmark"></i>
+                  : e === 'actual' ? <span className="spinner-border spinner-border-sm"></span>
+                  : m.paso <= 3 ? m.paso : <i className="fas fa-database"></i>}
+              </span>
+              <span className="carga-paso-txt"><strong>{m.titulo}</strong><small>{m.detalle}</small></span>
+            </li>);
+        })}
+      </ol>
+      <div className="progress carga-barra" role="progressbar" aria-label="Avance de la carga"
+           aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}>
+        <div className={`progress-bar${avance.estado === 'error' ? ' error' : ''}${corriendo ? ' progress-bar-striped progress-bar-animated' : ''}`}
+             style={{ width: `${pct}%` }}>{Math.round(pct)} %</div>
+      </div>
+      <div className={`small mt-1 ${avance.estado === 'error' ? 'text-danger' : 'text-muted'}`}>{avance.mensaje}</div>
+    </div>
+  );
+}
+
+// Etiqueta y estilo del estado de cada paso en el modal de resultado
+const ESTADO_PASO = {
+  validado: { texto: 'Validado', icono: 'fa-circle-check text-success', badge: 'bg-success-subtle text-success border border-success-subtle' },
+  con_errores: { texto: 'Con errores', icono: 'fa-circle-xmark text-danger', badge: 'bg-danger-subtle text-danger border border-danger-subtle' },
+  no_ejecutado: { texto: 'No ejecutado', icono: 'fa-circle-minus text-muted', badge: 'bg-light text-muted border' },
+};
+
+// Máximo de filas que se DIBUJAN en cada tabla del modal: con archivos grandes (p. ej. recargar
+// 100.000 filas, todas duplicadas) pintarlas todas congela el navegador. El CSV trae TODAS.
+const MAX_FILAS_TABLA = 1000;
+
+// Aviso bajo la tabla cuando hay más filas de las que se muestran
+function AvisoRecorte({ total }) {
+  if (total <= MAX_FILAS_TABLA) return null;
+  return (
+    <div className="small text-muted mt-1">
+      <i className="fas fa-circle-info me-1"></i>
+      Se muestran las primeras {MAX_FILAS_TABLA.toLocaleString('es-CO')} de {total.toLocaleString('es-CO')}.
+      Use <strong>Descargar CSV</strong> para verlas todas.
     </div>
   );
 }
@@ -223,6 +302,31 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
             {resultado._mensaje}
           </div>
 
+          {/* Estado de cada uno de los 3 pasos y de la carga */}
+          {resultado.pasos?.length > 0 && (
+            <ul className="carga-resultado-pasos list-unstyled mb-2">
+              {resultado.pasos.map(p => {
+                const e = ESTADO_PASO[p.estado] || ESTADO_PASO.no_ejecutado;
+                return (
+                  <li key={p.paso}>
+                    <i className={`fas ${e.icono} me-2`}></i>
+                    <strong>Paso {p.paso}</strong> · {p.nombre}
+                    <span className={`badge ms-auto ${e.badge}`}>
+                      {e.texto}{p.estado === 'con_errores' && p.errores ? ` (${p.errores.toLocaleString('es-CO')})` : ''}
+                    </span>
+                  </li>);
+              })}
+              <li>
+                <i className={`fas me-2 ${cargado ? 'fa-database text-success' : 'fa-ban text-muted'}`}></i>
+                <strong>Carga</strong> ·{' '}
+                {cargado
+                  ? <>aceptada: {Number(resultado.filas_ok || 0).toLocaleString('es-CO')} registro(s) con id_carga <strong>{resultado.id_carga}</strong></>
+                  : 'no se cargó ningún registro'}
+                <span className={`badge ms-auto ${cargado ? ESTADO_PASO.validado.badge : ESTADO_PASO.no_ejecutado.badge}`}>
+                  {cargado ? 'Cargado' : 'Sin cargar'}</span>
+              </li>
+            </ul>)}
+
           {/* Pestañas */}
           <ul className="nav nav-tabs nt-tabs mb-2">
             {cargado && <li className="nav-item"><Chip activa={tab === 'resumen'} onClick={() => setTab('resumen')}>Resumen</Chip></li>}
@@ -261,7 +365,10 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
           {tab === 'errores' && (
             <>
               <div className="d-flex mb-1">
-                <span className="small text-muted">Corrige estos errores; con uno o más, no se carga nada.</span>
+                <span className="small text-muted">
+                  {/* Paso en que se detuvo la validación (los siguientes no se ejecutaron) */}
+                  {resultado.paso_fallido && <>Errores del <strong>paso {resultado.paso_fallido}</strong>. </>}
+                  Corrige estos errores; con uno o más, no se carga nada.</span>
                 {errores.length > 0 && (
                   <button className="btn btn-xs btn-outline-danger ms-auto"
                           onClick={() => descargarCSV('errores_validacion.csv',
@@ -277,7 +384,7 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
                   <tbody>
                     {errores.length === 0
                       ? <tr><td colSpan={4} className="text-center py-3 text-muted">Sin errores.</td></tr>
-                      : errores.map((e, i) => (
+                      : errores.slice(0, MAX_FILAS_TABLA).map((e, i) => (
                         <tr key={i}>
                           <td className="text-center">{e.fila}</td>
                           <td><span className="badge bg-danger-subtle text-danger border border-danger-subtle">{e.columna}</span></td>
@@ -287,6 +394,7 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
                   </tbody>
                 </table>
               </div>
+              <AvisoRecorte total={errores.length} />
             </>
           )}
 
@@ -310,12 +418,13 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
                   <tbody>
                     {duplicados.length === 0
                       ? <tr><td colSpan={5} className="text-center py-3 text-muted">Sin duplicados exactos.</td></tr>
-                      : duplicados.map((d, i) => (
+                      : duplicados.slice(0, MAX_FILAS_TABLA).map((d, i) => (
                         <tr key={i}><td className="text-center">{d.fila}</td><td><code>{d.identificacion}</code></td>
                           <td>{d.departamento}</td><td>{d.municipio}</td><td>{d.cod_habilitacion}</td></tr>))}
                   </tbody>
                 </table>
               </div>
+              <AvisoRecorte total={duplicados.length} />
             </>
           )}
 
@@ -339,7 +448,7 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
                   <tbody>
                     {cambios.length === 0
                       ? <tr><td colSpan={4} className="text-center py-3 text-muted">Sin cambios de IPS.</td></tr>
-                      : cambios.map((c, i) => (
+                      : cambios.slice(0, MAX_FILAS_TABLA).map((c, i) => (
                         <tr key={i}>
                           <td><code>{c.identificacion}</code></td>
                           <td><span className="d-block">{c.cod_anterior}</span><small className="text-muted">{c.razon_anterior}</small></td>
@@ -349,6 +458,7 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
                   </tbody>
                 </table>
               </div>
+              <AvisoRecorte total={cambios.length} />
             </>
           )}
         </div>

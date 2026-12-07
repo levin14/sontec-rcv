@@ -17,9 +17,10 @@ MOD = "seguimiento_nt"
 
 
 @router.get("/notas", dependencies=[Depends(require_permiso(MOD, "ver"))])
-def listar(db: Session = Depends(get_db)):
-    """NT del ciclo de vida con el hito actual, el % de avance y los días transcurridos."""
-    return ok(SeguimientoService(db).listar())
+def listar(anio: int | None = None, db: Session = Depends(get_db)):
+    """NT del ciclo de vida con el hito actual, el % de avance y los días transcurridos.
+    anio (opcional): año de la NT según su código; sin anio = todos los años."""
+    return ok(SeguimientoService(db).listar(anio))
 
 
 @router.get("/notas/{id_nt}", dependencies=[Depends(require_permiso(MOD, "ver"))])

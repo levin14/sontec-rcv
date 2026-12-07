@@ -5,6 +5,8 @@ Son funciones SEPARADAS:
   - actualizar(): agrega a una NT existente solo los registros NUEVOS que
     cumplan sus mismos filtros, sin duplicar, acotado a esa NT.
 """
+import re
+import unicodedata
 from datetime import date
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -13,7 +15,9 @@ from app.core import ciclo_nt
 from app.core.responses import ErrorNegocio
 from app.repositories.poblacion_repository import PoblacionRepository, ESTADIO_MAP
 from app.repositories.nota_tecnica_repository import NotaTecnicaRepository
+from app.repositories.nota_items_repository import NotaItemsRepository
 from app.services import auditoria_service
+from app.services.zona import zona_de_nt
 
 GRUPOS = ["0-5", "6-11", "12-17", "18-26", "27-59", "60+"]
 PATOLOGIAS = ["DM", "HTA", "MIXTOS"]
@@ -24,6 +28,21 @@ def _pat_norm(p) -> str:
     para que los datos cargados como 'MIXTO' sigan contándose correctamente."""
     u = (p or "").strip().upper()
     return "MIXTOS" if u in ("MIXTO", "MIXTOS") else u
+
+
+def poblacion_por_servicio(filas, svc) -> int:
+    """Pob.Esp. de un servicio: pacientes de la población con su PATOLOGÍA y ESTADIO.
+    Regla ÚNICA: la usan Nueva NT (al generar) y Editar NT («Agregar Servicio / Tecnología»).
+    Columna SEXO de la V2: AMBOS (o vacío) cuenta a todos; FEMENINO / MASCULINO solo a los pacientes
+    de ese sexo (F / M en la base).
+    filas: [{patologia, estadio_erc, genero}] · svc: {patologia, estadio, sexo} del catálogo."""
+    ests = [e.upper() for e in ESTADIO_MAP.get(str(svc["estadio"]).upper(), [str(svc["estadio"])])]
+    pat = _pat_norm(svc["patologia"])
+    sexo = (str(svc.get("sexo") or "AMBOS").strip().upper() or "AMBOS")[:1]   # A, F o M
+    return sum(1 for r in filas
+               if _pat_norm(r.get("patologia")) == pat
+               and (r.get("estadio_erc") or "SIN ESTADIO").upper() in ests
+               and (sexo == "A" or str(r.get("genero") or "").strip().upper()[:1] == sexo))
 
 
 def _cv_norm(g) -> str:
@@ -68,7 +87,8 @@ class NotaTecnicaService:
         cv = {g: {"total": 0, "dm": 0, "hta": 0, "mixtos": 0} for g in GRUPOS}
         est = {p: {"i": 0, "ii": 0, "3a": 0, "3b": 0, "iv": 0, "v": 0, "se": 0} for p in PATOLOGIAS}
         geo = {"u1": 0, "u2": 0, "r1": 0, "r2": 0}
-        # Tipo de población: solo "Comunidades indígenas" u "Otro grupo poblacional"
+        # Tipo de población: solo "Indígena" (indigena) o "No indígena" (otro_grupo); el anterior
+        # "Comunidades indígenas" también cuenta como indígena
         tipo = {"indigena": 0, "otro_grupo": 0}
         estudiada = 0
 
@@ -93,8 +113,12 @@ class NotaTecnicaService:
             z = (r.get("zona") or "").strip().upper()
             if z in ("U1", "U2", "R1", "R2"):
                 geo[z.lower()] += 1
-            d = (r.get("desc_tipo_poblacion") or r.get("tipo_poblacion") or "").lower()
-            if "indígena" in d or "indigena" in d:
+            # «No indígena» CONTIENE «indígena»: se descarta primero la negación (si no, toda la población
+            # contaría como indígena). Sin tildes, para aceptar «indígena» e «indigena».
+            d = "".join(c for c in unicodedata.normalize(
+                "NFD", (r.get("desc_tipo_poblacion") or r.get("tipo_poblacion") or "").strip().lower())
+                if unicodedata.category(c) != "Mn")
+            if "indigena" in d and not re.match(r"no[\s_-]*indigena", d):
                 tipo["indigena"] += 1
             else:
                 tipo["otro_grupo"] += 1
@@ -197,8 +221,8 @@ class NotaTecnicaService:
 
     def _catalogo_servicios_full(self) -> list[dict]:
         return [dict(r._mapping) for r in self.db.execute(text(
-            "SELECT id, patologia, estadio, codigo_cups, descripcion, desc_agrupador, frec_gpc, "
-            "frec_anual, frec_mensual, tarifa_referencia "
+            "SELECT id, patologia, estadio, servicios_habilitados, sexo, agrupador, desc_agrupador, "
+            "codigo_cups, descripcion, frec_gpc, frec_anual, frec_mensual, tarifa_referencia "
             "FROM nt_cv_catalogo_servicios WHERE activo = TRUE ORDER BY id"))]
 
     def _catalogo_medicamentos_full(self) -> list[dict]:
@@ -239,10 +263,13 @@ class NotaTecnicaService:
         if not cod and not filtros.get("id_carga"):
             raise ErrorNegocio("Debe seleccionar un prestador o una carga.", 422)
 
-        filas = self.pob.filas_pendientes(filtros)
+        # Solo población PENDIENTE (sin Código NT) y BLOQUEADA hasta el commit: un segundo guardado
+        # simultáneo (doble clic, otra pestaña, otro usuario) espera aquí y, cuando este termina,
+        # ya no encuentra esa población como pendiente.
+        filas = self.pob.filas_pendientes(filtros, bloquear=True)
         if not filas:
-            raise ErrorNegocio(
-                "No hay población pendiente por asignar para los filtros seleccionados.", 422)
+            raise ErrorNegocio("No hay población pendiente por asignar para generar la NT: la población "
+                               "que cumple los filtros ya tiene Código NT o no está cargada.", 422)
 
         # Resolver prestador (de la tabla prestadores por código de habilitación)
         cod_efectivo = cod or (filas[0].get("cod_habilitacion") or "")
@@ -279,15 +306,33 @@ class NotaTecnicaService:
         self._poblar_medicamentos(id_nt, agg["total"], edit_med)
         self._recalcular_totales(id_nt)
 
-        # NOTA: la población NO se marca como asignada al crear la NT.
-        # El marcado de user_asignado ocurre SOLO al "Confirmar y asignar" el
-        # contrato (ConcertacionService.asignar_contrato). Mientras la NT está en
-        # creación o revisión, su población sigue disponible para otras NT.
+        # «Guardar Nota Técnica»: la población usada queda ASIGNADA a esta NT (user_asignado =
+        # código NT) en la misma transacción. Antes solo se marcaba al asignar el contrato en
+        # Concertación, y la misma población podía entrar en varias NT.
+        asignados = self._reservar_poblacion(codigo, filas)
         auditoria_service.registrar(self.db, id_usuario, "notas_tecnicas", id_nt, "CREATE",
-                                    despues={"codigo_nt": codigo, "pob_susceptible": agg["total"]})
+                                    despues={"codigo_nt": codigo, "pob_susceptible": agg["total"],
+                                             "poblacion_asignada": asignados})
         self.db.commit()
         return {"id": id_nt, "codigo_nt": codigo, "pob_susceptible": agg["total"],
+                "poblacion_asignada": asignados,
                 "femenino": agg["femenino"], "masculino": agg["masculino"]}
+
+    def _reservar_poblacion(self, codigo_nt: str, filas: list[dict]) -> int:
+        """Marca user_asignado = codigo_nt en los registros de `filas` (los pendientes que se usaron).
+        Si alguno ya no está pendiente (otra NT lo tomó mientras tanto), se rechaza: la excepción
+        evita el commit y no se guarda nada de esta NT (todo o nada)."""
+        ids = [r["id"] for r in filas]
+        # UPDATE … WHERE pendiente: nunca sobrescribe una asignación existente
+        asignados = self.pob.marcar_por_ids(codigo_nt, ids)
+        if asignados != len(ids):
+            # Segunda barrera (la primera es el bloqueo al leer): se informa a qué NT quedó asignada
+            otras = self.pob.asignadas_a_otra_nt(ids, codigo_nt)
+            detalle = ", ".join(f"{c} ({n})" for c, n in otras.items()) or "otra NT"
+            raise ErrorNegocio(
+                f"{len(ids) - asignados} registro(s) de la población ya fueron asignados a {detalle}. "
+                "No se guardó la NT: vuelva a generarla para recalcular la población pendiente.", 409)
+        return asignados
 
     # ─────────────────────── ACTUALIZAR (btnActualizar) ───────────────────────
     def actualizar(self, id_nt: int, id_usuario: int, confirmar: bool) -> dict:
@@ -297,12 +342,17 @@ class NotaTecnicaService:
         # Bloqueo por etapa: la población solo se actualiza en ① Proyección (ciclo de vida)
         ciclo_nt.exigir_etapa(nt, ciclo_nt.PROYECCION, "actualizar la población")
 
-        # Mismos filtros de la NT: código de habilitación del prestador + régimen
+        # Mismos filtros con que se creó la NT: código de habilitación del prestador + régimen +
+        # modalidad de pago (antes faltaba la modalidad: a una NT PGP se le podía agregar población Cápita)
         cod = nt.get("codigo_habilitacion")
-        regimen = (nt.get("datos_basicos") or {}).get("regimen")
-        filtros = {"cod": cod, "regimen": regimen}
+        basicos = nt.get("datos_basicos") or {}
+        # + zona: la NT no guarda el filtro, se deduce de sus conteos U1/U2/R1/R2 (solo rural → RURAL,
+        # solo urbana → URBANA, mixta → sin filtro), para no agregar población de la otra zona.
+        filtros = {"cod": cod, "regimen": basicos.get("regimen"),
+                   "modalidad_pago": basicos.get("modalidad_pago"), "zona": zona_de_nt(basicos)}
 
-        filas = self.pob.filas_pendientes(filtros)
+        # Al confirmar se bloquean las filas (igual que al guardar la NT); la verificación solo cuenta
+        filas = self.pob.filas_pendientes(filtros, bloquear=confirmar)
         existentes = self.nts.identificaciones_en_nt(id_nt)
         nuevos = [r for r in filas if r.get("identificacion") not in existentes]
         total_anterior = len(existentes)
@@ -330,14 +380,14 @@ class NotaTecnicaService:
         self._repoblar_servicios(id_nt, filas_totales)
         self._recalcular_totales(id_nt)
 
-        # NOTA: no se marca user_asignado aquí. El marcado ocurre solo al
-        # "Confirmar y asignar" el contrato (ConcertacionService.asignar_contrato).
+        # Los registros agregados también quedan asignados a esta NT (igual que al guardarla)
+        asignados = self._reservar_poblacion(nt["codigo_nt"], nuevos)
 
         total_nuevo = total_anterior + len(nuevos)
         auditoria_service.registrar(self.db, id_usuario, "notas_tecnicas", id_nt, "ACTUALIZAR_POB",
                                     antes={"pob_susceptible": total_anterior},
                                     despues={"codigo_nt": nt["codigo_nt"], "registros_nuevos": len(nuevos),
-                                             "total_nuevo": total_nuevo})
+                                             "total_nuevo": total_nuevo, "poblacion_asignada": asignados})
         self.db.commit()
         return {"nuevos": len(nuevos), "total_anterior": total_anterior, "total_nuevo": total_nuevo,
                 "resumen": f"La NT tenía {total_anterior} registros. Se agregaron {len(nuevos)} "
@@ -405,10 +455,10 @@ class NotaTecnicaService:
                     (id_nota_tecnica, id_prestador, tipo_documento, identificacion, nombre1,
                      sexo, fecha_nacimiento, edad, curso_vida, area_residencia, tipo_poblacion,
                      telefono, nit, codigo_habilitacion, ips_primaria, departamento, municipio,
-                     regimen, estado, patologia, resultado_creatinina, fecha_creatinina,
+                     direccion, regimen, estado, patologia, resultado_creatinina, fecha_creatinina,
                      tasa_filtracion, estadio, created_at)
                 VALUES (:id,:pss,:tdoc,:ident,:nom,:sexo,:fnac,:edad,:cv,:zona,:tpob,:tel,:nit,
-                        :cod,:ips,:dep,:mun,:reg,:est,:pat,:crea,:fcrea,:tfg,:estadio,NOW())
+                        :cod,:ips,:dep,:mun,:dir,:reg,:est,:pat,:crea,:fcrea,:tfg,:estadio,NOW())
                 ON CONFLICT (id_nota_tecnica, identificacion) DO NOTHING
             """), {"id": id_nt, "pss": id_pss, "tdoc": r.get("tipo_id"), "ident": r.get("identificacion"),
                    "nom": r.get("nombre_completo"), "sexo": r.get("genero"),
@@ -416,6 +466,7 @@ class NotaTecnicaService:
                    "zona": r.get("zona"), "tpob": r.get("desc_tipo_poblacion") or r.get("tipo_poblacion"),
                    "tel": r.get("telefono"), "nit": r.get("nit_prestador"), "cod": r.get("cod_habilitacion"),
                    "ips": r.get("razon_social"), "dep": r.get("departamento"), "mun": r.get("municipio"),
+                   "dir": r.get("direccion"),
                    "reg": r.get("regimen"), "est": r.get("estado"), "pat": r.get("patologia"),
                    "crea": r.get("creatinina"), "fcrea": r.get("fecha_creatinina"),
                    "tfg": r.get("tfg"), "estadio": (r.get("estadio_erc") or "SIN ESTADIO")})
@@ -428,20 +479,16 @@ class NotaTecnicaService:
 
     def _catalogo_servicios(self):
         return [dict(r._mapping) for r in self.db.execute(
-            text("SELECT id, patologia, estadio, frec_anual, frec_mensual, tarifa_referencia "
+            text("SELECT id, patologia, estadio, sexo, frec_anual, frec_mensual, tarifa_referencia "
                  "FROM nt_cv_catalogo_servicios WHERE activo = TRUE"))]
 
     def _pob_por_servicio(self, filas, svc) -> int:
-        ests = ESTADIO_MAP.get(str(svc["estadio"]).upper(), [str(svc["estadio"])])
-        pat = _pat_norm(svc["patologia"])
-        return sum(1 for r in filas
-                   if _pat_norm(r.get("patologia")) == pat
-                   and (r.get("estadio_erc") or "SIN ESTADIO").upper() in [e.upper() for e in ests])
+        return poblacion_por_servicio(filas, svc)   # regla única (función del módulo)
 
     def _poblar_servicios(self, id_nt, filas, edits: dict | None = None):
         """Inserta las filas de servicios de la NT. Si el formulario envió valores
         editados (población/tarifa por id de catálogo) se guardan esos; si no, se usa
-        la población calculada por COUNTIFS y la tarifa de referencia del catálogo."""
+        la población calculada por COUNTIFS y la tarifa del catálogo por CUPS (VALOR UNITARIO)."""
         edits = edits or {}
         for svc in self._catalogo_servicios():
             ed = edits.get(int(svc["id"]), {})
@@ -484,20 +531,9 @@ class NotaTecnicaService:
             """), {"id": id_nt, "cat": med[0], "pob": pob, "fm": med[1], "cu": cu})
 
     def _recalcular_totales(self, id_nt):
-        tot_svc = int(self.db.execute(text(
-            "SELECT COALESCE(SUM(costo_total),0) FROM nt_cv_servicios_nt WHERE id_nota_tecnica=:id"),
-            {"id": id_nt}).scalar() or 0)
-        tot_med = int(self.db.execute(text(
-            "SELECT COALESCE(SUM(costo_anual),0) FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica=:id"),
-            {"id": id_nt}).scalar() or 0)
-        self.db.execute(text("""
-            UPDATE notas_tecnicas SET valor_total_servicios=:s, valor_total_medicamentos=:m, updated_at=NOW()
-            WHERE id=:id"""), {"s": tot_svc, "m": tot_med, "id": id_nt})
-        # Valor de la NT para su período: anual × periodo_meses / 12
-        self.db.execute(text(
-            "UPDATE nt_cv_datos_basicos SET valor_nota_tecnica = ROUND(:v * periodo_meses / 12.0) "
-            "WHERE id_nota_tecnica=:id"),
-            {"v": tot_svc + tot_med, "id": id_nt})
+        # Costos de servicios con las fórmulas de la plantilla (función única calculo_servicio)
+        # y totales de la NT para su período: un solo lugar para el cálculo (repositorio de ítems)
+        NotaItemsRepository(self.db).recalcular_totales(id_nt)
 
 
 def _sumar_meses(d: date, meses: int) -> date:

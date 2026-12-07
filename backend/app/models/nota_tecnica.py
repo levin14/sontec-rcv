@@ -2,7 +2,7 @@
 mapeados a las tablas EXISTENTES."""
 from sqlalchemy import (
     Column, Integer, SmallInteger, BigInteger, String, Text, Date,
-    DateTime, Numeric, ForeignKey
+    DateTime, Numeric, ForeignKey, Boolean
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
@@ -50,6 +50,7 @@ class NtCvDatosBasicos(Base):
     fecha_inicio = Column(Date)   # vigencia del contrato: inicio
     fecha_fin = Column(Date)      # vigencia del contrato: fin
     periodo_meses = Column(SmallInteger, default=12)
+    periodo_meses_enviado = Column(SmallInteger)   # período al enviar a concertación (se restaura al devolver)
     modalidad_pago = Column(String(20), default="CAPITA")
     fase_atencion = Column(String(30))
     valor_nota_tecnica = Column(BigInteger, default=0)
@@ -62,7 +63,8 @@ class NtCvDatosBasicos(Base):
     pob_u2_centro = Column(Integer, default=0)
     pob_r1_rural = Column(Integer, default=0)
     pob_r2_disperso = Column(Integer, default=0)
-    # Tipo de población: Comunidades indígenas / Otro grupo poblacional
+    # Tipo de población: Indígena (antes «Comunidades indígenas») / No indígena (pob_otro_grupo cuenta
+    # «No indígena», antes «Otro grupo poblacional»; se conserva el nombre de la columna)
     pob_indigena = Column(Integer, default=0)
     pob_otro_grupo = Column(Integer, default=0)
 
@@ -111,6 +113,12 @@ class NtCvServicioNt(Base):
     frec_mensual_cache = Column(Numeric(8, 6), default=0.083333)
     tarifa = Column(Integer, default=0)
     costo_total = Column(BigInteger)  # columna generada en BD (solo lectura)
+    # Versión de Concertación (migración 0007): fila excluida SOLO en Concertación (no se borra; al
+    # devolver se restaura) y la tarifa con que la NT se envió (se restaura al devolver)
+    excluido_concertacion = Column(Boolean, nullable=False, default=False)
+    excluido_por = Column(Integer, ForeignKey("usuarios.id"))
+    excluido_en = Column(DateTime)
+    tarifa_enviada = Column(Integer)
 
     nota = relationship("NotaTecnica", back_populates="servicios")
 
@@ -125,6 +133,10 @@ class NtCvMedicamentoNt(Base):
     frec_mensual_cache = Column(SmallInteger, default=30)
     costo_unitario = Column(Integer, default=0)
     costo_anual = Column(BigInteger)  # columna generada en BD (solo lectura)
+    # Versión de Concertación (migración 0007): fila excluida SOLO en Concertación
+    excluido_concertacion = Column(Boolean, nullable=False, default=False)
+    excluido_por = Column(Integer, ForeignKey("usuarios.id"))
+    excluido_en = Column(DateTime)
 
     nota = relationship("NotaTecnica", back_populates="medicamentos")
 

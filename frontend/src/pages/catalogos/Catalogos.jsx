@@ -1,38 +1,54 @@
 import { useState, useEffect, useCallback } from 'react';
 import {
-  listarServicios, crearServicio, editarServicio,
+  listarServicios, crearServicio, editarServicio, resumenMismoCups,
   listarMedicamentos, crearMedicamento, editarMedicamento, eliminarCatalogo,
 } from '../../api/catalogos';
 import { useAuth } from '../../context/AuthContext';
 import TotalFilas from '../../components/TotalFilas';
+// Formulario ÚNICO de servicio (también lo usa «Agregar Servicio / Tecnología» de Editar NT) y
+// sus constantes compartidas (formatos, patologías, estadios, agrupadores)
+import FormServicio, {
+  AvisosForm, fmtCOP, fmtFrec, PATOLOGIAS, ESTADIOS, AGRUPADORES,
+} from '../../components/FormServicio';
+// Cálculo ÚNICO de servicios (fórmulas de la Plantilla 2027 V2)
+import {
+  frecuenciasReferencia, ETIQUETA_PERIODICIDAD, normalizarPeriodicidad,
+} from '../../utils/calculoServicio';
 
-const fmtCOP = (n) => '$' + Math.round(Number(n) || 0).toLocaleString('es-CO');
-// Frecuencias: sin ceros de relleno ("4" en vez de "4.0000"), hasta 6 decimales
-const fmtFrec = (n) => Number(n || 0).toLocaleString('es-CO', { maximumFractionDigits: 6 });
 const POR_PAGINA = 25;
-const PATOLOGIAS = ['DM', 'HTA', 'MIXTOS'];
-const ESTADIOS = ['1y2', '2', '3A', '3B', '4', '5', 'SIN ESTADIO'];
 // Color por patología (mismo criterio en todo SONTEC: identidad, no estado)
-const COLOR_PAT = { DM: 'bg-info text-dark', HTA: 'bg-danger', MIXTOS: 'bg-primary' };
+const COLOR_PAT = { DM: 'bg-info text-dark', HTA: 'bg-danger', MIXTO: 'bg-primary', MIXTOS: 'bg-primary' };
 
 const svcVacio = {
-  patologia: 'DM', estadio: '1y2', codigo_cups: '', descripcion: '', servicios_habilitados: 1,
-  agrupador: '', desc_agrupador: '', frec_gpc: '', frec_anual: 1, frec_mensual: 0.083333,
+  patologia: 'DM', estadio: '1y2', codigo_cups: '', descripcion: '', servicios_habilitados: 1, sexo: 'AMBOS',
+  agrupador: '', desc_agrupador: '', frec_gpc: 'ANUAL', frec_anual: 1, frec_mensual: 0.083333,
   tarifa_referencia: 0, activo: true,
 };
+// Campos del formulario que se pueden igualar en todos los registros del mismo CUPS
+// (columna = la que se compara en el resumen del backend; ver = cómo se muestra el valor nuevo)
+const CAMPOS_CUPS = {
+  descripcion:           { etiqueta: 'Descripción',           columna: 'descripcion',           ver: v => v },
+  desc_agrupador:        { etiqueta: 'Agrupador',             columna: 'desc_agrupador',        ver: v => v },
+  frec_gpc:              { etiqueta: 'Periodicidad',          columna: 'frec_gpc',              ver: v => ETIQUETA_PERIODICIDAD[v] || v },
+  // Catálogo de tarifas por CUPS: el valor unitario se iguala SIEMPRE en todo el CUPS (backend)
+  tarifa_referencia:     { etiqueta: 'Valor unitario',        columna: 'tarifa_referencia',     ver: v => fmtCOP(v) },
+  servicios_habilitados: { etiqueta: 'Servicios habilitados', columna: 'servicios_habilitados', ver: v => v },
+};
+// Simulación del cálculo en el formulario (no se guarda): período y población.
+// En cada NT se usan su período y su población reales.
+const SIM_INICIAL = { periodo: 12, poblacion: 0 };
 const medVacio = {
   codigo_cum: '', nombre: '', forma_farmaceutica: '', principio_activo: '', concentracion: '',
   via_administracion: '', frec_diaria: 1, frec_mensual: 30, costo_unitario_referencia: 0, activo: true,
 };
 const FILTROS_VACIOS = { q: '', activo: '', pat: '', est: '', cups: '' };
 
-// Frecuencia mensual derivada (regla que cumplen todos los servicios del catálogo)
-const mensualServicio = (anual) => Math.round((Number(anual) || 0) / 12 * 1e6) / 1e6;
 
 /**
  * Módulo "Modificar Tecnologías": catálogos de Servicios y Tecnologías y de Medicamentos.
  * Lista con filtros (búsqueda con espera, patología, estadio, CUPS, estado), paginación,
- * columna "En uso" (NT que usan el ítem) y acciones según los permisos del rol.
+ * columnas Descripción y Agrupador en varias líneas (scroll horizontal) y acciones según los
+ * permisos del rol. Un ítem usado en alguna NT se inactiva en lugar de eliminarse.
  */
 export default function Catalogos() {
   const { puede } = useAuth();
@@ -51,8 +67,11 @@ export default function Catalogos() {
   const [modal, setModal] = useState(null);                  // ítem en edición (o nuevo)
   const [modalOrig, setModalOrig] = useState('');
   const [msg, setMsg] = useState('');
+  const [exitoModal, setExitoModal] = useState('');          // confirmación de guardado DENTRO del formulario (servicios)
   const [guardando, setGuardando] = useState(false);
   const [confirmar, setConfirmar] = useState(null);          // ítem a eliminar / inactivar
+  const [confirmarCups, setConfirmarCups] = useState(null);  // { total, campos, valores } antes de guardar en el mismo CUPS
+  const [sim, setSim] = useState(SIM_INICIAL);               // simulación del cálculo (servicios)
 
   const svc = tab === 'svc';
   const setFiltro = (k, v) => { setF(x => ({ ...x, [k]: v })); setPagina(1); };
@@ -87,7 +106,7 @@ export default function Catalogos() {
   // ─────────── Modal crear / editar ───────────
   function abrir(row) {
     const inicial = row ? { ...row } : (svc ? { ...svcVacio } : { ...medVacio });
-    setMsg(''); setModal(inicial); setModalOrig(JSON.stringify(inicial));
+    setMsg(''); setExitoModal(''); setModal(inicial); setModalOrig(JSON.stringify(inicial)); setSim(SIM_INICIAL);
   }
   // No se cierra al hacer clic afuera; si hay cambios, pide confirmación
   function cerrarModal() {
@@ -96,35 +115,81 @@ export default function Catalogos() {
   }
   const set = (k, v) => setModal(m => {
     const n = { ...m, [k]: v };
-    // Frecuencia mensual calculada: servicios = anual ÷ 12 · medicamentos = diaria × 30 (editable)
-    if (svc && k === 'frec_anual') n.frec_mensual = mensualServicio(v);
+    // Servicios: las frecuencias de referencia (12 meses) se derivan de la periodicidad GPC con la
+    // función única (no se escriben a mano). Medicamentos: mensual sugerida = diaria × 30 (editable)
+    if (svc && k === 'frec_gpc') [n.frec_anual, n.frec_mensual] = frecuenciasReferencia(v);
+    // Agrupador: la descripción elegida define también su código (88 / 89 / 90)
+    if (svc && k === 'desc_agrupador') n.agrupador = AGRUPADORES.find(a => a.nombre === v)?.codigo || '';
     if (!svc && k === 'frec_diaria') n.frec_mensual = (Number(v) || 0) * 30;
     return n;
   });
 
   function validar(m) {
     const faltan = svc
-      ? [['codigo_cups', 'CUPS'], ['descripcion', 'Descripción']].filter(([k]) => !String(m[k] || '').trim())
+      ? [['codigo_cups', 'CUPS'], ['descripcion', 'Descripción'], ['desc_agrupador', 'Agrupador'], ['frec_gpc', 'Periodicidad']]
+          .filter(([k]) => !String(m[k] || '').trim())
       : [['codigo_cum', 'CUM/IUM'], ['nombre', 'Nombre']].filter(([k]) => !String(m[k] || '').trim());
     if (faltan.length) return `Complete: ${faltan.map(([, t]) => t).join(', ')}.`;
-    const nums = svc ? [['frec_anual', 'Frec. anual'], ['tarifa_referencia', 'Tarifa']]
+    const nums = svc ? [['servicios_habilitados', 'Servicios habilitados'], ['tarifa_referencia', 'Valor unitario']]
                      : [['frec_diaria', 'Frec. diaria'], ['frec_mensual', 'Frec. mensual'], ['costo_unitario_referencia', 'Costo unitario']];
     const malos = nums.filter(([k]) => !(Number(m[k]) >= 0) || m[k] === '');
     return malos.length ? `Valor no válido en: ${malos.map(([, t]) => t).join(', ')}.` : '';
   }
 
+  // Campos que se copian a todos los registros con el mismo CUPS, SOLO si el usuario los cambió
+  // (así cambiar la tarifa no borra la frecuencia propia de cada estadio ni las descripciones
+  // «(Inicial)/(Segunda)/(Tercera)»). Patología, estadio y estado nunca se copian.
+  function camposCambiados(m) {
+    const o = JSON.parse(modalOrig || '{}');
+    const txt = (v) => String(v ?? '').trim();
+    return Object.keys(CAMPOS_CUPS).filter(k =>
+      k === 'frec_gpc' ? normalizarPeriodicidad(m[k]) !== normalizarPeriodicidad(o[k])
+      : k === 'tarifa_referencia' || k === 'servicios_habilitados' ? Number(m[k]) !== Number(o[k])
+      : txt(m[k]) !== txt(o[k]));
+  }
+
   async function guardar() {
     const err = validar(modal);
     if (err) { setMsg(err); return; }
-    setMsg(''); setGuardando(true);
+    // Editar servicio con campos cambiados: antes de guardar, confirmar cuántos registros del
+    // mismo CUPS se van a actualizar (si es el único registro con ese CUPS, se guarda directo)
+    if (svc && modal.id) {
+      const campos = camposCambiados(modal);
+      if (campos.length) {
+        try {
+          const r = await resumenMismoCups(modal.id);
+          if (!r.success) { setMsg(r.message); return; }
+          if (r.data.total > 1) { setConfirmarCups({ ...r.data, campos }); return; }
+        } catch (e) { setMsg(e.response?.data?.message || e.message); return; }
+      }
+      return guardarServicio(campos);
+    }
+    return guardarServicio([]);
+  }
+
+  async function guardarServicio(camposCups) {
+    setConfirmarCups(null);
+    setMsg(''); setExitoModal(''); setGuardando(true);
     try {
       let r;
-      if (svc) r = modal.id ? await editarServicio(modal.id, modal) : await crearServicio(modal);
+      if (svc) r = modal.id ? await editarServicio(modal.id, { ...modal, campos_cups: camposCups })
+                            : await crearServicio(modal);
       else     r = modal.id ? await editarMedicamento(modal.id, modal) : await crearMedicamento(modal);
       if (r.success) {
         const et = svc ? modal.codigo_cups : modal.codigo_cum;
-        avisar(`${svc ? 'Servicio' : 'Medicamento'} ${et} ${modal.id ? 'actualizado' : 'creado'}.`);
-        setModal(null); cargar();
+        const n = r.data?.actualizados || 1;
+        const texto = `${svc ? 'Servicio' : 'Medicamento'} ${et} ${modal.id ? 'actualizado' : 'creado'}${n > 1 ? ` en ${n} registros` : ''}.`;
+        if (svc) {
+          // Servicios: la confirmación se muestra DENTRO del formulario y el modal sigue abierto.
+          // Si era nuevo, el formulario pasa a editar el registro recién creado (con su id), así
+          // un segundo «Guardar» actualiza en lugar de crear un duplicado.
+          const guardado = modal.id ? modal : { ...modal, id: r.data?.id };
+          setModal(guardado); setModalOrig(JSON.stringify(guardado));   // sin cambios pendientes al cerrar
+          setExitoModal(texto);
+        } else {
+          avisar(texto); setModal(null);
+        }
+        cargar();                                                    // refresca la tabla de fondo
       } else setMsg(r.message);
     } catch (e) { setMsg(e.response?.data?.message || e.message); }
     finally { setGuardando(false); }
@@ -142,10 +207,9 @@ export default function Catalogos() {
 
   const desde = data.total ? (data.pagina - 1) * POR_PAGINA + 1 : 0;
   const hasta = Math.min(data.pagina * POR_PAGINA, data.total);
-  const columnas = svc ? 11 : 12;
-  const enUso = (r) => (r.en_uso > 0
-    ? <span className="badge bg-warning text-dark" title={`Se usa en ${r.en_uso} nota(s) técnica(s)`}>{r.en_uso} NT</span>
-    : <span className="text-muted">—</span>);
+  // Sin columna «En uso»: el dato en_uso se sigue usando para la eliminación protegida
+  // (botón Inactivar en vez de Eliminar y su diálogo) y el aviso del formulario
+  const columnas = 11;   // servicios y medicamentos: 11 columnas (en servicios se quitó Sexo)
   const estado = (r) => (r.activo ? <span className="badge bg-success">Activo</span> : <span className="badge bg-secondary">Inactivo</span>);
   const acciones = (r) => (
     <td className="text-nowrap">
@@ -217,11 +281,15 @@ export default function Catalogos() {
           filas; scroll vertical interno, encabezado fijo y columna de acciones fija. Mismo alto que todas las tablas. */}
       <div className="tbl-scroll tabla-scroll">
         {svc ? (
-          <table className="table table-hover s-tbl tabla-acciones-fija" style={{ minWidth: 1150 }}>
+          // Más ancha que la pantalla a propósito: Descripción y Agrupador se leen completos (texto
+          // en varias líneas) y el resto se recorre con el scroll horizontal del contenedor
+          <table className="table table-hover s-tbl tabla-acciones-fija" style={{ minWidth: 1500 }}>
             <thead><tr>
-              <th>ID</th><th>Pat.</th><th>Estadio</th><th>CUPS</th><th>Descripción</th>
-              <th className="text-end">F. anual</th><th className="text-end">F. mensual</th><th className="text-end">Tarifa</th>
-              <th className="text-center">En uso</th><th>Estado</th><th>Acciones</th>
+              <th>ID</th><th>Pat.</th><th>Estadio</th><th>CUPS</th><th>Descripción</th><th>Agrupador</th>
+              <th>Periodicidad</th>
+              <th className="text-end" title="Frecuencia de uso para 12 meses: MIN(12; REDONDEAR.MAS(12 / divisor))">Frec. uso (12 m)</th>
+              <th className="text-end" title="Tarifa por CUPS (igual en todos los registros del CUPS)">Valor unitario</th>
+              <th>Estado</th><th>Acciones</th>
             </tr></thead>
             <tbody>
               {!cargando && data.data.length === 0 && <FilaVacia cols={columnas} hayFiltros={hayFiltros} limpiar={limpiar} />}
@@ -230,13 +298,13 @@ export default function Catalogos() {
                   <td className="text-muted">{r.id}</td>
                   <td><span className={`badge ${COLOR_PAT[r.patologia] || 'bg-secondary'}`}>{r.patologia}</span></td>
                   <td className="text-nowrap">{r.estadio}</td>
+                  {/* (Se quitó la columna Sexo: se ve y se edita en el formulario del servicio) */}
                   <td><code>{r.codigo_cups}</code></td>
-                  <td title={[r.descripcion, r.desc_agrupador].filter(Boolean).join('\nAgrupador: ')}
-                      style={{ maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.descripcion}</td>
+                  <td className="celda-multilinea" style={{ minWidth: 340 }}>{r.descripcion}</td>
+                  <td className="celda-multilinea" style={{ minWidth: 260 }}>{r.desc_agrupador || '—'}</td>
+                  <td className="text-nowrap" style={{ fontSize: '.72rem' }}>{ETIQUETA_PERIODICIDAD[r.frec_gpc] || r.frec_gpc || '—'}</td>
                   <td className="text-end tabular">{fmtFrec(r.frec_anual)}</td>
-                  <td className="text-end tabular">{fmtFrec(r.frec_mensual)}</td>
                   <td className="text-end tabular">{fmtCOP(r.tarifa_referencia)}</td>
-                  <td className="text-center">{enUso(r)}</td>
                   <td>{estado(r)}</td>
                   {acciones(r)}
                 </tr>
@@ -248,7 +316,7 @@ export default function Catalogos() {
             <thead><tr>
               <th>ID</th><th>CUM</th><th>Nombre</th><th>Principio activo</th><th>Concentr.</th><th>Vía</th>
               <th className="text-end">F. diaria</th><th className="text-end">F. mensual</th><th className="text-end">Costo U.</th>
-              <th className="text-center">En uso</th><th>Estado</th><th>Acciones</th>
+              <th>Estado</th><th>Acciones</th>
             </tr></thead>
             <tbody>
               {!cargando && data.data.length === 0 && <FilaVacia cols={columnas} hayFiltros={hayFiltros} limpiar={limpiar}
@@ -264,7 +332,6 @@ export default function Catalogos() {
                   <td className="text-end tabular">{fmtFrec(r.frec_diaria)}</td>
                   <td className="text-end tabular">{fmtFrec(r.frec_mensual)}</td>
                   <td className="text-end tabular">{fmtCOP(r.costo_unitario_referencia)}</td>
-                  <td className="text-center">{enUso(r)}</td>
                   <td>{estado(r)}</td>
                   {acciones(r)}
                 </tr>
@@ -298,7 +365,8 @@ export default function Catalogos() {
               <button className="btn-close" onClick={cerrarModal} aria-label="Cerrar"></button>
             </div>
             <div className="modal-sontec-body">
-              {msg && <div className="alert alert-danger py-2"><i className="fas fa-triangle-exclamation me-2"></i>{msg}</div>}
+              {/* Confirmación de guardado arriba de los campos: visible sin cerrar el formulario */}
+              <AvisosForm exito={exitoModal} onCerrarExito={() => setExitoModal('')} error={msg} />
               {modal.en_uso > 0 && (
                 <div className="alert alert-info py-2" style={{ fontSize: '.78rem' }}>
                   <i className="fas fa-circle-info me-2"></i>
@@ -306,42 +374,9 @@ export default function Catalogos() {
                   las NT ya creadas conservan su tarifa y frecuencias.
                 </div>)}
               {svc ? (
-                <>
-                  <div className="sec-label mt-0">Identificación</div>
-                  <div className="row g-2">
-                    <div className="col-md-3"><label className="form-label-xs">Patología *</label>
-                      <select className="form-select form-select-sm" value={modal.patologia} onChange={e => set('patologia', e.target.value)}>
-                        {PATOLOGIAS.map(x => <option key={x}>{x}</option>)}</select></div>
-                    <div className="col-md-3"><label className="form-label-xs">Estadio *</label>
-                      <select className="form-select form-select-sm" value={modal.estadio} onChange={e => set('estadio', e.target.value)}>
-                        {ESTADIOS.map(x => <option key={x}>{x}</option>)}</select></div>
-                    <div className="col-md-3"><label className="form-label-xs">CUPS *</label>
-                      <input className="form-control form-control-sm" value={modal.codigo_cups} onChange={e => set('codigo_cups', e.target.value)} /></div>
-                    <div className="col-md-3"><label className="form-label-xs">Estado</label>
-                      <select className="form-select form-select-sm" value={modal.activo ? '1' : '0'} onChange={e => set('activo', e.target.value === '1')}>
-                        <option value="1">Activo</option><option value="0">Inactivo</option></select></div>
-                    <div className="col-12"><label className="form-label-xs">Descripción *</label>
-                      <input className="form-control form-control-sm" value={modal.descripcion} onChange={e => set('descripcion', e.target.value)} /></div>
-                    <div className="col-md-9"><label className="form-label-xs">Agrupador</label>
-                      <input className="form-control form-control-sm" value={modal.desc_agrupador || ''} onChange={e => set('desc_agrupador', e.target.value)} /></div>
-                    <div className="col-md-3"><label className="form-label-xs">Frec. GPC</label>
-                      <input className="form-control form-control-sm" value={modal.frec_gpc || ''} placeholder="Ej. trimestral"
-                             onChange={e => set('frec_gpc', e.target.value)} /></div>
-                  </div>
-                  <div className="sec-label">Frecuencia y tarifa</div>
-                  <div className="row g-2">
-                    <div className="col-md-4"><label className="form-label-xs">Frec. anual *</label>
-                      <input type="number" min={0} step="any" className="form-control form-control-sm" value={modal.frec_anual}
-                             onChange={e => set('frec_anual', e.target.value)} /></div>
-                    <div className="col-md-4"><label className="form-label-xs">Frec. mensual</label>
-                      <input type="text" className="form-control form-control-sm nt-ro" readOnly tabIndex={-1} value={fmtFrec(modal.frec_mensual)} />
-                      <small className="text-muted" style={{ fontSize: '.66rem' }}>Se calcula: frec. anual ÷ 12</small></div>
-                    <div className="col-md-4"><label className="form-label-xs">Tarifa de referencia *</label>
-                      <input type="number" min={0} className="form-control form-control-sm" value={modal.tarifa_referencia}
-                             onChange={e => set('tarifa_referencia', e.target.value)} />
-                      <small className="text-muted" style={{ fontSize: '.66rem' }}>{fmtCOP(modal.tarifa_referencia)}</small></div>
-                  </div>
-                </>
+                /* Formulario ÚNICO de servicio (el mismo de «Agregar Servicio / Tecnología» de Editar NT);
+                   aquí el destino es el CATÁLOGO: todo editable y el cálculo con datos de simulación */
+                <FormServicio servicio={modal} onCampo={set} sim={sim} onSim={setSim} />
               ) : (
                 <>
                   <div className="sec-label mt-0">Identificación</div>
@@ -381,6 +416,37 @@ export default function Catalogos() {
               <button className="btn btn-sm btn-secondary" onClick={cerrarModal}>Cancelar</button>
               <button className="btn btn-sm btn-success" onClick={guardar} disabled={guardando}>
                 <i className={`fas ${guardando ? 'fa-spinner fa-spin' : 'fa-floppy-disk'} me-1`}></i>Guardar</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ─────────── Confirmación: guardar en todos los registros del mismo CUPS ─────────── */}
+      {confirmarCups && (
+        <div className="modal-backdrop-sontec">
+          <div className="modal-sontec" style={{ maxWidth: 520 }} role="alertdialog" aria-modal="true">
+            <div className="modal-sontec-head">
+              <strong><i className="fas fa-layer-group me-2"></i>Actualizar el CUPS {confirmarCups.codigo_cups}</strong>
+              <button className="btn-close" onClick={() => setConfirmarCups(null)} aria-label="Cerrar"></button>
+            </div>
+            <div className="modal-sontec-body" style={{ fontSize: '.85rem' }}>
+              <div className="alert alert-warning py-2">
+                Se actualizarán <strong>{confirmarCups.total} registros</strong> con el CUPS <code>{confirmarCups.codigo_cups}</code>.
+                Cada uno conserva su patología, estadio y estado.</div>
+              <div className="sec-label">Campos que se igualan</div>
+              <ul className="mb-0 ps-3">
+                {confirmarCups.campos.map(k => {
+                  const distintos = (confirmarCups.valores[CAMPOS_CUPS[k].columna] || []).length;
+                  return (
+                    <li key={k}><strong>{CAMPOS_CUPS[k].etiqueta}:</strong> {CAMPOS_CUPS[k].ver(modal[k])}
+                      {distintos > 1 && <span className="text-danger"> · hoy hay {distintos} valores distintos en este CUPS</span>}</li>);
+                })}
+              </ul>
+            </div>
+            <div className="modal-sontec-foot">
+              <button className="btn btn-sm btn-secondary" onClick={() => setConfirmarCups(null)}>Cancelar</button>
+              <button className="btn btn-sm btn-success" onClick={() => guardarServicio(confirmarCups.campos)} disabled={guardando}>
+                <i className="fas fa-floppy-disk me-1"></i>Guardar en {confirmarCups.total} registros</button>
             </div>
           </div>
         </div>

@@ -6,6 +6,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { getDashboard } from '../api/dashboard';
 import Kpi from '../components/Kpi';
+import AvisoSinPendiente, { sinPendiente } from '../components/AvisoSinPendiente';
 import { ETAPAS, ESTADOS_CICLO, etapaDe, etiquetaEstado } from '../utils/cicloNT';
 
 const fmtCOP = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
@@ -13,8 +14,10 @@ const fmtNum = (n) => Number(n || 0).toLocaleString('es-CO');
 // Porcentaje con un decimal (solo para mostrar; no altera los valores del backend)
 const pct = (parte, total) => (total ? ((parte / total) * 100).toLocaleString('es-CO', { maximumFractionDigits: 1 }) : '0') + ' %';
 
-// Colores de las gráficas tomados del tema (sontec.css): color principal #5F9EA0 y estados.
-const C = { principal: '#5F9EA0', pendiente: '#d03b3b', rejilla: '#e7f0f1', eje: '#71717a', tinta2: '#52525b' };
+// Colores de las gráficas tomados del tema (sontec.css): color principal #5F9EA0 y estados
+// (--alerta para la población en una NT aún sin contrato, --critico para la que no está en ninguna NT).
+const C = { principal: '#5F9EA0', en_nt: '#fab219', pendiente: '#d03b3b', subsidiado: '#5F9EA0',
+            contributivo: '#3d6f71', rejilla: '#e7f0f1', eje: '#71717a', tinta2: '#52525b' };
 
 // Etiqueta de cada estado: ciclo de vida compartido, con la etapa (①②③) al inicio
 const etiquetaConEtapa = (e) => {
@@ -26,10 +29,22 @@ const etiquetaConEtapa = (e) => {
 const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
 const fmtMes = (m) => { const [a, mm] = String(m).split('-'); return MESES[Number(mm) - 1] ? `${MESES[Number(mm) - 1]} ${a}` : m; };
 
-// Eje de conteos ajustado al máximo real (evita que con valores 1–2 el eje llegue hasta 4)
+// Eje de conteos con marcas ENTERAS y redondas (0, 2, 4, 6, 8…). Antes se pedían 5 marcas sobre
+// [0, máximo]: con un máximo de 7 salían marcas como 1,75 que recharts redondeaba y repetía.
 const ejeConteo = (filas) => {
   const max = Math.max(1, ...filas.map(f => f.n || 0));
-  return { domain: [0, max], tickCount: Math.min(max, 4) + 1, allowDecimals: false };
+  // Paso «redondo» (1, 2, 2,5 o 5 × 10ⁿ, entero) para que haya como máximo 5 tramos
+  const mag = Math.pow(10, Math.floor(Math.log10(Math.max(1, max / 5))));
+  const paso = [1, 2, 2.5, 5, 10].map(f => f * mag).find(p => Number.isInteger(p) && max / p <= 5) || 10 * mag;
+  const tope = Math.ceil(max / paso) * paso;
+  const ticks = Array.from({ length: tope / paso + 1 }, (_, i) => i * paso);
+  return { domain: [0, tope], ticks, allowDecimals: false };
+};
+
+// Régimen de la población: S / C con su nombre completo (como en las tablas de SONTEC)
+const REGIMEN = {
+  subsidiado: { corto: 'S', nombre: 'Subsidiado', color: C.subsidiado },
+  contributivo: { corto: 'C', nombre: 'Contributivo', color: C.contributivo },
 };
 
 // Estilo común de los tooltips: tarjeta blanca con borde del tema
@@ -63,39 +78,58 @@ export default function Dashboard() {
   const [d, setD] = useState(null);
   const [error, setError] = useState('');
 
+  // Carga los indicadores; también al volver a la pestaña/ventana (otros usuarios pueden haber
+  // guardado NT, asignado contratos o cargado población mientras el Dashboard estaba abierto).
   useEffect(() => {
-    getDashboard()
-      .then(r => r.success ? setD(r.data) : setError(r.message))
+    const cargar = () => getDashboard()
+      .then(r => { if (r.success) { setD(r.data); setError(''); } else setError(r.message); })
       .catch(e => setError(e.response?.data?.message || e.message));
+    cargar();
+    const alVolver = () => { if (document.visibilityState === 'visible') cargar(); };
+    window.addEventListener('focus', alVolver);
+    document.addEventListener('visibilitychange', alVolver);
+    return () => { window.removeEventListener('focus', alVolver); document.removeEventListener('visibilitychange', alVolver); };
   }, []);
 
   if (error) return <div className="alert alert-warning">{error}</div>;
   if (!d) return <div className="p-4 text-muted">Cargando indicadores…</div>;
 
-  const pob = d.poblacion || { asignada: 0, pendiente: 0, total: 0 };
+  const pob = d.poblacion || { asignada: 0, en_nt: 0, pendiente: 0, total: 0 };
+  // Grupos que suman el total. «Guardar Nota Técnica» asigna la población (userAsignado = Código NT),
+  // así que «asignada» = ya está en una NT. «En NT sin asignar» solo aparece si queda población en
+  // una NT sin marcar (NT antiguas); si es 0, no se muestra.
   const dataPob = [
-    { name: 'Asignada', value: pob.asignada, color: C.principal },
-    { name: 'Pendiente', value: pob.pendiente, color: C.pendiente },
-  ];
+    { name: 'Asignada a NT', value: pob.asignada || 0, color: C.principal, ayuda: 'Con Código NT (userAsignado)' },
+    { name: 'En NT sin asignar', value: pob.en_nt || 0, color: C.en_nt, ayuda: 'En una NT, pero sin Código NT marcado' },
+    { name: 'Pendiente por asignar', value: pob.pendiente || 0, color: C.pendiente, ayuda: 'Sin nota técnica' },
+  ].filter(p => p.name !== 'En NT sin asignar' || p.value > 0);
+  const porcionesPob = dataPob.filter(p => p.value > 0).length;
+  // Población por régimen (S / C); un régimen distinto se muestra tal cual
+  const porRegimen = (d.por_regimen || []).map(r => {
+    const reg = REGIMEN[String(r.regimen || '').trim().toLowerCase()];
+    return { ...r, etiqueta: reg ? `${reg.corto} · ${reg.nombre}` : r.regimen, color: reg?.color || C.eje,
+             pct: pct(r.n, pob.total) };
+  });
   // Solo presentación: nombre legible del estado y del mes
   // Estados ordenados según el ciclo de vida (no por cantidad), con su etapa
   const ordenCiclo = (e) => { const i = ESTADOS_CICLO.indexOf(e); return i < 0 ? 99 : i; };
   const porEstado = (d.por_estado || []).map(e => ({ ...e, etiqueta: etiquetaConEtapa(e.estado) }))
     .sort((a, b) => ordenCiclo(a.estado) - ordenCiclo(b.estado));
+  // Siempre llegan los 6 meses (con 0 en los meses sin NT)
   const porMes = (d.nt_por_mes || []).map(m => ({ ...m, etiqueta: fmtMes(m.mes) }));
+  const ntSeisMeses = porMes.reduce((s, m) => s + (m.n || 0), 0);
   // Fecha del día con solo la primera letra en mayúscula ("Sábado, 21 de noviembre de 2026")
   const hoyTxt = new Date().toLocaleDateString('es-CO', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
   const hoy = hoyTxt.charAt(0).toUpperCase() + hoyTxt.slice(1);
 
   return (
     <div>
-      {/* Encabezado: título, descripción y fecha del día */}
+      {/* Encabezado: título y fecha del día (sin texto descriptivo) */}
       <div className="pag-encab">
         <div>
           <h5 className="fw-bold mb-0">
             <i className="fas fa-gauge-high me-2 text-secondary"></i>Dashboard · {usuario?.nombre}
           </h5>
-          <div className="pag-sub">Resumen general de notas técnicas y población susceptible</div>
         </div>
         <div className="pag-fecha"><i className="far fa-calendar me-1"></i>{hoy}</div>
       </div>
@@ -106,15 +140,21 @@ export default function Dashboard() {
           <Kpi icono="fa-file-lines" etiqueta="Notas Técnicas" valor={fmtNum(d.total_nt)} ayuda="Total registradas" />
         </div>
         <div className="col-6 col-md-3">
-          <Kpi icono="fa-handshake" etiqueta="Concertadas+" valor={fmtNum(d.nt_concertadas)} claseValor="text-success"
-               ayuda={`${pct(d.nt_concertadas, d.total_nt)} del total`} />
+          {/* NT con contrato = Concertada, En evaluación o Evaluada (antes la etiqueta era «Concertadas+») */}
+          <Kpi icono="fa-handshake" etiqueta="NT con contrato" valor={fmtNum(d.nt_concertadas)} claseValor="text-success"
+               ayuda={`${pct(d.nt_concertadas, d.total_nt)} del total · concertadas y en evaluación`} />
         </div>
         <div className="col-6 col-md-3">
+          {/* Valor de TODAS las NT (incluye las que aún están en proyección); la ayuda muestra cuánto
+              corresponde a NT con contrato */}
           <Kpi icono="fa-sack-dollar" etiqueta="Costo total NT" valor={fmtCOP(d.costo_total)}
-               claseValor="metric-val-sm" ayuda="Servicios + medicamentos" />
+               claseValor="metric-val-sm" ayuda={`Con contrato: ${fmtCOP(d.costo_contrato)}`} />
         </div>
         <div className="col-6 col-md-3">
-          <Kpi icono="fa-users" etiqueta="Pob. pendiente" valor={fmtNum(pob.pendiente)} claseValor="text-danger"
+          {/* Pendiente = 0 → aviso corto en lugar del «0» (se evalúa el dato real, no el 0 por defecto) */}
+          <Kpi icono="fa-users" etiqueta="Pob. pendiente"
+               valor={sinPendiente(d.poblacion?.pendiente) ? <AvisoSinPendiente corto /> : fmtNum(pob.pendiente)}
+               claseValor="text-danger"
                ayuda={`de ${fmtNum(pob.total)} registros`} />
         </div>
       </div>
@@ -122,7 +162,7 @@ export default function Dashboard() {
       <div className="row g-2">
         {/* NT por estado: barras horizontales para que los nombres de estado se lean completos */}
         <div className="col-md-7">
-          <TarjetaGrafica titulo="NT por estado" descripcion="Cantidad de notas técnicas en cada estado" vacio={!porEstado.length}>
+          <TarjetaGrafica titulo="NT por estado" vacio={!porEstado.length}>
             <ResponsiveContainer width="100%" height={Math.max(180, porEstado.length * 34 + 30)}>
               <BarChart data={porEstado} layout="vertical" margin={{ top: 4, right: 32, left: 4, bottom: 4 }}>
                 <CartesianGrid horizontal={false} stroke={C.rejilla} />
@@ -137,17 +177,17 @@ export default function Dashboard() {
           </TarjetaGrafica>
         </div>
 
-        {/* Población asignada vs pendiente: dona con el total en el centro y leyenda con cifras */}
+        {/* Población: con contrato / en NT sin contrato / sin NT. Dona con el total en el centro y leyenda con cifras */}
         <div className="col-md-5">
-          <TarjetaGrafica titulo="Población susceptible" descripcion="Asignada a una NT frente a pendiente por asignar" vacio={!pob.total}>
+          <TarjetaGrafica titulo="Población susceptible" vacio={!pob.total}>
             <div className="graf-dona">
               <div className="graf-dona-graf">
                 <ResponsiveContainer width="100%" height={190}>
                   <PieChart>
-                    {/* Separación entre porciones solo si hay dos porciones con valor */}
-                    <Pie data={dataPob} dataKey="value" nameKey="name" innerRadius={58} outerRadius={82}
-                         paddingAngle={pob.asignada && pob.pendiente ? 2 : 0} stroke="none" startAngle={90} endAngle={-270}>
-                      {dataPob.map(p => <Cell key={p.name} fill={p.color} />)}
+                    {/* Solo las porciones con valor (una porción en 0 dejaba un hueco); separación si hay varias */}
+                    <Pie data={dataPob.filter(p => p.value > 0)} dataKey="value" nameKey="name" innerRadius={58} outerRadius={82}
+                         paddingAngle={porcionesPob > 1 ? 2 : 0} stroke="none" startAngle={90} endAngle={-270}>
+                      {dataPob.filter(p => p.value > 0).map(p => <Cell key={p.name} fill={p.color} />)}
                     </Pie>
                     <Tooltip {...tooltipProps} formatter={(v, n) => [`${fmtNum(v)} (${pct(v, pob.total)})`, n]} />
                   </PieChart>
@@ -159,7 +199,7 @@ export default function Dashboard() {
               </div>
               <ul className="graf-leyenda">
                 {dataPob.map(p => (
-                  <li key={p.name}>
+                  <li key={p.name} title={p.ayuda}>
                     <span className="graf-punto" style={{ background: p.color }}></span>
                     <span className="graf-leyenda-nom">{p.name}</span>
                     <span className="graf-leyenda-val">{fmtNum(p.value)}</span>
@@ -171,9 +211,9 @@ export default function Dashboard() {
           </TarjetaGrafica>
         </div>
 
-        {/* NT por mes: columnas con el color principal (se leen bien aunque haya pocos meses) */}
-        <div className="col-12">
-          <TarjetaGrafica titulo="NT creadas por mes" descripcion="Últimos 6 meses" vacio={!porMes.length}>
+        {/* NT por mes: columnas con el color principal; siempre los 6 meses, con 0 en los meses sin NT */}
+        <div className="col-md-7">
+          <TarjetaGrafica titulo="NT creadas por mes" descripcion={`Últimos 6 meses · ${fmtNum(ntSeisMeses)} NT`} vacio={!ntSeisMeses}>
             <ResponsiveContainer width="100%" height={210}>
               <BarChart data={porMes} margin={{ top: 18, right: 16, left: -12, bottom: 0 }}>
                 <CartesianGrid vertical={false} stroke={C.rejilla} />
@@ -181,7 +221,33 @@ export default function Dashboard() {
                 <YAxis {...ejeConteo(porMes)} tick={{ fontSize: 11, fill: C.eje }} axisLine={false} tickLine={false} />
                 <Tooltip {...tooltipProps} formatter={(v) => [fmtNum(v), 'NT creadas']} />
                 <Bar dataKey="n" fill={C.principal} radius={[4, 4, 0, 0]} maxBarSize={44}>
-                  <LabelList dataKey="n" position="top" style={{ fontSize: 11, fill: '#18181b', fontWeight: 600 }} />
+                  {/* Sin rótulo «0» encima de los meses vacíos */}
+                  <LabelList dataKey="n" position="top" formatter={(v) => (v ? fmtNum(v) : '')}
+                             style={{ fontSize: 11, fill: '#18181b', fontWeight: 600 }} />
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </TarjetaGrafica>
+        </div>
+
+        {/* Población por régimen (S / C): barras horizontales con cantidad y porcentaje (el backend ya lo enviaba
+            y no se mostraba) */}
+        <div className="col-md-5">
+          <TarjetaGrafica titulo="Población por régimen" vacio={!porRegimen.length}>
+            <ResponsiveContainer width="100%" height={210}>
+              <BarChart data={porRegimen} layout="vertical" margin={{ top: 4, right: 96, left: 4, bottom: 4 }}>
+                <CartesianGrid horizontal={false} stroke={C.rejilla} />
+                <XAxis type="number" {...ejeConteo(porRegimen)} tick={{ fontSize: 11, fill: C.eje }} axisLine={false} tickLine={false}
+                       tickFormatter={fmtNum} />
+                <YAxis type="category" dataKey="etiqueta" width={110} tick={{ fontSize: 12, fill: C.tinta2 }} axisLine={false} tickLine={false} />
+                <Tooltip {...tooltipProps} formatter={(v) => [`${fmtNum(v)} (${pct(v, pob.total)})`, 'Registros']} />
+                <Bar dataKey="n" radius={[0, 4, 4, 0]} barSize={22}>
+                  {porRegimen.map(r => <Cell key={r.regimen} fill={r.color} />)}
+                  {/* Cantidad y porcentaje a la derecha de cada barra */}
+                  <LabelList dataKey="n" position="right" content={({ x, y, width, height, index }) => (
+                    <text x={x + width + 6} y={y + height / 2} dy={4} fontSize={11} fill="#18181b" fontWeight={600}>
+                      {fmtNum(porRegimen[index]?.n)} <tspan fill={C.eje} fontWeight={400}>· {porRegimen[index]?.pct}</tspan>
+                    </text>)} />
                 </Bar>
               </BarChart>
             </ResponsiveContainer>

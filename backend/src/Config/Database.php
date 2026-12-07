@@ -20,7 +20,7 @@ final class Database
         if (self::$pdo === null) {
             $host = $_ENV['DB_HOST'] ?? '127.0.0.1';
             $port = $_ENV['DB_PORT'] ?? '5432';
-            $name = $_ENV['DB_NAME'] ?? 'sontec_rcv';
+            $name = $_ENV['DB_NAME'] ?? 'sontec';
             $user = $_ENV['DB_USER'] ?? 'postgres';
             $pass = $_ENV['DB_PASS'] ?? '';
 

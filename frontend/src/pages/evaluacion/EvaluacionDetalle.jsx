@@ -8,6 +8,12 @@ import TotalFilas from '../../components/TotalFilas';
 import Semaforo, { fmtPct } from '../../components/evaluacion/Semaforo';
 import ModalCalcularEvaluacion from '../../components/evaluacion/ModalCalcularEvaluacion';
 import { CicloNT } from '../../components/ciclo/EstadoNT';
+import { obtenerEvaluacionConsulta, diagnosticarActividadConsulta, descargarExcelConsulta } from '../../api/ntEvaluadas';
+
+// Endpoints según el submódulo: «Evaluación NT» (evaluar) o «NT Evaluadas» (consulta, solo lectura).
+// Cada uno tiene su propio permiso en el servidor (evaluacion_nt / nt_evaluadas).
+const API_EVALUAR = { obtener: obtenerEvaluacion, diagnosticar: diagnosticarActividad, excel: descargarExcelEvaluacion };
+const API_CONSULTA = { obtener: obtenerEvaluacionConsulta, diagnosticar: diagnosticarActividadConsulta, excel: descargarExcelConsulta };
 
 const capital = (m) => (m ? m.charAt(0) + m.slice(1).toLowerCase() : '');
 const fmtNum = (n, dec = 0) => Number(n || 0).toLocaleString('es-CO', { maximumFractionDigits: dec });
@@ -26,11 +32,15 @@ const FILTRO_VACIO = { pat: '', est: '', q: '', sem: '', soloEjecucion: false };
  *   · Sin conciliar: registros RIPS que no cayeron en ninguna actividad de la NT.
  *   · Diagnóstico (ventana): en qué filtro se pierden los registros de una actividad.
  * En BORRADOR se puede recalcular, guardar observaciones y cerrar; CERRADA es de solo lectura.
+ * Con `consulta` (submódulo «NT Evaluadas», /evaluacion/evaluadas/:id) TODO es de solo lectura:
+ * usa los endpoints de consulta y no muestra Recalcular / Guardar / Cerrar.
  */
-export default function EvaluacionDetalle() {
+export default function EvaluacionDetalle({ consulta = false }) {
   const { id } = useParams();
   const navigate = useNavigate();
   const { puede } = useAuth();
+  const API = consulta ? API_CONSULTA : API_EVALUAR;
+  const volverA = consulta ? '/evaluacion/evaluadas' : '/evaluacion';
   const [ev, setEv] = useState(null);
   const [error, setError] = useState('');
   const [aviso, setAviso] = useState('');
@@ -45,20 +55,20 @@ export default function EvaluacionDetalle() {
 
   const cargar = useCallback(() => {
     setError('');
-    obtenerEvaluacion(id).then(r => {
+    API.obtener(id).then(r => {
       if (!r.success) { setError(r.message); return; }
       setEv(r.data); setObsGeneral(r.data.observaciones || '');
       setObsAct(Object.fromEntries(r.data.detalle.map(d => [d.id, d.observacion || ''])));
     }).catch(e => setError(e.response?.data?.message || e.message));
-  }, [id]);
+  }, [id, consulta]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { cargar(); }, [cargar]);
 
   const borrador = ev?.estado === 'BORRADOR';
   // Ciclo de vida: solo se modifica mientras la NT está «En evaluación» (con la NT «Evaluada»,
-  // todo queda en solo lectura; el backend aplica la misma regla)
+  // todo queda en solo lectura; el backend aplica la misma regla). En consulta, nunca se edita.
   const ntEnEvaluacion = ev?.estado_nt === 'EN_EVALUACION';
-  const puedeEditar = borrador && ntEnEvaluacion && puede('evaluacion_nt', 'editar');
-  const puedeRecalcular = borrador && ntEnEvaluacion && puede('evaluacion_nt', 'crear');
+  const puedeEditar = !consulta && borrador && ntEnEvaluacion && puede('evaluacion_nt', 'editar');
+  const puedeRecalcular = !consulta && borrador && ntEnEvaluacion && puede('evaluacion_nt', 'crear');
   // Posiciones (0, 1, 2) de los meses evaluados dentro del trimestre
   const mesesEval = useMemo(() => (ev?.meses_trimestre || []).map((m, i) => ({ ...m, i })).filter(m => m.evaluado), [ev]);
 
@@ -70,7 +80,7 @@ export default function EvaluacionDetalle() {
   const estadios = useMemo(() => [...new Set(detalle.map(d => d.estadio))].sort(), [detalle]);
   const t = f.q.trim().toLowerCase();
   const visibles = detalle.filter(d =>
-    (!f.pat || d.patologia === f.pat) && (!f.est || d.estadio === f.est)
+    (!f.pat || (d.patologia || '').replace(/^MIXTOS$/, 'MIXTO') === f.pat) && (!f.est || d.estadio === f.est)
     && (!t || d.codigo_cups.toLowerCase().includes(t) || (d.descripcion || '').toLowerCase().includes(t))
     && (!f.sem || (f.sem === 'na' ? d.cumplimiento == null : d.semaforo === f.sem))
     && (!f.soloEjecucion || d.ejecutado_total > 0));
@@ -106,7 +116,7 @@ export default function EvaluacionDetalle() {
 
   async function descargarExcel() {
     try {
-      const resp = await descargarExcelEvaluacion(ev.id);
+      const resp = await API.excel(ev.id);
       const url = window.URL.createObjectURL(new Blob([resp.data]));
       const a = document.createElement('a');
       a.href = url; a.download = `evaluacion_${ev.codigo_nt}_${ev.anio}_T${ev.trimestre}.xlsx`;
@@ -141,7 +151,7 @@ export default function EvaluacionDetalle() {
           </div>
         </div>
         <div className="d-flex flex-wrap gap-2">
-          <button className="btn btn-sm btn-outline-secondary" onClick={() => navigate('/evaluacion')}><i className="fas fa-arrow-left me-1"></i>Volver</button>
+          <button className="btn btn-sm btn-outline-secondary" onClick={() => navigate(volverA)}><i className="fas fa-arrow-left me-1"></i>Volver</button>
           <button className="btn btn-sm btn-outline-secondary" onClick={descargarExcel}><i className="fas fa-file-excel me-1"></i>Excel</button>
           {puedeRecalcular && <button className="btn btn-sm btn-outline-primary" onClick={abrirRecalcular}><i className="fas fa-rotate me-1"></i>Recalcular</button>}
           {puedeEditar && <>
@@ -212,7 +222,7 @@ export default function EvaluacionDetalle() {
         {tab === 'res' && (<>
           <div className="d-flex flex-wrap align-items-center gap-2 mb-2">
             <select className="form-select form-select-sm" style={{ width: 150 }} value={f.pat} onChange={e => setF({ ...f, pat: e.target.value })} aria-label="Patología">
-              <option value="">Patología: todas</option><option>DM</option><option>HTA</option><option>MIXTOS</option>
+              <option value="">Patología: todas</option><option>DM</option><option>HTA</option><option>MIXTO</option>
             </select>
             <select className="form-select form-select-sm" style={{ width: 150 }} value={f.est} onChange={e => setF({ ...f, est: e.target.value })} aria-label="Estadio">
               <option value="">Estadio: todos</option>{estadios.map(x => <option key={x}>{x}</option>)}
@@ -237,7 +247,7 @@ export default function EvaluacionDetalle() {
               <thead>
                 <tr>
                   <th>Pat.</th><th>Estadio</th><th>CUPS</th><th>Servicio / tecnología</th>
-                  <th className="num" title="Cumplimiento mensual esperado (población esperada × frecuencia mensual)">Programado / mes</th>
+                  <th className="num" title="N° de intervenciones a realizar mensual (M de la V2 = población × frecuencia de uso ÷ período)">Programado / mes</th>
                   {mesesEval.map(m => <th key={m.mes} className="num mes-col" colSpan={2}>{capital(m.mes)}<span className="d-block fw-normal text-muted" style={{ textTransform: 'none' }}>Ejecutado · %</span></th>)}
                   <th className="num">Ejecutado trimestre</th><th>Cumplimiento</th><th>Observación</th><th></th>
                 </tr>
@@ -295,7 +305,8 @@ export default function EvaluacionDetalle() {
         </>)}
       </div>
 
-      {diag && <ModalDiagnostico ev={ev} actividad={diag} meses={mesesEval} onCerrar={() => setDiag(null)} />}
+      {diag && <ModalDiagnostico ev={ev} actividad={diag} meses={mesesEval} diagnosticar={API.diagnosticar}
+                                 onCerrar={() => setDiag(null)} />}
       {recalcular && (
         <ModalCalcularEvaluacion nota={recalcular} onCerrar={() => setRecalcular(null)}
           inicial={{ anio: ev.anio, trimestre: ev.trimestre, meses: mesesEval.map(m => m.mes), desde: ev.fecha_desde, hasta: ev.fecha_hasta }}
@@ -322,14 +333,14 @@ export default function EvaluacionDetalle() {
 }
 
 /* Ventana de diagnóstico: aplica los filtros uno a uno (como EvaluarNT) y marca dónde cae a cero */
-function ModalDiagnostico({ ev, actividad, meses, onCerrar }) {
+function ModalDiagnostico({ ev, actividad, meses, diagnosticar = diagnosticarActividad, onCerrar }) {
   const [mes, setMes] = useState(meses[0]?.mes || '');
   const [res, setRes] = useState(null);
   const [error, setError] = useState('');
   useEffect(() => {
     if (!mes) return;
     setRes(null); setError('');
-    diagnosticarActividad(ev.id, actividad.id, mes).then(r => r.success ? setRes(r.data) : setError(r.message))
+    diagnosticar(ev.id, actividad.id, mes).then(r => r.success ? setRes(r.data) : setError(r.message))
       .catch(e => setError(e.response?.data?.message || e.message));
   }, [ev.id, actividad.id, mes]);
   useEffect(() => {

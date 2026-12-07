@@ -1,6 +1,10 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { prestadoresConNT } from '../../api/notas';
 import ModalNotasPrestador from './ModalNotasPrestador';
+// Departamento + municipio del catálogo único; normGeo = misma normalización del backend (sin tildes)
+import FiltroGeo from '../FiltroGeo';
+import AvisoSinPendiente, { sinPendiente } from '../AvisoSinPendiente';
+import { normGeo } from '../../hooks/useGeo';
 
 /**
  * Paso 1 de "Nueva Nota Técnica RCV": tabla de prestadores (public.prestadores)
@@ -23,20 +27,22 @@ const ETIQUETAS = {
   nivel_atencion: 'Nivel', tipo: 'Tipo', departamento: 'Departamento', municipio: 'Municipio',
   direccion: 'Dirección', telefono: 'Teléfono', email: 'Email',
   representante_legal: 'Representante Legal', zona: 'Zona', id_usuario: 'ID Usuario',
-  activo: 'Activo', total_nt: 'N.º NT creadas',
+  activo: 'Activo', total_nt: 'N.º NT creadas', plantilla: 'Plantilla',
 };
-const POR_PAGINA = 10;
+// Filas de prestadores por página (antes 10)
+const POR_PAGINA = 14;
 
 // Columnas que NO se muestran en esta vista (siguen existiendo en la BD;
 // solo se ocultan aquí). La búsqueda, orden, paginación y "Crear NT" no cambian.
 const COLUMNAS_OCULTAS = new Set([
   'nivel_atencion', 'tipo', 'direccion', 'telefono', 'email',
   'representante_legal', 'created_at', 'activo', 'id_usuario',
-  'id', 'zona',   // ID y Zona: ya no se muestran como columnas (el filtro «Zona» de la barra se conserva)
+  'id', 'zona',   // ID y Zona: no se muestran como columnas (el filtro «Zona» también se ocultó)
+  'modalidades',  // dato del backend sin uso en esta vista (se quitó el filtro «Modalidad Pago»)
+  'poblacion',    // solo alimenta el resumen «Población: … pendiente · … asignada · … registros»
 ]);
 
 const num = (n) => Number(n || 0).toLocaleString('es-CO');
-const normal = (s) => String(s ?? '').trim().toUpperCase();   // compara sin mayúsculas/espacios
 
 export default function TablaPrestadores({ onCrearNT, conteos, onVolver }) {
   const [filas, setFilas] = useState([]);
@@ -46,18 +52,27 @@ export default function TablaPrestadores({ onCrearNT, conteos, onVolver }) {
   // Filtros de la barra (como en el listado de NT): departamento, municipio y zona
   const [fDepto, setFDepto] = useState('');
   const [fMun, setFMun] = useState('');
-  const [fZona, setFZona] = useState('');
   const [orden, setOrden] = useState({ col: 'razon_social', dir: 'asc' });
   const [pagina, setPagina] = useState(1);
   const [verNotas, setVerNotas] = useState(null);   // prestador cuyas NT se consultan
 
-  useEffect(() => {
-    setCargando(true); setError('');
-    prestadoresConNT()
-      .then(r => { if (r.success) setFilas(r.data || []); else setError(r.message); })
-      .catch(e => setError(e.response?.data?.message || e.message))
-      .finally(() => setCargando(false));
+  // Prestadores + N.º de NT + población por prestador (base del resumen con filtros).
+  // silencioso: recarga sin el indicador «cargando» (al volver a la pestaña).
+  const cargarPrestadores = useCallback((silencioso = false) => {
+    if (!silencioso) { setCargando(true); setError(''); }
+    return prestadoresConNT()
+      .then(r => { if (r.success) setFilas(r.data || []); else if (!silencioso) setError(r.message); })
+      .catch(e => { if (!silencioso) setError(e.response?.data?.message || e.message); })
+      .finally(() => { if (!silencioso) setCargando(false); });
   }, []);
+  useEffect(() => {
+    cargarPrestadores();
+    // Al volver a la pestaña/ventana se recargan las cifras (N.º NT y población asignada/pendiente)
+    const alVolver = () => { if (document.visibilityState === 'visible') cargarPrestadores(true); };
+    window.addEventListener('focus', alVolver);
+    document.addEventListener('visibilitychange', alVolver);
+    return () => { window.removeEventListener('focus', alVolver); document.removeEventListener('visibilitychange', alVolver); };
+  }, [cargarPrestadores]);
 
   // Columnas dinámicas: todas las que vengan del backend (prestadores.* + total_nt),
   // excepto las que se ocultan en esta vista (COLUMNAS_OCULTAS).
@@ -65,23 +80,17 @@ export default function TablaPrestadores({ onCrearNT, conteos, onVolver }) {
     () => (filas[0] ? Object.keys(filas[0]).filter(c => !COLUMNAS_OCULTAS.has(c)) : []),
     [filas]);
 
-  // Opciones de los filtros, tomadas de los mismos prestadores (sin repetir)
-  const unicos = (lista) => [...new Set(lista.filter(Boolean).map(v => String(v).trim()))]
-    .sort((a, b) => a.localeCompare(b, 'es'));
-  const deptos = useMemo(() => unicos(filas.map(p => p.departamento)), [filas]);
-  const muns = useMemo(() => unicos(filas.filter(p => !fDepto || normal(p.departamento) === normal(fDepto))
-    .map(p => p.municipio)), [filas, fDepto]);
-  const zonas = useMemo(() => unicos(filas.map(p => p.zona)), [filas]);
-  const hayFiltros = q || fDepto || fMun || fZona;
-  function limpiar() { setQ(''); setFDepto(''); setFMun(''); setFZona(''); setPagina(1); }
+  // Departamento y municipio vienen del catálogo único (FiltroGeo), no de los datos
+  const hayFiltros = q || fDepto || fMun;
+  function limpiar() { setQ(''); setFDepto(''); setFMun(''); setPagina(1); }
 
   // Filtros + búsqueda (en todas las columnas) + ordenamiento
   const procesadas = useMemo(() => {
     const txt = q.trim().toLowerCase();
     let r = filas.filter(p =>
-      (!fDepto || normal(p.departamento) === normal(fDepto)) &&
-      (!fMun || normal(p.municipio) === normal(fMun)) &&
-      (!fZona || normal(p.zona) === normal(fZona)));
+      // Departamento / municipio: comparación sin tildes ni mayúsculas (catálogo «PUERTO ASIS» = dato «Puerto Asís»)
+      (!fDepto || normGeo(p.departamento) === normGeo(fDepto)) &&
+      (!fMun || normGeo(p.municipio) === normGeo(fMun)));
     if (txt) r = r.filter(p => Object.values(p).some(v => String(v ?? '').toLowerCase().includes(txt)));
     const { col, dir } = orden;
     r = [...r].sort((a, b) => {
@@ -93,7 +102,20 @@ export default function TablaPrestadores({ onCrearNT, conteos, onVolver }) {
       return dir === 'asc' ? cmp : -cmp;
     });
     return r;
-  }, [filas, q, orden, fDepto, fMun, fZona]);
+  }, [filas, q, orden, fDepto, fMun]);
+
+  // Resumen de población de los MISMOS prestadores que muestra la tabla (búsqueda, departamento y
+  // municipio aplicados): suma lo que el backend envía por prestador (todas sus modalidades).
+  // asignada = con Código NT (user_asignado); pendiente = total − asignada → siempre cuadra.
+  // Sin filtros se usa el conteo general de la población (prop «conteos»), que incluye toda la base.
+  const resumenPob = useMemo(() => {
+    if (!hayFiltros && conteos) return conteos;
+    let total = 0, asignada = 0;
+    procesadas.forEach(p => Object.values(p.poblacion || {}).forEach(v => {
+      total += Number(v.total || 0); asignada += Number(v.asignada || 0);
+    }));
+    return { total, asignada, pendiente: total - asignada };
+  }, [procesadas, hayFiltros, conteos]);
 
   const totalPaginas = Math.max(1, Math.ceil(procesadas.length / POR_PAGINA));
   const pagActual = Math.min(pagina, totalPaginas);
@@ -117,7 +139,6 @@ export default function TablaPrestadores({ onCrearNT, conteos, onVolver }) {
       {/* Encabezado (igual al listado de NT): título a la izquierda, Volver a la derecha */}
       <div className="d-flex align-items-center mb-2">
         <h5 className="fw-bold mb-0"><i className="fas fa-heart-pulse me-2 text-danger"></i>Nueva Nota Técnica RCV</h5>
-        <span className="ms-2 text-muted" style={{ fontSize: '.78rem' }}>Seleccione el prestador para crear la NT</span>
         {onVolver && (
           <button className="btn btn-sm btn-outline-secondary ms-auto" onClick={onVolver}>
             <i className="fas fa-arrow-left me-1"></i>Volver
@@ -125,34 +146,30 @@ export default function TablaPrestadores({ onCrearNT, conteos, onVolver }) {
       </div>
 
       {/* Barra de filtros en UNA fila (como "Notas Técnicas RCV"):
-          [Buscar] [Departamento] [Municipio] [Zona] [Limpiar] ··· resumen de población · n prestadores */}
+          [Buscar] [Departamento] [Municipio] [Limpiar] ··· resumen de población · n prestadores */}
       <div className="d-flex flex-wrap align-items-center gap-2 mb-2">
         <input type="text" className="form-control form-control-sm" style={{ width: 280 }}
                placeholder="🔍 Buscar razón social, NIT, código…"
                value={q} onChange={e => { setPagina(1); setQ(e.target.value); }} />
-        <select className="form-select form-select-sm" style={{ width: 205 }} value={fDepto}
-                onChange={e => { setFDepto(e.target.value); setFMun(''); setPagina(1); }}>
-          <option value="">Todos los departamentos</option>
-          {deptos.map(d => <option key={d} value={d}>{d}</option>)}
-        </select>
-        <select className="form-select form-select-sm" style={{ width: 190 }} value={fMun}
-                onChange={e => { setFMun(e.target.value); setPagina(1); }}>
-          <option value="">Todos los municipios</option>
-          {muns.map(m => <option key={m} value={m}>{m}</option>)}
-        </select>
-        <select className="form-select form-select-sm" style={{ width: 130 }} value={fZona}
-                onChange={e => { setFZona(e.target.value); setPagina(1); }}>
-          <option value="">Zona: todas</option>
-          {zonas.map(z => <option key={z} value={z}>{z}</option>)}
-        </select>
+        {/* Departamento + Municipio (dependiente): catálogo único del sistema */}
+        <FiltroGeo depto={fDepto} mun={fMun} onChange={(depto, mun) => { setFDepto(depto); setFMun(mun); setPagina(1); }} />
+        {/* (Se ocultó el filtro «Zona: todas / Rural / Urbano»: no era necesario en esta vista) */}
+        {/* (Se quitó el filtro «Modalidad Pago»: la modalidad se elige en el formulario de la NT) */}
         {hayFiltros && (
           <button className="btn btn-sm btn-outline-secondary" onClick={limpiar}>
             <i className="fas fa-eraser me-1"></i>Limpiar</button>)}
-        {/* Resumen de la población (antes eran 3 cajas sueltas sobre la tarjeta) */}
-        <span className="ms-auto small text-muted text-nowrap">
-          {conteos && <>Población: <strong className="text-dark">{num(conteos.pendiente)}</strong> pendiente
-            {' · '}<strong className="text-dark">{num(conteos.asignada)}</strong> asignada
-            {' · '}<strong className="text-dark">{num(conteos.total)}</strong> registros
+        {/* Resumen de la población de los prestadores mostrados (respeta los filtros) */}
+        <span className="ms-auto small text-muted text-nowrap"
+              title={hayFiltros ? 'Población de los prestadores filtrados' : 'Toda la población susceptible'}>
+          {/* Asignada = con Código NT (user_asignado); Pendiente = sin Código NT;
+              Registros = total de la población susceptible (asignada + pendiente) */}
+          {(conteos || filas.length > 0) && <>
+            <span title="Población con Código NT asignado (user_asignado)">Asignada: <strong className="text-dark">{num(resumenPob.asignada)}</strong></span>
+            {/* Pendiente = 0 → aviso informativo en lugar del «0» (solo presentación) */}
+            {' · '}{sinPendiente(resumenPob.pendiente)
+              ? <AvisoSinPendiente />
+              : <span title="Población sin Código NT">Pendiente: <strong className="text-dark">{num(resumenPob.pendiente)}</strong></span>}
+            {' · '}<span title="Total de la población susceptible">Registros: <strong className="text-dark">{num(resumenPob.total)}</strong></span>
             <span className="mx-2">|</span></>}
           {procesadas.length} prestador(es)
         </span>

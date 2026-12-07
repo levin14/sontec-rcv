@@ -1,6 +1,9 @@
 """Acceso a datos de la Nota Técnica NT-RCV y sus tablas hijas."""
 from sqlalchemy import text, select
 from sqlalchemy.orm import Session
+from app.services.geo_catalogo import sql_norm
+
+from app.core.anio_nt import anio_valido, sql_anio_codigo
 
 
 class NotaTecnicaRepository:
@@ -15,19 +18,24 @@ class NotaTecnicaRepository:
         if f.get("estado"):
             cond.append("nt.estado = :est"); params["est"] = f["estado"]
         if f.get("depto"):
-            cond.append("LOWER(TRIM(p.departamento)) = LOWER(TRIM(:dep))"); params["dep"] = f["depto"]
+            # Departamento / municipio: comparación normalizada (catálogo único, geo_catalogo)
+            cond.append(f"{sql_norm('p.departamento')} = {sql_norm(':dep')}"); params["dep"] = f["depto"]
         if f.get("mun"):
-            cond.append("LOWER(TRIM(p.municipio)) = LOWER(TRIM(:mun))"); params["mun"] = f["mun"]
-        # Filtro por año (según la fecha de creación de la NT)
-        if f.get("anio"):
-            cond.append("EXTRACT(YEAR FROM nt.created_at)::int = :anio"); params["anio"] = int(f["anio"])
+            cond.append(f"{sql_norm('p.municipio')} = {sql_norm(':mun')}"); params["mun"] = f["mun"]
+        # Filtro por año: el del CÓDIGO de la NT (NT-RCV-2027… → 2027), no la fecha de creación
+        if anio_valido(f.get("anio")):
+            cond.append(f"{sql_anio_codigo()} = :anio"); params["anio"] = anio_valido(f["anio"])
         sql = text(f"""
             SELECT nt.id, nt.codigo_nt, nt.estado, nt.created_at,
                    p.razon_social AS prestador, p.departamento, p.municipio,
+                   p.codigo_habilitacion,                  -- se muestra bajo el nombre del prestador
                    db.regimen, db.periodo_meses, db.modalidad_pago, db.numero_contrato,
                    db.fecha_inicio, db.fecha_fin,          -- vigencia del contrato
                    db.pob_susceptible,
                    (COALESCE(nt.valor_total_servicios,0) + COALESCE(nt.valor_total_medicamentos,0)) AS costo_total,
+                   -- Usuario que creó la NT (notas_tecnicas.created_by → usuarios): login y nombre completo
+                   uc.nombre_usuario AS creado_por,
+                   NULLIF(TRIM(CONCAT_WS(' ', uc.nombre, uc.apellido)), '') AS creado_por_nombre,
                    -- Última devolución desde Concertación (bitácora nt_concertacion): texto, quién y cuándo,
                    -- y cuántas devoluciones tiene la NT en total (0 si nunca fue devuelta)
                    dev.comentario   AS devolucion_observacion,
@@ -37,6 +45,7 @@ class NotaTecnicaRepository:
             FROM notas_tecnicas nt
             JOIN prestadores p ON p.id = nt.id_prestador
             LEFT JOIN nt_cv_datos_basicos db ON db.id_nota_tecnica = nt.id
+            LEFT JOIN usuarios uc ON uc.id = nt.created_by      -- creador (LEFT: NT sin creador → «—»)
             LEFT JOIN LATERAL (
                 SELECT c.comentario, c.fecha_accion,
                        COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.nombre, u.apellido)), ''), u.nombre_usuario) AS usuario,
@@ -71,9 +80,9 @@ class NotaTecnicaRepository:
         nt["estadios"] = self._fetch_all(
             "SELECT * FROM nt_cv_estadios WHERE id_nota_tecnica = :id ORDER BY patologia", id_nt)
         nt["servicios"] = self._fetch_all(
-            "SELECT * FROM nt_cv_servicios_nt WHERE id_nota_tecnica = :id", id_nt)
+            "SELECT * FROM nt_cv_servicios_nt WHERE id_nota_tecnica = :id AND NOT excluido_concertacion", id_nt)
         nt["medicamentos"] = self._fetch_all(
-            "SELECT * FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :id", id_nt)
+            "SELECT * FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :id AND NOT excluido_concertacion", id_nt)
         return nt
 
     def _fetch_one(self, sql: str, id_nt: int):
@@ -114,6 +123,12 @@ class NotaTecnicaRepository:
             "WHERE nt.id = :id"), {"id": id_nt}).first()
         return dict(r._mapping) if r else None
 
+    def numero_contrato(self, id_nt: int) -> str | None:
+        """N.º de contrato de la NT (nt_cv_datos_basicos); None si está vacío o no tiene."""
+        v = self.db.execute(text("SELECT NULLIF(TRIM(numero_contrato), '') FROM nt_cv_datos_basicos "
+                                 "WHERE id_nota_tecnica = :id"), {"id": id_nt}).scalar()
+        return v or None
+
     def cambiar_estado(self, id_nt: int, nuevo: str, fecha_concertacion: bool = False) -> None:
         extra = ", fecha_concertacion = NOW()" if fecha_concertacion else ""
         self.db.execute(text(
@@ -134,23 +149,26 @@ class NotaTecnicaRepository:
                 "INSERT INTO nt_cv_datos_basicos (id_nota_tecnica, id_prestador, numero_contrato) "
                 "VALUES (:id, :pss, :n)"), {"id": id_nt, "pss": pss, "n": numero})
 
-    def set_datos_contrato(self, id_nt: int, numero: str | None, fecha_inicio, fecha_fin) -> None:
-        """Guarda la vigencia del contrato (fecha_inicio / fecha_fin) y, si se indica,
-        el número de contrato. Crea la fila de datos básicos si no existiera."""
+    def set_datos_contrato(self, id_nt: int, numero: str | None, fecha_inicio, fecha_fin,
+                           periodo_meses: int | None = None) -> None:
+        """Guarda la vigencia del contrato (fecha_inicio / fecha_fin), el PERIODO que sale de ella
+        (DATEDIF; si no se indica se conserva el actual) y, si se indica, el número de contrato.
+        Crea la fila de datos básicos si no existiera."""
         existe = self.db.execute(text(
             "SELECT id FROM nt_cv_datos_basicos WHERE id_nota_tecnica = :id"), {"id": id_nt}).first()
-        p = {"id": id_nt, "n": numero, "fi": fecha_inicio, "ff": fecha_fin}
+        p = {"id": id_nt, "n": numero, "fi": fecha_inicio, "ff": fecha_fin, "pm": periodo_meses}
         if existe:
             # COALESCE: sin número nuevo se conserva el que ya tuviera
             self.db.execute(text(
                 "UPDATE nt_cv_datos_basicos SET numero_contrato = COALESCE(:n, numero_contrato), "
-                "fecha_inicio = :fi, fecha_fin = :ff WHERE id_nota_tecnica = :id"), p)
+                "fecha_inicio = :fi, fecha_fin = :ff, periodo_meses = COALESCE(:pm, periodo_meses) "
+                "WHERE id_nota_tecnica = :id"), p)
         else:
             p["pss"] = self.db.execute(text(
                 "SELECT id_prestador FROM notas_tecnicas WHERE id = :id"), {"id": id_nt}).scalar()
             self.db.execute(text(
                 "INSERT INTO nt_cv_datos_basicos (id_nota_tecnica, id_prestador, numero_contrato, "
-                "fecha_inicio, fecha_fin) VALUES (:id, :pss, :n, :fi, :ff)"), p)
+                "fecha_inicio, fecha_fin, periodo_meses) VALUES (:id, :pss, :n, :fi, :ff, COALESCE(:pm, 12))"), p)
 
     def datos_ajuste(self, id_nt: int) -> dict | None:
         """Valores actuales que se ajustan en Concertación (para auditoría)."""
@@ -159,20 +177,15 @@ class NotaTecnicaRepository:
             "WHERE id_nota_tecnica = :id"), {"id": id_nt}).first()
         return dict(r._mapping) if r else None
 
-    def guardar_ajustes(self, id_nt: int, periodo_meses: int, fase_atencion: str | None) -> int:
-        """Guarda período y fase de la NT y recalcula su valor para ese período
-        (anual × periodo / 12). Acotado a la NT indicada. Devuelve el valor."""
-        return int(self.db.execute(text("""
-            UPDATE nt_cv_datos_basicos d
-               SET periodo_meses = :pm,
-                   fase_atencion = COALESCE(:fase, d.fase_atencion),
-                   valor_nota_tecnica = ROUND(
-                     (COALESCE(nt.valor_total_servicios, 0) + COALESCE(nt.valor_total_medicamentos, 0))
-                     * :pm / 12.0)
-              FROM notas_tecnicas nt
-             WHERE nt.id = d.id_nota_tecnica AND d.id_nota_tecnica = :id
-            RETURNING d.valor_nota_tecnica"""),
-            {"id": id_nt, "pm": periodo_meses, "fase": fase_atencion}).scalar() or 0)
+    def guardar_ajustes(self, id_nt: int, periodo_meses: int, fase_atencion: str | None) -> None:
+        """Guarda período y fase de la NT (acotado a la NT indicada). El valor de la NT para el
+        nuevo período lo recalcula después NotaItemsRepository.recalcular_totales (fórmulas de la
+        plantilla: las actividades ANUALES no se prorratean)."""
+        self.db.execute(text("""
+            UPDATE nt_cv_datos_basicos
+               SET periodo_meses = :pm, fase_atencion = COALESCE(:fase, fase_atencion)
+             WHERE id_nota_tecnica = :id"""),
+            {"id": id_nt, "pm": periodo_meses, "fase": fase_atencion})
 
     def listar_por_estados_y_prestador(self, estados: list[str], cod_hab: str | None = None) -> list[dict]:
         cond = ["nt.estado = ANY(:estados)"]
@@ -193,12 +206,25 @@ class NotaTecnicaRepository:
         return [dict(r._mapping) for r in self.db.execute(sql, params)]
 
     def bandeja_concertacion(self, estados: list[str], desde: str | None = None,
-                             hasta: str | None = None, codigo: str | None = None) -> list[dict]:
+                             hasta: str | None = None, codigo: str | None = None,
+                             anio: int | None = None, depto: str | None = None,
+                             mun: str | None = None) -> list[dict]:
         """Bandeja de concertación: NT en los estados indicados, con los datos
         relevantes para la lista tipo inbox. Filtros opcionales: rango de fecha de
-        envío (updated_at) y código de NT (coincidencia parcial, sin mayúsculas)."""
+        envío (updated_at), código de NT (coincidencia parcial, sin mayúsculas),
+        año de la NT (el de su código: NT-RCV-2027… → 2027) y departamento /
+        municipio del PRESTADOR de la NT."""
         cond = ["nt.estado = ANY(:estados)"]
         params: dict = {"estados": estados}
+        if anio_valido(anio):
+            cond.append(f"{sql_anio_codigo()} = :anio"); params["anio"] = anio_valido(anio)
+
+        # Departamento y municipio: valores del catálogo único (p. ej. «NARIÑO», «PUERTO ASIS»);
+        # se comparan normalizados (sin tildes, espacios ni mayúsculas) con lo guardado en prestadores.
+        if depto and depto.strip():
+            cond.append(f"{sql_norm('p.departamento')} = {sql_norm(':depto')}"); params["depto"] = depto
+        if mun and mun.strip():
+            cond.append(f"{sql_norm('p.municipio')} = {sql_norm(':mun')}"); params["mun"] = mun
         if desde:
             cond.append("nt.updated_at::date >= :desde"); params["desde"] = desde
         if hasta:
@@ -242,10 +268,37 @@ class NotaTecnicaRepository:
 
     def prestadores_con_conteo(self) -> list[dict]:
         """Todos los prestadores (todas sus columnas) + número de NT-RCV creadas
-        para cada uno (relación notas_tecnicas.id_prestador)."""
-        sql = text("""
+        para cada uno (relación notas_tecnicas.id_prestador) + modalidades de pago de su
+        población susceptible (para el filtro «Modalidad Pago» de Nueva NT).
+        modalidades: lista con 'Cápita' y/o 'PGP' según la columna "ModalidadPago" de
+        base_pob_suceptible (comparación sin tildes ni mayúsculas); vacía si no tiene.
+        poblacion: conteos de SU población susceptible por modalidad de pago, para el resumen
+        «Población: N pendiente · N asignada · N registros» de Nueva NT. El frontend suma los
+        prestadores que muestra la tabla (con sus filtros), así el resumen y «N prestador(es)»
+        siempre hablan de los mismos prestadores:
+            {"Cápita": {"total": 120, "asignada": 80}, "PGP": {...}}
+        asignada = con Código NT (user_asignado con valor); pendiente = total − asignada."""
+        capita = sql_norm('s."ModalidadPago"')
+        sql = text(f"""
+            WITH pob AS (
+                SELECT TRIM(s.cod_habilitacion) AS cod,
+                       CASE WHEN {capita} = 'CAPITA' THEN 'Cápita' WHEN {capita} = 'PGP' THEN 'PGP'
+                            ELSE 'Sin modalidad' END AS modalidad,
+                       COUNT(*) AS total,
+                       COUNT(*) FILTER (WHERE s.user_asignado IS NOT NULL AND s.user_asignado <> '') AS asignada
+                FROM base_pob_suceptible s
+                GROUP BY 1, 2
+            )
             SELECT p.*,
-                   (SELECT COUNT(*) FROM notas_tecnicas nt WHERE nt.id_prestador = p.id) AS total_nt
+                   COALESCE((SELECT JSON_OBJECT_AGG(pob.modalidad,
+                                    JSON_BUILD_OBJECT('total', pob.total, 'asignada', pob.asignada))
+                             FROM pob WHERE pob.cod = TRIM(p.codigo_habilitacion)), '{{}}'::json) AS poblacion,
+                   (SELECT COUNT(*) FROM notas_tecnicas nt WHERE nt.id_prestador = p.id) AS total_nt,
+                   -- Mismo resultado que antes, pero leído del resumen «pob» (una sola pasada por la población)
+                   COALESCE((
+                       SELECT ARRAY_AGG(pob.modalidad ORDER BY pob.modalidad) FROM pob
+                       WHERE pob.cod = TRIM(p.codigo_habilitacion) AND pob.modalidad IN ('Cápita', 'PGP')
+                   ), ARRAY[]::text[]) AS modalidades
             FROM prestadores p
             ORDER BY p.razon_social
         """)

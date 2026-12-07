@@ -1,7 +1,10 @@
 import { useState, useEffect, useCallback } from 'react';
-import { getDepartamentos, getMunicipios, getPrestadores, consultarPoblacion } from '../../api/notas';
+import { getPrestadores, consultarPoblacion } from '../../api/notas';
 import Regimen from '../../components/Regimen';
-import TotalFilas from '../../components/TotalFilas';
+import FiltroAnio, { ANIO_INICIAL } from '../../components/FiltroAnio';
+// Departamento + municipio del catálogo único del sistema (antes: valores distintos de la población)
+import FiltroGeo from '../../components/FiltroGeo';
+import AvisoSinPendiente, { sinPendiente } from '../../components/AvisoSinPendiente';
 
 const ESTADOS = [
   { v: 'todos', t: 'Todos' },
@@ -13,62 +16,111 @@ const ESTADOS = [
 // Módulo Consulta Población: búsqueda de población susceptible con filtros,
 // estado de asignación y paginación. Muestra el codigoSiris y la NT asignada.
 export default function ConsultaPoblacion() {
-  const [deptos, setDeptos] = useState([]);
-  const [muns, setMuns] = useState([]);
   const [prestadores, setPrestadores] = useState([]);
-  const [f, setF] = useState({ depto: '', mun: '', cod: '', regimen: '', identificacion: '', estado: 'todos' });
+  // anio: año de la NT asignada (código NT); por defecto 2027, '' = «Todos».
+  // La población pendiente (sin NT) se muestra con cualquier año.
+  const [f, setF] = useState({ depto: '', mun: '', cod: '', regimen: '', identificacion: '', estado: 'todos', anio: ANIO_INICIAL });
   const [pagina, setPagina] = useState(1);
-  const [data, setData] = useState({ data: [], total: 0, pagina: 1, paginas: 1 });
+  // conteos: { total, pendiente, asignada } con los filtros aplicados (sin el de estado)
+  const [data, setData] = useState({ data: [], total: 0, pagina: 1, paginas: 1, conteos: null });
   const [cargando, setCargando] = useState(false);
 
-  useEffect(() => { getDepartamentos().then(r => r.success && setDeptos(r.data)); }, []);
-  useEffect(() => { if (f.depto) getMunicipios(f.depto).then(r => r.success && setMuns(r.data)); else setMuns([]); }, [f.depto]);
-  useEffect(() => { getPrestadores(f.depto, f.mun).then(r => r.success && setPrestadores(r.data)); }, [f.depto, f.mun]);
+  // Prestadores de la población del departamento/municipio elegidos (el backend compara normalizado).
+  // «vigente»: si se cambia de departamento y municipio rápido, una respuesta vieja (p. ej. la del
+  // departamento sin municipio) no debe pisar la lista del municipio elegido.
+  useEffect(() => {
+    let vigente = true;
+    getPrestadores(f.depto, f.mun).then(r => { if (vigente && r.success) setPrestadores(r.data); });
+    return () => { vigente = false; };
+  }, [f.depto, f.mun]);
+
+  // Al elegir un prestador, Departamento y Municipio se ajustan a los de su población (si está en un
+  // solo municipio), así los tres filtros quedan relacionados. «Prestador» (vacío) no cambia el resto.
+  function cambiarPrestador(cod) {
+    const p = prestadores.find(x => x.cod_habilitacion === cod);
+    setF(x => (p && Number(p.n_municipios) === 1 && p.departamento && p.municipio
+      ? { ...x, cod, depto: p.departamento, mun: p.municipio }
+      : { ...x, cod }));
+  }
 
   const consultar = useCallback(() => {
     setCargando(true);
     const params = { estado: f.estado, pagina, por_pagina: 25 };
-    ['depto', 'mun', 'cod', 'regimen', 'identificacion'].forEach(k => { if (f[k]) params[k] = f[k]; });
+    ['depto', 'mun', 'cod', 'regimen', 'identificacion', 'anio'].forEach(k => { if (f[k]) params[k] = f[k]; });
     consultarPoblacion(params).then(r => r.success && setData(r.data)).finally(() => setCargando(false));
   }, [f, pagina]);
-  useEffect(() => { consultar(); }, [pagina]);     // al cambiar de página
-  useEffect(() => { setPagina(1); }, [f.estado]);  // reset de página al cambiar estado
+  // Al cambiar de página, año o estado de asignación (año y estado vuelven a la página 1 en el
+  // mismo render, así se consulta una sola vez)
+  useEffect(() => { consultar(); }, [pagina, f.anio, f.estado]);
+  const cambiarEstado = (estado) => { setF(x => ({ ...x, estado })); setPagina(1); };
 
+  // Estado de cada registro: pendiente = user_asignado vacío; asignada = con Código NT (en el tooltip)
   function badgeEstado(ua) {
-    return ua ? <span title={`NT: ${ua}`}>Asignada</span> : 'Pendiente';
+    return ua
+      ? <span className="badge bg-success-subtle text-success border border-success-subtle" title={`Código NT: ${ua}`}>Asignada</span>
+      : <span className="badge bg-danger-subtle text-danger border border-danger-subtle" title="Sin nota técnica asignada">Pendiente</span>;
   }
+
+  // Indicadores de asignación (respetan todos los filtros, incluido el año). Al pulsarlos se
+  // filtra el listado por ese estado; el activo queda resaltado.
+  const cnt = data.conteos;
+  const INDICADORES = [
+    { estado: 'pendiente', t: 'Pendiente por asignar', n: cnt?.pendiente, icono: 'fa-user-clock', clase: 'text-danger' },
+    { estado: 'asignada', t: 'Asignada a NT', n: cnt?.asignada, icono: 'fa-user-check', clase: 'text-success' },
+    { estado: 'todos', t: 'Total', n: cnt?.total, icono: 'fa-users', clase: '' },
+  ];
 
   return (
     // card-tabla: tarjeta de alto parejo; la tabla ocupa el espacio entre filtros y paginación
     <div className="card p-3 card-tabla">
-      <div className="d-flex align-items-center mb-2">
+      {/* Encabezado: título · indicadores de asignación (junto al título, a su derecha).
+          (Se quitó «Total: N registros»: repetía el indicador «Total».)
+          flex-wrap: en pantallas angostas los indicadores bajan a la siguiente línea. */}
+      <div className="d-flex flex-wrap align-items-center gap-2 mb-2">
         <h5 className="fw-bold mb-0"><i className="fas fa-users me-2 text-secondary"></i>Consulta Población</h5>
-        {/* Total de registros con los filtros aplicados (todas las páginas) y rango visible en esta página */}
-        <TotalFilas total={data.total} cargando={cargando}
-          detalle={data.data.length ? `mostrando ${((data.pagina - 1) * 25 + 1).toLocaleString('es-CO')}–${((data.pagina - 1) * 25 + data.data.length).toLocaleString('es-CO')}` : null} />
+
+        {/* Indicadores de asignación: pendiente (user_asignado vacío) / asignada (con Código NT) / total.
+            Suman siempre el total; se pueden pulsar para filtrar el listado por ese estado. */}
+        {cnt && (
+          <div className="d-flex flex-wrap gap-2 align-items-center ms-2">
+            {INDICADORES.map(i => (
+              <button key={i.estado} type="button" onClick={() => cambiarEstado(i.estado)}
+                      // Sin bordes (border-0): el indicador activo se distingue por el fondo (btn-secondary)
+                      className={`btn btn-sm border-0 d-flex align-items-center gap-2 ${f.estado === i.estado ? 'btn-secondary' : 'btn-outline-secondary'}`}
+                      title={`Ver: ${i.t.toLowerCase()}`}>
+                {/* Pendiente = 0 → aviso informativo en lugar de etiqueta, «0» y porcentaje
+                    (solo presentación; el botón sigue filtrando igual) */}
+                {i.estado === 'pendiente' && sinPendiente(i.n)
+                  ? <AvisoSinPendiente corto plano />
+                  : <><i className={`fas ${i.icono}`}></i>{i.t}
+                      <strong className={f.estado === i.estado ? '' : i.clase}>{Number(i.n || 0).toLocaleString('es-CO')}</strong></>}
+                {i.estado !== 'todos' && !(i.estado === 'pendiente' && sinPendiente(i.n)) && <span className="opacity-75" style={{ fontSize: '.7rem' }}>
+                  ({cnt.total ? ((i.n / cnt.total) * 100).toLocaleString('es-CO', { maximumFractionDigits: 1 }) : 0} %)</span>}
+              </button>))}
+          </div>
+        )}
       </div>
 
       {/* Filtros */}
       {/* Todos los filtros en una sola fila (columnas flexibles) */}
       <div className="row g-2 mb-2 align-items-end">
-        <div className="col"><select className="form-select form-select-sm" value={f.depto}
-              onChange={e => setF({ ...f, depto: e.target.value, mun: '', cod: '' })}>
-          <option value="">Departamento</option>
-          {deptos.map(d => <option key={d} value={d}>{d}</option>)}
-        </select></div>
-        <div className="col"><select className="form-select form-select-sm" value={f.mun}
-              onChange={e => setF({ ...f, mun: e.target.value, cod: '' })}>
-          <option value="">Municipio</option>
-          {muns.map(m => <option key={m} value={m}>{m}</option>)}
-        </select></div>
+        {/* Año de la NT asignada (2027–2035 + Todos; por defecto 2027): consulta de inmediato */}
+        <div className="col-auto"><FiltroAnio valor={f.anio} onChange={a => { setF({ ...f, anio: a }); setPagina(1); }} /></div>
+        {/* Departamento + Municipio (dependiente), cada uno en su columna; al cambiarlos se limpia el prestador */}
+        {/* Departamento + Municipio con ancho fijo más angosto, juntos en una columna de su tamaño
+            (el componente FiltroGeo no cambia) */}
+        <div className="col-auto d-flex gap-2">
+          <FiltroGeo anchoDepto={175} anchoMun={165} depto={f.depto} mun={f.mun} onChange={(depto, mun) => setF({ ...f, depto, mun, cod: '' })} />
+        </div>
         <div className="col"><select className="form-select form-select-sm" value={f.cod}
-              onChange={e => setF({ ...f, cod: e.target.value })}>
+              onChange={e => cambiarPrestador(e.target.value)}>
           <option value="">Prestador</option>
           {/* Cada opción: código de habilitación + nombre de la IPS primaria (razon_social) */}
           {prestadores.map(p => <option key={p.cod_habilitacion} value={p.cod_habilitacion}>{p.cod_habilitacion} - {p.razon_social}</option>)}
         </select></div>
-        <div className="col"><select className="form-select form-select-sm" value={f.estado}
-              onChange={e => setF({ ...f, estado: e.target.value })}>
+        {/* Estado de asignación: ancho fijo (cabe «Pendiente por asignar»), ya no se estira */}
+        <div className="col-auto"><select className="form-select form-select-sm" style={{ width: 180 }} value={f.estado}
+              aria-label="Estado de asignación" onChange={e => cambiarEstado(e.target.value)}>
           {ESTADOS.map(e => <option key={e.v} value={e.v}>{e.t}</option>)}
         </select></div>
         {/* Régimen S / C: solo el ancho necesario (el resto de filtros se reparte el espacio) */}
@@ -83,6 +135,8 @@ export default function ConsultaPoblacion() {
         <div className="col-auto"><button className="btn btn-sm btn-primary" onClick={() => { setPagina(1); consultar(); }}>
           <i className="fas fa-filter"></i></button></div>
       </div>
+
+      {/* (Los indicadores de asignación se movieron al encabezado, a la derecha del total) */}
 
       {/* Filas en una sola línea + barra de desplazamiento horizontal visible.
           Alto FIJO (tabla-scroll): no depende de las filas de la página; scroll vertical interno y

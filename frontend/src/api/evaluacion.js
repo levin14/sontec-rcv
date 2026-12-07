@@ -1,8 +1,9 @@
 import api from './client';
 // Módulo «Evaluación de Nota Técnica» (programado de la NT vs ejecutado según RIPS)
 
-// NT contratadas que se pueden evaluar, con el resumen de sus evaluaciones
-export const listarNotasEvaluar = () => api.get('/evaluacion-nt/notas').then(r => r.data);
+// NT contratadas que se pueden evaluar, con el resumen de sus evaluaciones.
+// params opcional: { anio } (año del código NT; sin anio = todos los años)
+export const listarNotasEvaluar = (params = {}) => api.get('/evaluacion-nt/notas', { params }).then(r => r.data);
 
 // Carga el Excel de RIPS y calcula (crea o recalcula el BORRADOR del periodo)
 // datos: { id_nt, anio, trimestre, meses: ['ABRIL', …], desde, hasta, archivo: File }

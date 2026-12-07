@@ -4,7 +4,6 @@ Gestiona (CRUD) servicios/tecnologías y medicamentos de una NT, recalcula los
 costos tras cada cambio y entrega las bases de población (susceptible/objeto)
 con sus conteos. Todo acotado por el id de la NT.
 """
-from decimal import Decimal
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -12,11 +11,10 @@ from app.core import ciclo_nt
 from app.core.responses import ErrorNegocio
 from app.repositories.nota_items_repository import NotaItemsRepository
 from app.repositories.nota_tecnica_repository import NotaTecnicaRepository
-from app.services import auditoria_service
-
-
-def _f(v) -> float:
-    return float(v) if isinstance(v, (int, float, Decimal)) else 0.0
+from app.services import auditoria_service, geo_catalogo
+from app.services.calculo_servicio import calcular_medicamento, calcular_servicio
+# Regla única de Pob.Esp. por servicio (patología + estadio), la misma de Nueva NT
+from app.services.nota_tecnica_service import poblacion_por_servicio
 
 
 class NotaItemsService:
@@ -46,15 +44,8 @@ class NotaItemsService:
         vista 'contratada' (estado vivo)."""
         det = self.nts.por_id_detalle(id_nt) or {}
         db = det.get("datos_basicos") or {}
-        servicios = self.repo.listar_servicios(id_nt)
-        for s in servicios:
-            pob = _f(s.get("poblacion_esperada")); fa = _f(s.get("frec_anual"))
-            s["cumplimiento_anual"] = round(pob * fa, 2)
-            s["cumplimiento_mensual"] = round(pob * fa / 12, 4)
-            s["costo_total"] = int(s.get("costo_total") or 0)
-        medicamentos = self.repo.listar_medicamentos(id_nt)
-        for m in medicamentos:
-            m["costo_anual"] = int(m.get("costo_anual") or 0)
+        servicios = self._servicios_calculados(id_nt)
+        medicamentos = self._medicamentos_calculados(id_nt)
         svc = int(det.get("valor_total_servicios") or 0)
         med = int(det.get("valor_total_medicamentos") or 0)
         return {
@@ -77,63 +68,68 @@ class NotaItemsService:
             "UPDATE notas_tecnicas SET snapshot_enviado = CAST(:j AS JSONB) WHERE id = :id"),
             {"j": json.dumps(detalle, default=str), "id": id_nt})
 
-    def version(self, id_nt: int, tipo: str) -> dict:
-        """Devuelve la NT en la versión pedida:
-          - 'contratada' (por defecto): estado vivo actual (con ajustes de concertación).
-          - 'enviada': el snapshot guardado al enviar a concertación; si no existe
-            (NT aún no enviada) se devuelve el estado vivo como referencia."""
-        self._nt_o_404(id_nt)
-        if tipo == "enviada":
-            row = self.db.execute(text(
-                "SELECT snapshot_enviado FROM notas_tecnicas WHERE id = :id"), {"id": id_nt}).first()
-            snap = row[0] if row else None
-            if snap:
-                # psycopg2 devuelve JSONB ya como dict; si viniera texto, parsear
-                if isinstance(snap, str):
-                    import json
-                    snap = json.loads(snap)
-                snap["version"] = "enviada"
-                return snap
-            det = self.construir_detalle(id_nt); det["version"] = "enviada"
-            det["_sin_snapshot"] = True
-            return det
-        det = self.construir_detalle(id_nt); det["version"] = "contratada"
-        return det
-
     # ─────────────── SERVICIOS Y TECNOLOGÍAS ───────────────
+    def _servicios_calculados(self, id_nt: int) -> list[dict]:
+        """Servicios de la NT con las columnas de la V2 calculadas por la función ÚNICA para el
+        PERIODO de la NT: K frecuencia de uso, L y M intervenciones, N valor unitario, O valor total."""
+        p = self.repo.periodo_nt(id_nt)
+        filas = self.repo.listar_servicios(id_nt)
+        for s in filas:
+            s.update(calcular_servicio(p, s.get("frec_gpc"), s.get("poblacion_esperada"), s.get("tarifa")))
+        return filas
+
+    def _medicamentos_calculados(self, id_nt: int) -> list[dict]:
+        """Medicamentos de la NT con las columnas de la V2 (J, K, M y N) para el PERIODO de la NT.
+        Lo que suma al valor de la NT es costo_periodo (N = K × costo unitario)."""
+        p = self.repo.periodo_nt(id_nt)
+        filas = self.repo.listar_medicamentos(id_nt)
+        for m in filas:
+            m["costo_anual"] = int(m.get("costo_anual") or 0)
+            m.update(calcular_medicamento(m.get("poblacion"), m.get("frec_mensual"), m.get("costo_unitario"), p))
+        return filas
+
     def listar_servicios(self, id_nt: int) -> dict:
         self._nt_o_404(id_nt)
-        filas = self.repo.listar_servicios(id_nt)
-        # Cumplimiento anual/mensual para visualización (mismas fórmulas del SONTEC)
-        for s in filas:
-            pob = _f(s.get("poblacion_esperada"))
-            fa = _f(s.get("frec_anual"))
-            s["cumplimiento_anual"] = round(pob * fa, 2)
-            s["cumplimiento_mensual"] = round(pob * fa / 12, 4)
-            s["costo_total"] = int(s.get("costo_total") or 0)
-        return {"items": filas, "resumen": self._resumen(id_nt)}
+        return {"items": self._servicios_calculados(id_nt), "resumen": self._resumen(id_nt),
+                "periodo_meses": self.repo.periodo_nt(id_nt)}
 
-    def agregar_servicio(self, id_nt: int, id_cat: int, pob: int, tarifa: int | None) -> dict:
-        self._nt_en_proyeccion(id_nt, "agregar servicios")
+    def _catalogo_o_422(self, id_cat: int) -> dict:
         cat = self.repo.catalogo_servicio(id_cat)
         if not cat:
             raise ErrorNegocio("El servicio del catálogo no existe o está inactivo.", 422)
+        return cat
+
+    def poblacion_servicio(self, id_nt: int, id_cat: int) -> dict:
+        """Formulario «Agregar Servicio / Tecnología» (Editar NT): Pob.Esp. que tendría ese servicio
+        con la población de la NT (misma regla que Nueva NT), la tarifa del catálogo por CUPS y si ya está."""
+        self._nt_o_404(id_nt)
+        cat = self._catalogo_o_422(id_cat)
+        return {"id_catalogo": id_cat,
+                "poblacion_esperada": poblacion_por_servicio(self.repo.filas_poblacion_nt(id_nt), cat),
+                "tarifa": int(cat["tarifa_referencia"] or 0),
+                "ya_en_nt": self.repo.catalogo_en_nt(id_nt, id_cat)}
+
+    def agregar_servicio(self, id_nt: int, id_cat: int, pob: int | None, tarifa: int | None) -> dict:
+        """Agrega un servicio del catálogo a ESTA NT. Sin población → se calcula con la población de
+        la NT (como en Nueva NT); sin tarifa → la del catálogo por CUPS. Si ya está → 409
+        (antes se sobrescribía en silencio su población y tarifa)."""
+        self._nt_en_proyeccion(id_nt, "agregar servicios")
+        cat = self._catalogo_o_422(id_cat)
+        if self.repo.catalogo_en_nt(id_nt, id_cat):
+            raise ErrorNegocio(f"El servicio {cat['codigo_cups']} ({cat['patologia']} · estadio "
+                               f"{cat['estadio']}) ya está en esta NT.", 409)
+        if pob is None:
+            pob = poblacion_por_servicio(self.repo.filas_poblacion_nt(id_nt), cat)
         tar = int(tarifa) if tarifa is not None else int(cat["tarifa_referencia"] or 0)
         self.repo.agregar_servicio(id_nt, id_cat, max(0, int(pob or 0)), max(0, tar),
                                    cat["frec_anual"], cat["frec_mensual"])
         return self._commit_y_resumen(id_nt)
 
-    def editar_servicio(self, id_nt: int, id_item: int, pob: int, tarifa: int) -> dict:
-        self._nt_en_proyeccion(id_nt, "editar servicios")
-        if not self.repo.servicio_en_nt(id_nt, id_item):
-            raise ErrorNegocio("El servicio no pertenece a esta NT.", 404)
-        self.repo.actualizar_servicio(id_nt, id_item, max(0, int(pob or 0)), max(0, int(tarifa or 0)))
-        return self._commit_y_resumen(id_nt)
-
     def asignar_tarifa_cups(self, id_nt: int, codigo_cups: str, tarifa: int, usuario: int) -> dict:
-        """Concertación: asigna una tarifa a todas las filas de la NT con el mismo
-        código CUPS, recalcula los costos y el resumen de la NT. Solo mientras la NT
-        está en concertación (sin contrato asignado) y solo sobre ESTA NT."""
+        """Concertación: AJUSTA el valor unitario (N) de todas las filas de la NT con el mismo
+        código CUPS (el inicial sale del catálogo de tarifas por CUPS), recalcula los costos y el
+        resumen de la NT. Solo mientras la NT está en concertación (sin contrato asignado) y solo
+        sobre ESTA NT: el catálogo no cambia."""
         nt = self._nt_o_404(id_nt)
         # Tarifa por CUPS: solo en ② Concertación (ciclo de vida)
         ciclo_nt.exigir_etapa(nt, ciclo_nt.CONCERTACION, "asignar tarifas por CUPS")
@@ -163,10 +159,8 @@ class NotaItemsService:
     # ─────────────── MEDICAMENTOS ───────────────
     def listar_medicamentos(self, id_nt: int) -> dict:
         self._nt_o_404(id_nt)
-        filas = self.repo.listar_medicamentos(id_nt)
-        for m in filas:
-            m["costo_anual"] = int(m.get("costo_anual") or 0)
-        return {"items": filas, "resumen": self._resumen(id_nt)}
+        return {"items": self._medicamentos_calculados(id_nt), "resumen": self._resumen(id_nt),
+                "periodo_meses": self.repo.periodo_nt(id_nt)}
 
     def agregar_medicamento(self, id_nt: int, id_cat: int, pob: int, cu: int | None) -> dict:
         self._nt_en_proyeccion(id_nt, "agregar medicamentos")
@@ -190,13 +184,55 @@ class NotaItemsService:
             raise ErrorNegocio("El medicamento no pertenece a esta NT.", 404)
         return self._commit_y_resumen(id_nt)
 
+    # ─────────────── GUARDAR (Editar NT en ① Proyección) ───────────────
+    def guardar_proyeccion(self, id_nt: int, eliminar_servicios: list[int], eliminar_medicamentos: list[int],
+                           medicamentos: list[dict], usuario: int | None) -> dict:
+        """Botón «Guardar» de Editar NT: aplica TODOS los ajustes pendientes de la vista en UNA
+        transacción acotada a ESTA NT: elimina servicios y medicamentos, actualiza población /
+        costo unitario de medicamentos, recalcula los costos (Resumen NT) y audita.
+        Solo en ① Proyección (En proyección / Devuelta). Si una fila no es de esta NT → 404 y no se
+        guarda nada (todo o nada)."""
+        nt = self._nt_en_proyeccion(id_nt, "guardar la NT")
+        antes = self._resumen(id_nt)
+        svc_ids = sorted({int(i) for i in eliminar_servicios or []})
+        med_ids = sorted({int(i) for i in eliminar_medicamentos or []})
+        # Validación previa: toda fila indicada debe pertenecer a esta NT
+        ajenos = [f"servicio #{i}" for i in svc_ids if not self.repo.servicio_en_nt(id_nt, i)]
+        ajenos += [f"medicamento #{i}" for i in med_ids if not self.repo.medicamento_en_nt(id_nt, i)]
+        ajenos += [f"medicamento #{m['id']}" for m in medicamentos or []
+                   if int(m["id"]) not in med_ids and not self.repo.medicamento_en_nt(id_nt, int(m["id"]))]
+        if ajenos:
+            self.db.rollback()
+            raise ErrorNegocio(f"No pertenecen a la NT {nt['codigo_nt']}: {', '.join(ajenos)}. "
+                               "No se guardó ningún cambio.", 404)
+        for i in svc_ids:
+            self.repo.eliminar_servicio(id_nt, i)
+        for i in med_ids:
+            self.repo.eliminar_medicamento(id_nt, i)
+        editados = [m for m in medicamentos or [] if int(m["id"]) not in med_ids]   # los eliminados no se editan
+        for m in editados:
+            self.repo.actualizar_medicamento(id_nt, int(m["id"]), max(0, int(m.get("poblacion") or 0)),
+                                             max(0, int(m.get("costo_unitario") or 0)))
+        despues = self.repo.recalcular_totales(id_nt)
+        auditoria_service.registrar(
+            self.db, usuario, "notas_tecnicas", id_nt, "GUARDAR_PROYECCION",
+            antes=antes,
+            despues={**despues, "codigo_nt": nt["codigo_nt"], "servicios_eliminados": svc_ids,
+                     "medicamentos_eliminados": med_ids, "medicamentos_editados": [int(m["id"]) for m in editados]})
+        self.db.commit()
+        return {**despues, "servicios_eliminados": len(svc_ids), "medicamentos_eliminados": len(med_ids),
+                "medicamentos_editados": len(editados)}
+
     # ─────────────── EXCEL de población: PLANTILLA OFICIAL de Nota Técnica ───────────────
     def excel_poblacion(self, id_nt: int) -> tuple[bytes, str]:
-        """Genera la PLANTILLA OFICIAL «Plantilla Nota Tecnica 2027 V1» con la
-        población de esta NT. El archivo conserva solo tres hojas:
+        """Genera el Excel de la NT con la PLANTILLA ASIGNADA AL PRESTADOR de la NT
+        (prestadores.plantilla → archivo de app/data/plantillas_nt/). Conserva las 7 hojas fijas:
           · BASE POBLACION SUCEPTIBLE (24 col.) ← base_pob_suceptible, desde la fila 2
           · BASE POBLACÓN OBJETO      (18 col.) ← base_pob_objeto, desde la fila 2
-          · NT_RCV OK (intacta; sus fórmulas se recalculan al abrir en Excel)
+          · NT_RCV (u «NT_RCV OK»): Código NT («Id») y datos básicos de la NT en la columna C; desde la
+            fila «PATOLOGIA» los servicios y medicamentos VIGENTES de la NT con las columnas y fórmulas
+            de la Plantilla 2027 V2 (K, L, M, O y totales); lo demás intacto (Excel recalcula al abrir)
+        Sin plantilla asignada o sin archivo → ErrorNegocio 409 «Plantilla no disponible…».
 
         Susceptible: registros marcados con user_asignado = código de la NT.
         Objeto: registros del prestador de la NT (cod_habilitacion)."""
@@ -205,6 +241,7 @@ class NotaItemsService:
         nt = self._nt_o_404(id_nt)
         codigo = nt["codigo_nt"]
         cod_hab = nt.get("codigo_habilitacion") or ""
+        periodo = self.repo.periodo_nt(id_nt)
 
         def _texto(v):
             # IDENTIFICACION, NIT, teléfono, código de habilitación… siempre como TEXTO
@@ -222,7 +259,7 @@ class NotaItemsService:
             return int(v) if v and v.isdigit() else v
 
         # ── BASE POBLACION SUCEPTIBLE (A..X). EDAD y CURSO DE VIDA = valores de la BD
-        # (los mismos con que SONTEC calculó la NT). DIRECCION no existe en la tabla.
+        # (los mismos con que SONTEC calculó la NT).
         susceptible = [[
             _texto(r["codigoSiris"]),      # A  CODIGO SIRIS
             _texto(r["tipo_id"]),          # B  TIPO DOCUMENTO
@@ -240,7 +277,7 @@ class NotaItemsService:
             r["razon_social"],             # N  IPS PRIMARIA
             r["departamento"],             # O  DEPARTAMENTO
             r["municipio"],                # P  MUNICIPIO
-            None,                          # Q  DIRECCION (no está en base_pob_suceptible)
+            r["direccion"],                # Q  DIRECCION
             r["regimen"],                  # R  REGIMEN
             r["estado"],                   # S  ESTADO
             _patologia(r["patologia"]),    # T  PATOLOGIA
@@ -281,10 +318,61 @@ class NotaItemsService:
             "SELECT * FROM base_pob_objeto WHERE TRIM(cod_habilitacion) = TRIM(:c) ORDER BY id"),
             {"c": cod_hab}).mappings()]
 
+        # Plantilla asignada al PRESTADOR de la NT (prestadores.plantilla) y datos básicos de la NT
+        # para el bloque C4:C16 de «NT_RCV OK» (el Código NT va en C4, «ID»)
+        d = self.db.execute(text("""
+            SELECT nt.codigo_nt, p.plantilla, p.razon_social, p.nit, p.codigo_habilitacion,
+                   p.departamento, p.municipio, db.regimen, db.numero_contrato, db.periodo_meses,
+                   db.modalidad_pago, db.fecha_inicio, db.fecha_fin,
+                   COALESCE(nt.valor_total_servicios, 0) + COALESCE(nt.valor_total_medicamentos, 0) AS valor_nt
+            FROM notas_tecnicas nt
+            JOIN prestadores p ON p.id = nt.id_prestador
+            LEFT JOIN nt_cv_datos_basicos db ON db.id_nota_tecnica = nt.id
+            WHERE nt.id = :id"""), {"id": id_nt}).mappings().first() or {}
+        asignada = (d.get("plantilla") or "").strip() or None
+        razon = d.get("razon_social") or "de la NT"
+
+        def _mayus(v):
+            # Como los escribe la plantilla: SUBSIDIADO, CAPITA (mayúsculas, sin tildes)
+            return geo_catalogo.norm(v) if v else None
+
+        def _fecha(v):
+            return v.strftime("%d/%m/%Y") if v else None
+
+        datos_basicos = {
+            "codigo_nt": codigo,                       # C4  ID → Código NT (nombre de la NT)
+            "departamento": d.get("departamento"),     # C5
+            "municipio": d.get("municipio"),           # C6
+            "nit": _texto(d.get("nit")),               # C7
+            "codigo_habilitacion": _texto(d.get("codigo_habilitacion")),   # C8
+            "razon_social": d.get("razon_social"),     # C9
+            "regimen": _mayus(d.get("regimen")),       # C10
+            "numero_contrato": _texto(d.get("numero_contrato")),           # C11
+            # PERIODO de la NT (DATEDIF de las fechas del contrato si las hay): lo usan las fórmulas
+            "periodo_meses": periodo,
+            "valor_nt": d.get("valor_nt"),             # se reemplaza por =Σ O + Σ N (fórmula)
+            "modalidad_pago": _mayus(d.get("modalidad_pago")),             # C14
+            "fecha_inicio": _fecha(d.get("fecha_inicio")),                 # C15
+            "fecha_fin": _fecha(d.get("fecha_fin")),                       # C16
+        }
+        # Servicios y medicamentos VIGENTES de la NT (sin los excluidos en Concertación), calculados con
+        # la función única para el PERIODO de la NT (los valores van como resultado de las fórmulas)
+        # (como en la V2: patología MIXTO y estadios 4 y 5 como número)
+        servicios = [{**s, "estadio": _estadio(s.get("estadio"))}
+                     for s in self._servicios_calculados(id_nt) if not s.get("excluido_concertacion")]
+        medicamentos = [m for m in self._medicamentos_calculados(id_nt) if not m.get("excluido_concertacion")]
         try:
-            contenido = plantilla.generar(susceptible, objeto)
+            contenido = plantilla.generar(susceptible, objeto, asignada, datos_basicos,
+                                          servicios=servicios, medicamentos=medicamentos)
+        except plantilla.PlantillaNoDisponible as e:
+            if not asignada:
+                raise ErrorNegocio(f"Plantilla no disponible: el prestador {razon} no tiene plantilla asignada. "
+                                   "Asígnela en Administración › Prestadores.", 409)
+            raise ErrorNegocio(f"Plantilla no disponible: {e}.", 409)
         except FileNotFoundError as e:
-            raise ErrorNegocio(str(e), 500)
+            raise ErrorNegocio(
+                f"Plantilla no disponible: la {asignada} asignada al prestador {razon} aún no está cargada. "
+                f"Coloque {e} en la carpeta de plantillas de nota técnica (backend/app/data/plantillas_nt).", 409)
         # Nombre del archivo = código de la NT, ej. "NT-RCV-20260001.xlsx"
         nombre = f"{codigo or f'NT-{id_nt}'}.xlsx"
         return contenido, nombre

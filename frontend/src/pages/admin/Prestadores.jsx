@@ -1,32 +1,38 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { listarPrestadores, crearPrestador, editarPrestador } from '../../api/admin';
-// Departamentos y municipios desde un JSON LOCAL del proyecto (sin consultas a internet)
-import geoData from '../../data/departamentos_municipios.json';
+// Departamentos y municipios del catálogo ÚNICO del sistema (sin consultas a internet)
+import useGeo from '../../hooks/useGeo';
 import TotalFilas from '../../components/TotalFilas';
+// Filtro Departamento + Municipio (dependiente) con el catálogo único del sistema
+import FiltroGeo from '../../components/FiltroGeo';
+// Zona del prestador: TODAS / RURAL / URBANA (normaliza los anteriores Rural / Urbano / AMBAS)
+import { OPCIONES_ZONA_PRESTADOR, ZONA_TODAS, zonaPrestadorSelect } from '../../utils/zona';
 
 // 'nivel_atencion' se elimina del formulario (ya no se solicita ni se envía).
-// 'zona' (Rural / Urbano) se incluye en el formulario.
+// 'zona' (TODAS / RURAL / URBANA) se incluye en el formulario.
 const vacio = { codigo_habilitacion: '', razon_social: '', nit: '',
-  tipo: '', departamento: '', municipio: '', direccion: '', telefono: '', email: '', zona: '', activo: true };
+  tipo: '', departamento: '', municipio: '', direccion: '', telefono: '', email: '', zona: ZONA_TODAS, plantilla: '', activo: true };
+// Plantilla Excel de NT que se le asigna al prestador (prestadores.plantilla). Define qué archivo
+// se usa al «Descargar NT-RCV (Excel)» de sus NT. Sin asignar → la plantilla oficial actual.
+const PLANTILLAS = ['PLANTILLA 1', 'PLANTILLA 2', 'PLANTILLA 3'];
 
 export default function Prestadores() {
   const [lista, setLista] = useState([]);
   const [q, setQ] = useState('');
+  // Filtro de ubicación del listado ('' = Todos)
+  const [geo, setGeo] = useState({ depto: '', mun: '' });
   const [modal, setModal] = useState(null);
   const [msg, setMsg] = useState('');
 
-  // Departamentos desde el JSON local (ordenados)
-  const deptos = useMemo(
-    () => (geoData.departamentos || []).map(d => d.nombre).sort((a, b) => a.localeCompare(b, 'es')),
-    []);
-  // Municipios del departamento seleccionado en el modal (dependiente, desde el JSON local)
-  const muns = useMemo(() => {
-    const d = (geoData.departamentos || []).find(
-      x => x.nombre.toLowerCase() === (modal?.departamento || '').toLowerCase());
-    return d ? [...d.municipios].sort((a, b) => a.localeCompare(b, 'es')) : [];
-  }, [modal?.departamento]);
+  // Departamentos y municipios del catálogo único (los mismos con que el backend valida al guardar).
+  // El municipio depende del departamento elegido en el modal (comparación sin tildes ni mayúsculas).
+  const { departamentos: deptos, municipiosDe } = useGeo();
+  const muns = municipiosDe(modal?.departamento);
 
-  const cargar = useCallback(() => { listarPrestadores(q).then(r => r.success && setLista(r.data)); }, [q]);
+  // Se recarga al cambiar la búsqueda o el departamento / municipio (filtrado en el backend)
+  const cargar = useCallback(() => {
+    listarPrestadores(q, geo.depto, geo.mun).then(r => r.success && setLista(r.data));
+  }, [q, geo.depto, geo.mun]);
   useEffect(() => { cargar(); }, [cargar]);
 
   async function guardar() {
@@ -49,10 +55,17 @@ export default function Prestadores() {
         <button className="btn btn-sm btn-success ms-auto" onClick={() => { setMsg(''); setModal({ ...vacio }); }}>
           <i className="fas fa-plus me-1"></i>Nuevo Prestador</button>
       </div>
-      {/* Barra: búsqueda a la izquierda y total de filas a la derecha (como en las demás tablas) */}
-      <div className="d-flex align-items-center gap-2 mb-2">
+      {/* Barra: búsqueda y filtros a la izquierda y total de filas a la derecha (como en las demás tablas).
+          flex-wrap: en pantallas angostas los filtros bajan de línea en vez de desbordar */}
+      <div className="d-flex align-items-center gap-2 mb-2 flex-wrap">
         <input className="form-control form-control-sm" style={{ maxWidth: 300 }}
                placeholder="🔍 Buscar por razón social, código o NIT…" value={q} onChange={e => setQ(e.target.value)} />
+        {/* Departamento y Municipio (dependiente) del prestador: catálogo único del sistema */}
+        <FiltroGeo depto={geo.depto} mun={geo.mun} onChange={(depto, mun) => setGeo({ depto, mun })} />
+        {(geo.depto || q) && (
+          <button className="btn btn-sm btn-outline-secondary" title="Limpiar filtros"
+                  onClick={() => { setQ(''); setGeo({ depto: '', mun: '' }); }}>
+            <i className="fas fa-eraser me-1"></i>Limpiar</button>)}
         {/* Total de prestadores mostrados (la lista ya llega filtrada por la búsqueda) */}
         <TotalFilas total={lista.length} />
       </div>
@@ -94,7 +107,7 @@ export default function Prestadores() {
                 <div className="col-md-4"><label className="form-label-xs">NIT</label>
                   <input className="form-control form-control-sm" value={modal.nit || ''} onChange={e => set('nit', e.target.value)} /></div>
                 <div className="col-md-4"><label className="form-label-xs">Departamento</label>
-                  {/* Departamentos desde el JSON local */}
+                  {/* Departamentos del catálogo único (useGeo) */}
                   <select className="form-select form-select-sm" value={modal.departamento || ''} onChange={e => setDepto(e.target.value)}>
                     <option value="">— Seleccionar —</option>
                     {/* Conservar el valor actual aunque no esté en la lista (ej. al editar) */}
@@ -102,7 +115,7 @@ export default function Prestadores() {
                     {deptos.map(d => <option key={d} value={d}>{d}</option>)}
                   </select></div>
                 <div className="col-md-4"><label className="form-label-xs">Municipio</label>
-                  {/* Municipios del departamento seleccionado (JSON local, dependiente) */}
+                  {/* Municipios del departamento seleccionado (catálogo único, dependiente) */}
                   <select className="form-select form-select-sm" value={modal.municipio || ''} onChange={e => set('municipio', e.target.value)}
                           disabled={!modal.departamento}>
                     <option value="">{modal.departamento ? '— Seleccionar —' : '— Elija departamento —'}</option>
@@ -113,12 +126,19 @@ export default function Prestadores() {
                   <input className="form-control form-control-sm" value={modal.direccion || ''} onChange={e => set('direccion', e.target.value)} /></div>
                 <div className="col-md-3"><label className="form-label-xs">Teléfono</label>
                   <input className="form-control form-control-sm" value={modal.telefono || ''} onChange={e => set('telefono', e.target.value)} /></div>
-                {/* Campo ZONA: Rural / Urbano (se precarga al editar porque el modal copia el prestador) */}
+                {/* Campo ZONA: TODAS / RURAL / URBANA (mismo modal para Nuevo y Editar Prestador).
+                    Por defecto TODAS; es la zona con que se precarga el filtro «Zona» de Nueva NT RCV. */}
                 <div className="col-md-3"><label className="form-label-xs">Zona</label>
-                  <select className="form-select form-select-sm" value={modal.zona || ''} onChange={e => set('zona', e.target.value)}>
-                    <option value="">— Seleccionar —</option>
-                    <option value="Rural">Rural</option>
-                    <option value="Urbano">Urbano</option>
+                  <select className="form-select form-select-sm" value={zonaPrestadorSelect(modal.zona)}
+                          onChange={e => set('zona', e.target.value)}>
+                    {OPCIONES_ZONA_PRESTADOR.map(z => <option key={z} value={z}>{z}</option>)}
+                  </select></div>
+                {/* Plantilla Excel asignada (se precarga al editar porque el modal copia el prestador) */}
+                <div className="col-md-3"><label className="form-label-xs">Plantilla</label>
+                  <select className="form-select form-select-sm" value={modal.plantilla || ''} onChange={e => set('plantilla', e.target.value)}
+                          title="Plantilla Excel que se usa al descargar las NT de este prestador">
+                    <option value="">— Sin asignar —</option>
+                    {PLANTILLAS.map(p => <option key={p} value={p}>{p}</option>)}
                   </select></div>
                 <div className="col-md-3"><label className="form-label-xs">Estado</label>
                   <select className="form-select form-select-sm" value={modal.activo ? '1' : '0'} onChange={e => set('activo', e.target.value === '1')}>

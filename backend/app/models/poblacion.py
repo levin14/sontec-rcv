@@ -36,10 +36,14 @@ class BasePobSusceptible(Base):
     curso_vida = Column(String(60))
     genero = Column(String(1))
     estado = Column(String(30))
+    # tipo_poblacion se conserva en la tabla, pero ya no va en la plantilla_susceptible (queda NULL)
     tipo_poblacion = Column(String(5))
-    desc_tipo_poblacion = Column(String(250))
+    desc_tipo_poblacion = Column(String(250))   # «Indígena» o «No indígena»
     departamento = Column(String(100))
     municipio = Column(String(100))
+    # Dirección de residencia (opcional). Las columnas y el orden de la plantilla de cargue
+    # (plantilla_susceptible) están en carga_service.SUS_COLUMNAS.
+    direccion = Column(String(250))
     zona = Column(String(5))
     telefono = Column(String(30))
     regimen = Column(String(30))

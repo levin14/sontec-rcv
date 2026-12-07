@@ -1,0 +1,34 @@
+MIGRACIONES DE ESQUEMA DE SONTEC (Alembic)
+==========================================
+
+Desde la revisión 0001_base, los cambios de estructura de la base se hacen con Alembic
+(antes eran scripts sueltos en database/01 … 28, sin registro de cuáles se aplicaron).
+La conexión sale de backend/.env (o de las variables DB_HOST, DB_NAME, DB_USER, DB_PASS…).
+
+Comandos (desde backend/, con el entorno .venv):
+
+  1) Ver el SQL SIN ejecutar nada (para revisarlo):
+       .venv\Scripts\python -m alembic upgrade 0001_base:head --sql
+
+  2) Tomar el control de una base EXISTENTE (una sola vez; no cambia la estructura):
+       .venv\Scripts\python -m alembic stamp 0001_base
+
+  3) Aplicar las migraciones pendientes:
+       .venv\Scripts\python -m alembic upgrade head
+
+  4) Ver en qué revisión está la base / el historial:
+       .venv\Scripts\python -m alembic current
+       .venv\Scripts\python -m alembic history
+
+  5) Revertir la última migración:
+       .venv\Scripts\python -m alembic downgrade -1
+
+Base NUEVA (p. ej. otra instalación): ejecutar database/01_schema.sql … 28_plantilla_prestador.sql
+en orden (SIN 04_reset_cargas.sql ni 08_reiniciar_sistema.sql, que borran datos), luego
+«alembic stamp 0001_base» y «alembic upgrade head».
+
+Otra base (p. ej. Render): definir las variables antes del comando, en PowerShell:
+  $env:DB_HOST="…"; $env:DB_NAME="…"; $env:DB_USER="…"; $env:DB_PASS="…"
+  .venv\Scripts\python -m alembic upgrade head
+
+Haga SIEMPRE una copia (pg_dump) antes de migrar una base con datos reales.

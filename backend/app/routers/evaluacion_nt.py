@@ -1,9 +1,11 @@
-"""Endpoints del módulo «Evaluación de Nota Técnica» (programado de la NT vs ejecutado en RIPS).
+"""Endpoints del submódulo «Evaluación NT»: REALIZAR la evaluación (programado de la NT vs
+ejecutado según RIPS) de las NT «En evaluación». Rol: Evaluación (+ Administrador).
+Las NT ya «Evaluadas» se consultan en el submódulo «NT Evaluadas» (routers/nt_evaluadas.py).
 
 Permisos (módulo evaluacion_nt):
-  ver    → listar NT, ver una evaluación, diagnóstico y exportar a Excel
+  ver    → listar NT pendientes, ver una evaluación, diagnóstico y exportar a Excel
   crear  → calcular (cargar RIPS y generar/recalcular el borrador)
-  editar → guardar observaciones y cerrar la evaluación
+  editar → guardar observaciones, cerrar la evaluación y finalizar (NT → «Evaluada», auditado)
 """
 import io
 from datetime import date
@@ -38,9 +40,13 @@ def _fecha(s: str | None) -> date | None:
 
 
 @router.get("/notas", dependencies=[Depends(require_permiso(MOD, "ver"))])
-def notas(db: Session = Depends(get_db)):
-    """NT contratadas que se pueden evaluar, con el resumen de sus evaluaciones."""
-    return ok(EvaluacionService(db).notas(), "Notas técnicas a evaluar.")
+def notas(anio: int | None = None, estado: str | None = None, depto: str | None = None,
+          mun: str | None = None, db: Session = Depends(get_db)):
+    """NT contratadas que se pueden evaluar, con el resumen de sus evaluaciones.
+    anio (opcional): año de la NT según su código; sin anio = todos los años.
+    estado (opcional): EN_EVALUACION | EVALUADA (lista canónica); sin estado = ambos."""
+    # depto / mun: departamento y municipio del prestador (catálogo único, comparación normalizada)
+    return ok(EvaluacionService(db).notas(anio, estado, depto, mun), "Notas técnicas a evaluar.")
 
 
 @router.post("/notas/{id_nt}/finalizar", dependencies=[Depends(require_permiso(MOD, "editar"))])
@@ -67,7 +73,9 @@ async def calcular(id_nt: int = Form(...), anio: int = Form(...), trimestre: int
 
 @router.get("/{id_eval}", dependencies=[Depends(require_permiso(MOD, "ver"))])
 def obtener(id_eval: int, db: Session = Depends(get_db)):
-    return ok(EvaluacionService(db).obtener(id_eval), "Evaluación.")
+    # Solo evaluaciones de NT «En evaluación»; las de NT «Evaluadas» → submódulo NT Evaluadas (403)
+    svc = EvaluacionService(db); svc.exigir_submodulo(id_eval, "evaluar")
+    return ok(svc.obtener(id_eval), "Evaluación.")
 
 
 @router.put("/{id_eval}", dependencies=[Depends(require_permiso(MOD, "editar"))])
@@ -84,12 +92,14 @@ def cerrar(id_eval: int, claims: dict = Depends(get_current_claims), db: Session
 @router.get("/{id_eval}/diagnostico", dependencies=[Depends(require_permiso(MOD, "ver"))])
 def diagnostico(id_eval: int, id_detalle: int, mes: str, db: Session = Depends(get_db)):
     """En qué filtro se pierden los registros RIPS de una actividad (pestaña Diagnóstico)."""
-    return ok(EvaluacionService(db).diagnosticar(id_eval, id_detalle, mes), "Diagnóstico.")
+    svc = EvaluacionService(db); svc.exigir_submodulo(id_eval, "evaluar")
+    return ok(svc.diagnosticar(id_eval, id_detalle, mes), "Diagnóstico.")
 
 
 @router.get("/{id_eval}/excel", dependencies=[Depends(require_permiso(MOD, "ver"))])
 def excel(id_eval: int, db: Session = Depends(get_db)):
-    data, nombre = EvaluacionService(db).exportar_excel(id_eval)
+    svc = EvaluacionService(db); svc.exigir_submodulo(id_eval, "evaluar")
+    data, nombre = svc.exportar_excel(id_eval)
     return StreamingResponse(io.BytesIO(data),
                              media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              headers={"Content-Disposition": f'attachment; filename="{nombre}"'})

@@ -1,7 +1,7 @@
 import { ESTADOS, ETAPAS, etapaDe, etiquetaEstado } from '../../utils/cicloNT';
 
 /**
- * Estado de la NT para las tablas: [Enviada a concertación]
+ * Estado de la NT para las tablas: [Concertación]
  * La etapa del ciclo (① Proyección, ② Concertación, ③ Evaluación) está OCULTA por defecto en los
  * listados (a pedido del usuario); sigue disponible al pasar el mouse (title) y con `conEtapa`
  * se vuelve a mostrar el círculo numerado.

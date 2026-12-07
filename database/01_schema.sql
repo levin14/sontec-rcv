@@ -313,7 +313,7 @@ CREATE TABLE nt_cv_datos_basicos (
     pob_r1_rural        INTEGER     NOT NULL DEFAULT 0,
     pob_r2_disperso     INTEGER     NOT NULL DEFAULT 0,
     pob_indigena        INTEGER     NOT NULL DEFAULT 0,
-    pob_otro_grupo      INTEGER     NOT NULL DEFAULT 0   -- "Otro grupo poblacional"
+    pob_otro_grupo      INTEGER     NOT NULL DEFAULT 0   -- "No indígena" (antes "Otro grupo poblacional")
 );
 
 -- Distribución por curso de vida

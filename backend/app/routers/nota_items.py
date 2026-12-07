@@ -20,13 +20,8 @@ router = APIRouter(prefix="/api/notas", tags=["Ítems de la NT"])
 # ── Esquemas de entrada ──
 class ServicioAddIn(BaseModel):
     id_catalogo: int
-    poblacion_esperada: int = 0
-    tarifa: int | None = None
-
-
-class ServicioEditIn(BaseModel):
-    poblacion_esperada: int = 0
-    tarifa: int = 0
+    poblacion_esperada: int | None = None   # sin valor → se calcula con la población de la NT
+    tarifa: int | None = None               # sin valor → tarifa de referencia del catálogo
 
 
 class TarifaCupsIn(BaseModel):
@@ -45,6 +40,29 @@ class MedicamentoEditIn(BaseModel):
     costo_unitario: int = 0
 
 
+class MedicamentoCambioIn(BaseModel):
+    id: int                     # fila de nt_cv_medicamentos_nt de ESTA NT
+    poblacion: int = 0
+    costo_unitario: int = 0
+
+
+class GuardarNTIn(BaseModel):
+    """Ajustes pendientes de «Editar NT» que se guardan juntos con el botón «Guardar»."""
+    eliminar_servicios: list[int] = []
+    eliminar_medicamentos: list[int] = []
+    medicamentos: list[MedicamentoCambioIn] = []
+
+
+# ═══════════════ GUARDAR (Editar NT, ① Proyección) ═══════════════
+@router.post("/{id_nt}/guardar", dependencies=[Depends(require_permiso("nt_cv", "editar"))])
+def guardar_nt(id_nt: int, body: GuardarNTIn, claims: dict = Depends(get_current_claims),
+               db: Session = Depends(get_db)):
+    r = NotaItemsService(db).guardar_proyeccion(
+        id_nt, body.eliminar_servicios, body.eliminar_medicamentos,
+        [m.model_dump() for m in body.medicamentos], int(claims["sub"]))
+    return ok(r, "Nota técnica guardada.")
+
+
 # ═══════════════ SERVICIOS Y TECNOLOGÍAS ═══════════════
 @router.get("/{id_nt}/servicios", dependencies=[Depends(require_permiso("nt_cv", "ver", tambien=("concertacion",)))])
 def listar_servicios(id_nt: int, db: Session = Depends(get_db)):
@@ -57,10 +75,11 @@ def agregar_servicio(id_nt: int, body: ServicioAddIn, db: Session = Depends(get_
     return ok(r, "Servicio agregado a la NT.")
 
 
-@router.put("/{id_nt}/servicios/{id_item}", dependencies=[Depends(require_permiso("nt_cv", "editar"))])
-def editar_servicio(id_nt: int, id_item: int, body: ServicioEditIn, db: Session = Depends(get_db)):
-    r = NotaItemsService(db).editar_servicio(id_nt, id_item, body.poblacion_esperada, body.tarifa)
-    return ok(r, "Servicio actualizado.")
+# Formulario «Agregar Servicio / Tecnología»: Pob.Esp. calculada, tarifa y si ya está en la NT.
+# (Ruta propia, fuera de /servicios/{id_item}, para no chocar con el id numérico de la fila.)
+@router.get("/{id_nt}/poblacion-servicio", dependencies=[Depends(require_permiso("nt_cv", "ver"))])
+def poblacion_servicio(id_nt: int, id_catalogo: int, db: Session = Depends(get_db)):
+    return ok(NotaItemsService(db).poblacion_servicio(id_nt, id_catalogo), "Población del servicio en la NT.")
 
 
 @router.delete("/{id_nt}/servicios/{id_item}", dependencies=[Depends(require_permiso("nt_cv", "editar"))])
@@ -114,16 +133,6 @@ def poblacion_excel(id_nt: int, db: Session = Depends(get_db)):
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{nombre}"'},
     )
-
-
-# ═══════════════ VERSIONES ENVIADA / CONTRATADA ═══════════════
-@router.get("/{id_nt}/version", dependencies=[Depends(require_permiso("nt_cv", "ver", tambien=("concertacion",)))])
-def version_nt(id_nt: int, tipo: str = "contratada", db: Session = Depends(get_db)):
-    """Devuelve la NT en la versión indicada:
-       tipo='enviada' → snapshot al enviar a concertación;
-       tipo='contratada' → estado vivo actual (con ajustes de concertación)."""
-    t = "enviada" if tipo == "enviada" else "contratada"
-    return ok(NotaItemsService(db).version(id_nt, t), f"NT (versión {t}).")
 
 
 # ═══════════════ BASE POBLACIÓN SUSCEPTIBLE ═══════════════

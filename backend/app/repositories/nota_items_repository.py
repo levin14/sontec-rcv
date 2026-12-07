@@ -2,11 +2,17 @@
 servicios/tecnologías, medicamentos y las bases de población (susceptible/objeto).
 
 Toda consulta/operación va acotada por el id de la NT (no afecta otras NT).
-Las columnas costo_total (servicios) y costo_anual (medicamentos) son columnas
-GENERADAS en la BD: se leen pero nunca se insertan ni actualizan a mano.
+Servicios: frec_anual_cache (K FRECUENCIA DE USO), frec_mensual_cache (K / P) y costo_total
+(O VALOR TOTAL = valor unitario × intervenciones anuales) los calcula recalcular_servicios() con la
+función ÚNICA app.services.calculo_servicio (fórmulas de la Plantilla Nota Técnica 2027 V2) para el
+PERIODO de la NT. Medicamentos: el COSTO DEL PERÍODO (N = frec. mensual × población × P × costo
+unitario) lo calcula calcular_medicamento; costo_anual sigue siendo una columna GENERADA en la BD
+(solo informativa).
 """
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+
+from app.services.calculo_servicio import calcular_medicamento, calcular_servicio, periodo_valido
 
 
 class NotaItemsRepository:
@@ -20,9 +26,9 @@ class NotaItemsRepository:
             SELECT s.id, s.id_catalogo, s.poblacion_esperada,
                    s.frec_anual_cache  AS frec_anual,
                    s.frec_mensual_cache AS frec_mensual,
-                   s.tarifa, s.costo_total,
-                   c.patologia, c.estadio, c.codigo_cups, c.descripcion,
-                   c.desc_agrupador, c.frec_gpc
+                   s.tarifa, s.costo_total, s.excluido_concertacion,
+                   c.patologia, c.estadio, c.servicios_habilitados, c.sexo, c.agrupador,
+                   c.desc_agrupador, c.codigo_cups, c.descripcion, c.frec_gpc
             FROM nt_cv_servicios_nt s
             JOIN nt_cv_catalogo_servicios c ON c.id = s.id_catalogo
             WHERE s.id_nota_tecnica = :id
@@ -38,9 +44,21 @@ class NotaItemsRepository:
 
     def catalogo_servicio(self, id_cat: int) -> dict | None:
         r = self.db.execute(text(
-            "SELECT id, frec_anual, frec_mensual, tarifa_referencia "
+            "SELECT id, patologia, estadio, sexo, codigo_cups, frec_anual, frec_mensual, tarifa_referencia "
             "FROM nt_cv_catalogo_servicios WHERE id = :id AND activo = TRUE"), {"id": id_cat}).first()
         return dict(r._mapping) if r else None
+
+    def catalogo_en_nt(self, id_nt: int, id_cat: int) -> bool:
+        """¿Ese servicio del catálogo ya está en la NT? (una fila por catálogo y NT)"""
+        return self.db.execute(text(
+            "SELECT 1 FROM nt_cv_servicios_nt WHERE id_nota_tecnica = :id AND id_catalogo = :cat"),
+            {"id": id_nt, "cat": id_cat}).first() is not None
+
+    def filas_poblacion_nt(self, id_nt: int) -> list[dict]:
+        """Población guardada de la NT (patología, estadio y sexo), para calcular la Pob.Esp."""
+        return [dict(r._mapping) for r in self.db.execute(text(
+            "SELECT patologia, estadio AS estadio_erc, sexo AS genero FROM nt_cv_base_susceptible "
+            "WHERE id_nota_tecnica = :id"), {"id": id_nt})]
 
     def agregar_servicio(self, id_nt: int, id_cat: int, pob: int, tarifa: int,
                          fa, fm) -> int:
@@ -56,16 +74,10 @@ class NotaItemsRepository:
             RETURNING id
         """), {"id": id_nt, "cat": id_cat, "pob": pob, "tar": tarifa, "fa": fa, "fm": fm}).scalar())
 
-    def actualizar_servicio(self, id_nt: int, id_item: int, pob: int, tarifa: int) -> None:
-        self.db.execute(text("""
-            UPDATE nt_cv_servicios_nt SET poblacion_esperada = :pob, tarifa = :tar
-            WHERE id = :it AND id_nota_tecnica = :id
-        """), {"pob": pob, "tar": tarifa, "it": id_item, "id": id_nt})
-
     def asignar_tarifa_cups(self, id_nt: int, codigo_cups: str, tarifa: int) -> int:
         """Asigna la misma tarifa a TODAS las filas de servicios de ESTA NT cuyo
-        catálogo tenga el código CUPS indicado. El costo de cada fila (columna
-        generada costo_total) se recalcula solo. Devuelve cuántas filas cambió."""
+        catálogo tenga el código CUPS indicado (el costo se recalcula después con
+        recalcular_totales). Devuelve cuántas filas cambió."""
         return self.db.execute(text("""
             UPDATE nt_cv_servicios_nt s SET tarifa = :tar
               FROM nt_cv_catalogo_servicios c
@@ -84,8 +96,8 @@ class NotaItemsRepository:
         sql = text("""
             SELECT m.id, m.id_catalogo, m.poblacion,
                    m.frec_mensual_cache AS frec_mensual,
-                   m.costo_unitario, m.costo_anual,
-                   c.codigo_cum, c.nombre, c.principio_activo, c.concentracion,
+                   m.costo_unitario, m.costo_anual, m.excluido_concertacion,
+                   c.codigo_cum, c.nombre, c.principio_activo, c.forma_farmaceutica, c.concentracion,
                    c.via_administracion, c.frec_diaria
             FROM nt_cv_medicamentos_nt m
             JOIN nt_cv_catalogo_medicamentos c ON c.id = m.id_catalogo
@@ -127,25 +139,115 @@ class NotaItemsRepository:
             "DELETE FROM nt_cv_medicamentos_nt WHERE id = :it AND id_nota_tecnica = :id"),
             {"it": id_item, "id": id_nt}).rowcount or 0
 
+    # ══════════════════ VERSIÓN DE CONCERTACIÓN (migración 0007) ══════════════════
+    # Las filas de servicios y medicamentos son las mismas en Proyección y Concertación. Lo que
+    # Concertación quita se MARCA (excluido_concertacion), no se borra; al devolver se restaura.
+    TABLAS_ITEMS = {"svc": "nt_cv_servicios_nt", "med": "nt_cv_medicamentos_nt"}   # lista cerrada
+
+    def marcar_excluidos(self, id_nt: int, tipo: str, ids: list[int], excluir: bool, usuario: int | None) -> int:
+        """Excluye (o restaura) en Concertación las filas indicadas de ESTA NT. Devuelve cuántas cambió."""
+        if not ids:
+            return 0
+        tabla = self.TABLAS_ITEMS[tipo]
+        return self.db.execute(text(f"""
+            UPDATE {tabla}
+               SET excluido_concertacion = :ex,
+                   excluido_por = CASE WHEN :ex THEN :u ELSE NULL END,
+                   excluido_en  = CASE WHEN :ex THEN NOW() ELSE NULL END
+             WHERE id_nota_tecnica = :id AND id = ANY(:ids) AND excluido_concertacion <> :ex"""),
+            {"ex": excluir, "u": usuario, "id": id_nt, "ids": list(ids)}).rowcount or 0
+
+    def guardar_version_enviada(self, id_nt: int) -> None:
+        """Al ENVIAR a concertación: guarda la tarifa de cada servicio y el período (lo que se
+        restaura al devolver) y deja todas las filas vigentes (sin marcas)."""
+        self.db.execute(text(
+            "UPDATE nt_cv_servicios_nt SET tarifa_enviada = tarifa, excluido_concertacion = FALSE, "
+            "excluido_por = NULL, excluido_en = NULL WHERE id_nota_tecnica = :id"), {"id": id_nt})
+        self.db.execute(text(
+            "UPDATE nt_cv_medicamentos_nt SET excluido_concertacion = FALSE, excluido_por = NULL, "
+            "excluido_en = NULL WHERE id_nota_tecnica = :id"), {"id": id_nt})
+        self.db.execute(text(
+            "UPDATE nt_cv_datos_basicos SET periodo_meses_enviado = periodo_meses WHERE id_nota_tecnica = :id"),
+            {"id": id_nt})
+
+    def restaurar_version_enviada(self, id_nt: int) -> dict:
+        """Al DEVOLVER: la NT vuelve EXACTAMENTE como se envió: quita las exclusiones de Concertación
+        y restaura tarifas y período enviados. (Si la NT se envió antes de la migración 0007 no hay
+        valores enviados guardados: se conservan los actuales.) Devuelve qué se restauró."""
+        svc = self.db.execute(text(
+            "SELECT COUNT(*) FILTER (WHERE excluido_concertacion) AS exc, "
+            "COUNT(*) FILTER (WHERE tarifa_enviada IS NOT NULL AND tarifa_enviada <> tarifa) AS tar "
+            "FROM nt_cv_servicios_nt WHERE id_nota_tecnica = :id"), {"id": id_nt}).one()
+        med = self.db.execute(text(
+            "SELECT COUNT(*) FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :id AND excluido_concertacion"),
+            {"id": id_nt}).scalar()
+        per = self.db.execute(text(
+            "SELECT periodo_meses, periodo_meses_enviado FROM nt_cv_datos_basicos WHERE id_nota_tecnica = :id"),
+            {"id": id_nt}).first()
+        self.db.execute(text(
+            "UPDATE nt_cv_servicios_nt SET tarifa = COALESCE(tarifa_enviada, tarifa), excluido_concertacion = FALSE, "
+            "excluido_por = NULL, excluido_en = NULL WHERE id_nota_tecnica = :id"), {"id": id_nt})
+        self.db.execute(text(
+            "UPDATE nt_cv_medicamentos_nt SET excluido_concertacion = FALSE, excluido_por = NULL, "
+            "excluido_en = NULL WHERE id_nota_tecnica = :id"), {"id": id_nt})
+        self.db.execute(text(
+            "UPDATE nt_cv_datos_basicos SET periodo_meses = COALESCE(periodo_meses_enviado, periodo_meses) "
+            "WHERE id_nota_tecnica = :id"), {"id": id_nt})
+        return {"servicios_restaurados": int(svc.exc), "medicamentos_restaurados": int(med or 0),
+                "tarifas_restauradas": int(svc.tar),
+                "periodo": {"antes": per.periodo_meses if per else None,
+                            "enviado": per.periodo_meses_enviado if per else None}}
+
     # ══════════════════ RECÁLCULO DE TOTALES ══════════════════
+    def periodo_nt(self, id_nt: int) -> int:
+        """PERIODO de la NT en meses (≥ 1; 12 si no hay datos básicos). Con contrato asignado es
+        DATEDIF(fecha inicio; fecha fin + 1; "M") (se guarda en periodo_meses al asignarlo, y puede
+        pasar de 12 meses); sin contrato, el período elegido en la NT o en Concertación."""
+        p = self.db.execute(text("SELECT periodo_meses FROM nt_cv_datos_basicos WHERE id_nota_tecnica = :id"),
+                            {"id": id_nt}).scalar()
+        return periodo_valido(p or 12)
+
+    def recalcular_servicios(self, id_nt: int) -> int:
+        """Recalcula TODAS las filas de servicios de la NT con la función única calcular_servicio
+        para el PERIODO de la NT: guarda K (frec_anual_cache), K / P (frec_mensual_cache) y el VALOR
+        TOTAL O = N × L (costo_total). Devuelve el total de servicios: Σ O (como el =SUM(O…) de la V2)."""
+        p = self.periodo_nt(id_nt)
+        filas = self.db.execute(text("""
+            SELECT s.id, s.poblacion_esperada, s.tarifa, c.frec_gpc, s.excluido_concertacion
+            FROM nt_cv_servicios_nt s JOIN nt_cv_catalogo_servicios c ON c.id = s.id_catalogo
+            WHERE s.id_nota_tecnica = :id"""), {"id": id_nt}).mappings().all()
+        cambios, total = [], 0
+        for f in filas:
+            r = calcular_servicio(p, f["frec_gpc"], f["poblacion_esperada"], f["tarifa"])
+            cambios.append({"it": f["id"], "fa": r["frec_anual"], "fm": r["frec_mensual"], "n": r["costo_total"]})
+            # Σ O de las filas VIGENTES (sin las excluidas en Concertación): cuadra con la columna
+            if not f["excluido_concertacion"]:
+                total += r["costo_total"]
+        if cambios:
+            self.db.execute(text("""
+                UPDATE nt_cv_servicios_nt SET frec_anual_cache = :fa, frec_mensual_cache = :fm, costo_total = :n
+                WHERE id = :it"""), cambios)
+        return total
+
     def recalcular_totales(self, id_nt: int) -> dict:
-        """Recalcula los totales de la NT a partir de las columnas generadas
-        costo_total (servicios) y costo_anual (medicamentos)."""
-        svc = int(self.db.execute(text(
-            "SELECT COALESCE(SUM(costo_total),0) FROM nt_cv_servicios_nt WHERE id_nota_tecnica=:id"),
-            {"id": id_nt}).scalar() or 0)
-        med = int(self.db.execute(text(
-            "SELECT COALESCE(SUM(costo_anual),0) FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica=:id"),
-            {"id": id_nt}).scalar() or 0)
+        """Recalcula servicios y totales de la NT como la hoja NT_RCV de la Plantilla 2027 V2:
+          · servicios     = Σ VALOR TOTAL (O = N × L) de las filas vigentes          (O592 =SUM(O…))
+          · medicamentos  = Σ COSTO DEL PERÍODO (N = J × P × L) de las vigentes      (N687 =SUM(N…))
+          · valor de la NT = servicios + medicamentos                                (C15 VALOR CONTRATADO)"""
+        p = self.periodo_nt(id_nt)
+        svc = self.recalcular_servicios(id_nt)
+        meds = self.db.execute(text(
+            "SELECT poblacion, frec_mensual_cache, costo_unitario FROM nt_cv_medicamentos_nt "
+            "WHERE id_nota_tecnica=:id AND NOT excluido_concertacion"), {"id": id_nt}).all()
+        med = sum(calcular_medicamento(m[0], m[1], m[2], p)["costo_periodo"] for m in meds)
         self.db.execute(text(
             "UPDATE notas_tecnicas SET valor_total_servicios=:s, valor_total_medicamentos=:m, "
             "updated_at=NOW() WHERE id=:id"), {"s": svc, "m": med, "id": id_nt})
-        # Valor de la NT para su período: anual × periodo_meses / 12
         self.db.execute(text(
-            "UPDATE nt_cv_datos_basicos SET valor_nota_tecnica = ROUND(:v * periodo_meses / 12.0) "
-            "WHERE id_nota_tecnica=:id"),
+            "UPDATE nt_cv_datos_basicos SET valor_nota_tecnica = :v WHERE id_nota_tecnica=:id"),
             {"v": svc + med, "id": id_nt})
-        return {"valor_total_servicios": svc, "valor_total_medicamentos": med, "valor_total": svc + med}
+        return {"valor_total_servicios": svc, "valor_total_medicamentos": med, "valor_total": svc + med,
+                "periodo_meses": p}
 
     # ══════════════════ POBLACIÓN SUSCEPTIBLE (snapshot de la NT) ══════════════════
     def _where_sus(self, id_nt: int, f: dict) -> tuple[str, dict]:

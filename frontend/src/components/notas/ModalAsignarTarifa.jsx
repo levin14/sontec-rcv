@@ -1,9 +1,11 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { asignarTarifaCups } from '../../api/notas';
+// Cálculo ÚNICO de servicios (fórmulas de la plantilla NT_RCV)
+import { calcularServicio } from '../../utils/calculoServicio';
 
 const cop = (n) => '$' + Math.round(Number(n) || 0).toLocaleString('es-CO');
 const num = (n, d = 2) => Number(n || 0).toLocaleString('es-CO', { maximumFractionDigits: d });
-const COLOR_PAT = { DM: 'bg-info text-dark', HTA: 'bg-danger', MIXTOS: 'bg-primary' };
+const COLOR_PAT = { DM: 'bg-info text-dark', HTA: 'bg-danger', MIXTO: 'bg-primary', MIXTOS: 'bg-primary' };
 
 /**
  * Modal "Asignar tarifa por CUPS" (vista de Contrataciones en Concertación).
@@ -13,10 +15,18 @@ const COLOR_PAT = { DM: 'bg-info text-dark', HTA: 'bg-danger', MIXTOS: 'bg-prima
  *  2. Escribir la tarifa (o reutilizar una de las tarifas actuales con un clic).
  *  3. Ver el efecto antes de confirmar: filas, costo actual, costo nuevo, diferencia
  *     y el detalle de las filas afectadas.
- * La tarifa se aplica a TODAS las filas de la NT con ese CUPS (endpoint acotado a la NT).
+ * La tarifa se aplica a TODAS las filas de la NT con ese CUPS (endpoint acotado a la NT). Es un AJUSTE de
+ * Concertación sobre el valor unitario que trae el catálogo de tarifas por CUPS (el catálogo no cambia).
+ * Valor de cada fila = VALOR TOTAL de la V2 (O = valor unitario × intervenciones anuales).
  * Teclado: Esc cierra · Enter asigna (si los datos son válidos).
  */
-export default function ModalAsignarTarifa({ idNt, items, cupsInicial, onCerrar, onAsignado }) {
+export default function ModalAsignarTarifa({ idNt, items, periodo = 12, cupsInicial, onCerrar, onAsignado }) {
+  // Una fila de servicio calculada con la función única para el período, con la tarifa indicada
+  const calc = (f, tarifa) => calcularServicio({
+    periodo, periodicidad: f.frec_gpc, poblacion: f.poblacion_esperada, valorUnitario: tarifa,
+  });
+  // Valor de las filas en la NT (Σ Valor total, como el =SUM(O…) de la V2) con una tarifa dada
+  const valorFilas = (filas, tarifa) => filas.reduce((a, f) => a + calc(f, tarifa ?? f.tarifa).valor_total, 0);
   // CUPS presentes en la NT con sus filas, tarifas actuales y costo
   const grupos = useMemo(() => {
     const m = new Map();
@@ -28,9 +38,9 @@ export default function ModalAsignarTarifa({ idNt, items, cupsInicial, onCerrar,
     });
     return [...m.values()].map(g => {
       const tarifas = [...new Set(g.filas.map(f => Number(f.tarifa || 0)))].sort((a, b) => a - b);
-      return { ...g, tarifas, costo: g.filas.reduce((a, f) => a + Number(f.costo_total || 0), 0) };
+      return { ...g, tarifas, costo: valorFilas(g.filas) };          // valor actual en el período
     }).sort((a, b) => a.cups.localeCompare(b.cups));
-  }, [items]);
+  }, [items, periodo]); // eslint-disable-line
 
   const [cups, setCups] = useState(cupsInicial || '');
   const [buscar, setBuscar] = useState('');
@@ -55,9 +65,8 @@ export default function ModalAsignarTarifa({ idNt, items, cupsInicial, onCerrar,
   // Si viene preseleccionado desde una fila, se lleva a la vista en la lista
   useEffect(() => { refSel.current?.scrollIntoView({ block: 'nearest' }); }, []);
 
-  const base = g ? g.filas.reduce((a, f) => a + (Number(f.poblacion_esperada) || 0) * (Number(f.frec_anual) || 0), 0) : 0;
   const nuevaTarifa = Number(tarifa) || 0;
-  const costoNuevo = Math.round(base * nuevaTarifa);
+  const costoNuevo = g ? valorFilas(g.filas, nuevaTarifa) : 0;       // valor nuevo en el período
   const diferencia = g ? costoNuevo - g.costo : 0;
   const valido = !!g && tarifa !== '' && Number(tarifa) >= 0;
   const sinCambio = valido && g.tarifas.length === 1 && g.tarifas[0] === nuevaTarifa;
@@ -154,8 +163,8 @@ export default function ModalAsignarTarifa({ idNt, items, cupsInicial, onCerrar,
                 {/* Etiqueta arriba y valor abajo: así el valor nunca se corta */}
                 {[
                   ['Filas que cambian', num(g.filas.length, 0), ''],
-                  ['Costo actual', cop(g.costo), ''],
-                  ['Costo nuevo', cop(costoNuevo), 'fw-semibold'],
+                  ['Valor total actual', cop(g.costo), ''],
+                  ['Valor total nuevo', cop(costoNuevo), 'fw-semibold'],
                   ['Diferencia en la NT', `${diferencia >= 0 ? '+' : '−'}${cop(Math.abs(diferencia))}`,
                     diferencia > 0 ? 'text-danger fw-semibold' : diferencia < 0 ? 'text-success fw-semibold' : ''],
                 ].map(([lbl, val, cls]) => (
@@ -177,21 +186,23 @@ export default function ModalAsignarTarifa({ idNt, items, cupsInicial, onCerrar,
               {verFilas && (
                 <div className="tbl-scroll mt-1" style={{ maxHeight: 200 }}>
                   <table className="table s-tbl mb-0">
-                    <thead><tr><th>Pat.</th><th>Estadio</th><th className="text-end">Pob.</th><th className="text-end">F. anual</th>
+                    <thead><tr><th>Pat.</th><th>Estadio</th><th className="text-end">Pob.</th><th className="text-end" title="Frecuencia de uso (K)">Frec. uso</th>
                       <th className="text-end">Tarifa actual</th><th className="text-end">Tarifa nueva</th>
-                      <th className="text-end">Costo actual</th><th className="text-end">Costo nuevo</th></tr></thead>
+                      <th className="text-end">Valor total actual</th><th className="text-end">Valor total nuevo</th></tr></thead>
                     <tbody>
                       {g.filas.map(f => {
-                        const nuevo = Math.round((Number(f.poblacion_esperada) || 0) * (Number(f.frec_anual) || 0) * nuevaTarifa);
+                        // Valor total (O = N × L) de la fila con la tarifa actual y con la nueva
+                        const actual = calc(f, f.tarifa);
+                        const nuevo = calc(f, nuevaTarifa).valor_total;
                         return (
                           <tr key={f.id}>
                             <td><span className={`badge ${COLOR_PAT[f.patologia] || 'bg-secondary'}`}>{f.patologia}</span></td>
                             <td>{f.estadio}</td>
                             <td className="text-end tabular">{num(f.poblacion_esperada, 0)}</td>
-                            <td className="text-end tabular">{num(f.frec_anual)}</td>
+                            <td className="text-end tabular">{num(actual.frecuencia_uso)}</td>
                             <td className="text-end tabular text-muted">{cop(f.tarifa)}</td>
                             <td className="text-end tabular fw-semibold">{cop(nuevaTarifa)}</td>
-                            <td className="text-end tabular text-muted">{cop(f.costo_total)}</td>
+                            <td className="text-end tabular text-muted">{cop(actual.valor_total)}</td>
                             <td className="text-end tabular">{cop(nuevo)}</td>
                           </tr>);
                       })}

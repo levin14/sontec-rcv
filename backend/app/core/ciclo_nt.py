@@ -2,11 +2,13 @@
 
   ① Proyección (Nueva NT RCV)   EN_CREACION ─┐
                                  DEVUELTA ────┴─ enviar_concertacion ─→ REVISION_PSS
-  ② Concertación                 REVISION_PSS ─ concertar ─→ CONCERTADA
-                                 REVISION_PSS / CONCERTADA ─ devolver ─→ DEVUELTA (vuelve a ①)
-                                 REVISION_PSS / CONCERTADA ─ asignar_contrato ─→ CONTRATO_ASIGNADO
-                                 CONTRATO_ASIGNADO ─ enviar_evaluacion ─→ EN_EVALUACION
+  ② Concertación                 REVISION_PSS («Concertación») ─ devolver ─→ DEVUELTA (vuelve a ①)
+                                 REVISION_PSS ─ asignar_contrato ─→ CONCERTADA («Concertada»)
+                                 CONCERTADA ─ enviar_evaluacion ─→ EN_EVALUACION
   ③ Evaluación NT                EN_EVALUACION ─ finalizar_evaluacion ─→ EVALUADA
+
+«Concertada» y «Contratada» eran el mismo estado: desde la migración 26 solo existe
+CONCERTADA (contrato asignado). El antiguo CONTRATO_ASIGNADO solo aparece en el historial.
 
 Reglas:
   · La NT no salta etapas: solo se aplican las transiciones de esta tabla (otra → 409).
@@ -33,31 +35,60 @@ ETAPAS = {
 ESTADOS = {
     "EN_CREACION": {"etapa": PROYECCION, "etiqueta": "En proyección"},
     "DEVUELTA": {"etapa": PROYECCION, "etiqueta": "Devuelta"},
-    "REVISION_PSS": {"etapa": CONCERTACION, "etiqueta": "Enviada a concertación"},
-    "CONCERTADA": {"etapa": CONCERTACION, "etiqueta": "En concertación"},
-    "CONTRATO_ASIGNADO": {"etapa": CONCERTACION, "etiqueta": "Contratada"},
+    "REVISION_PSS": {"etapa": CONCERTACION, "etiqueta": "Concertación"},   # antes «Enviada a concertación»
+    "CONCERTADA": {"etapa": CONCERTACION, "etiqueta": "Concertada"},       # contrato asignado (antes también «Contratada»)
     "EN_EVALUACION": {"etapa": EVALUACION, "etiqueta": "En evaluación"},
     "EVALUADA": {"etapa": EVALUACION, "etiqueta": "Evaluada"},
 }
 
+# ── LISTA CANÓNICA de estados para los FILTROS (fuente única; en el orden del ciclo) ──
+# Son los valores reales de notas_tecnicas.estado. ENVIADO_IPS, LIQUIDADA y ANULADA quedan
+# fuera (flujo anterior / cierres: ninguna NT del ciclo los usa). El frontend tiene la misma
+# lista en utils/cicloNT.js (ESTADOS_CICLO) y cada módulo muestra un subconjunto de ella.
+ESTADOS_CICLO = tuple(ESTADOS)
+ESTADOS_FILTRO = {
+    "notas": ESTADOS_CICLO,                                              # Notas Técnicas RCV
+    "concertacion": tuple(e for e in ESTADOS_CICLO if e != "EN_CREACION"),  # bandeja (no llegan en proyección)
+    "evaluacion": ("EN_EVALUACION",),                                    # Evaluación NT (solo pendientes)
+    "nt_evaluadas": ("EVALUADA",),                                       # NT Evaluadas (solo consulta)
+    "seguimiento": ESTADOS_CICLO,                                        # Seguimiento NT
+}
+
+
+def estado_filtro(estado: str | None, modulo: str) -> str | None:
+    """Valida el parámetro `estado` de un filtro: None/'' = todos los estados; si no, debe ser
+    un valor real de la lista canónica permitido en ese módulo (si no, 422 con un mensaje claro)."""
+    if not estado or not estado.strip():
+        return None
+    valor = estado.strip().upper()
+    permitidos = ESTADOS_FILTRO[modulo]
+    if valor not in permitidos:
+        raise ErrorNegocio(
+            f"Estado «{estado}» no válido para este filtro. Use uno de: "
+            f"{', '.join(f'{e} ({etiqueta(e)})' for e in permitidos)}.", 422)
+    return valor
+
+
 # Estados en los que cada etapa puede MODIFICAR la NT
 EDITABLE_EN = {
     PROYECCION: ("EN_CREACION", "DEVUELTA"),            # servicios, medicamentos, población
-    CONCERTACION: ("REVISION_PSS", "CONCERTADA"),       # ajustes, tarifa por CUPS, devolver, contrato
+    # Solo «Concertación» (REVISION_PSS): ajustes, tarifa por CUPS, devolver y asignar contrato.
+    # «Concertada» ya tiene contrato: queda bloqueada (solo se envía a Evaluación NT).
+    CONCERTACION: ("REVISION_PSS",),
     EVALUACION: ("EN_EVALUACION",),                     # evaluaciones trimestrales
 }
 
 # ── Transiciones permitidas: acción → (estados de origen, estado destino, acción de auditoría) ──
 TRANSICIONES = {
     "enviar_concertacion": (("EN_CREACION", "DEVUELTA"), "REVISION_PSS", "ENVIAR_CONCERTACION"),
-    "concertar": (("REVISION_PSS",), "CONCERTADA", "CONCERTAR"),
-    "devolver": (("REVISION_PSS", "CONCERTADA"), "DEVUELTA", "DEVOLVER"),
-    "asignar_contrato": (("REVISION_PSS", "CONCERTADA"), "CONTRATO_ASIGNADO", "ASIGNAR_CONTRATO"),
-    "enviar_evaluacion": (("CONTRATO_ASIGNADO",), "EN_EVALUACION", "ENVIAR_EVALUACION"),
+    "devolver": (("REVISION_PSS",), "DEVUELTA", "DEVOLVER"),
+    # Asignar contrato = concertar: la NT queda «Concertada» (antes CONTRATO_ASIGNADO)
+    "asignar_contrato": (("REVISION_PSS",), "CONCERTADA", "ASIGNAR_CONTRATO"),
+    "enviar_evaluacion": (("CONCERTADA",), "EN_EVALUACION", "ENVIAR_EVALUACION"),
     "finalizar_evaluacion": (("EN_EVALUACION",), "EVALUADA", "FINALIZAR_EVALUACION"),
 }
 _NOMBRE_ACCION = {
-    "enviar_concertacion": "enviar a concertación", "concertar": "concertar", "devolver": "devolver",
+    "enviar_concertacion": "enviar a Concertación", "devolver": "devolver",
     "asignar_contrato": "asignar contrato", "enviar_evaluacion": "enviar a evaluación",
     "finalizar_evaluacion": "finalizar la evaluación de",
 }

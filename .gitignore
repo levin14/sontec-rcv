@@ -16,3 +16,18 @@ dist/
 .vscode/
 .idea/
 Thumbs.db
+
+# Archivos de bloqueo de Office (se crean mientras un Excel está abierto)
+~$*
+
+# Plantillas Excel de NT CONFIDENCIALES (PLANTILLA 1, 2, 3…: archivos que empiezan por número).
+# El repositorio es público: estos archivos se copian al servidor por fuera de Git.
+backend/app/data/plantillas_nt/[0-9]*.xlsx
+
+# Logs
+*.log
+logs/
+
+# Respaldos de la base de datos (pg_dump): contienen datos personales, nunca al repositorio
+respaldos/
+*.dump

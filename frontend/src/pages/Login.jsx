@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { MOTIVOS_CIERRE } from '../utils/sesion';
 
 // Pantalla de login conectada a la API; redirige según tipo de usuario.
 // Diseño en dos paneles: a la izquierda la marca SONTEC con el significado de la sigla
@@ -10,6 +11,9 @@ import { useAuth } from '../context/AuthContext';
 export default function Login() {
   const { login } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  // Por qué se cerró la sesión anterior (inactividad, token vencido…): lo envía ControlSesion
+  const [avisoCierre, setAvisoCierre] = useState(MOTIVOS_CIERRE[location.state?.motivo] || '');
   const [nombreUsuario, setNombreUsuario] = useState('');
   const [password, setPassword] = useState('');
   const [verPwd, setVerPwd] = useState(false);       // mostrar / ocultar contraseña
@@ -18,7 +22,7 @@ export default function Login() {
 
   async function onSubmit(e) {
     e.preventDefault();
-    setError(''); setEnviando(true);
+    setError(''); setAvisoCierre(''); setEnviando(true);
     try {
       const destino = await login(nombreUsuario.trim(), password);
       navigate(destino, { replace: true });
@@ -46,6 +50,11 @@ export default function Login() {
             <h1 id="titulo-login">Iniciar sesión</h1>
             <p>Ingrese sus credenciales para acceder a SONTEC</p>
           </div>
+          {avisoCierre && (
+            <div className="alert alert-warning py-2" role="status">
+              <i className="fas fa-clock me-2"></i>{avisoCierre}
+            </div>
+          )}
           {error && (
             <div className="alert alert-danger py-2" role="alert">
               <i className="fas fa-circle-xmark me-2"></i>{error}
@@ -81,7 +90,9 @@ export default function Login() {
                 : <><i className="fas fa-right-to-bracket"></i>Ingresar al sistema</>}
             </button>
           </form>
-          <p className="login-pie">Desarrollado por: Osman Yamith Pastás</p>
+          <p className="login-pie">Desarrollado por: Osman Yamith Pastás
+            {/* Versión de SONTEC debajo del autor (la de package.json, que Vite inyecta como __APP_VERSION__) */}
+            <span className="login-version">Versión {__APP_VERSION__}</span></p>
         </section>
       </div>
     </div>

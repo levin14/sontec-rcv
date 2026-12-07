@@ -2,6 +2,8 @@
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.services.geo_catalogo import sql_norm
+
 
 class AdminRepository:
     def __init__(self, db: Session):
@@ -121,20 +123,26 @@ class AdminRepository:
                 "VALUES (:r,:m,:ver,:crear,:editar,:eliminar)"), pr)
 
     # ─────────── PRESTADORES ───────────
-    def listar_prestadores(self, q: str | None) -> list[dict]:
+    def listar_prestadores(self, q: str | None, depto: str | None = None, mun: str | None = None) -> list[dict]:
         cond = ["1=1"]; p: dict = {}
         if q:
             cond.append("(razon_social ILIKE :q OR codigo_habilitacion ILIKE :q OR nit ILIKE :q)")
             p["q"] = f"%{q}%"
+        # Departamento / municipio: comparación normalizada (sin tildes, espacios ni mayúsculas),
+        # igual que en los demás módulos (catálogo único, geo_catalogo)
+        if depto:
+            cond.append(f"{sql_norm('departamento')} = {sql_norm(':depto')}"); p["depto"] = depto
+        if mun:
+            cond.append(f"{sql_norm('municipio')} = {sql_norm(':mun')}"); p["mun"] = mun
         sql = text(f"SELECT * FROM prestadores WHERE {' AND '.join(cond)} ORDER BY razon_social")
         return [dict(r._mapping) for r in self.db.execute(sql, p)]
 
     def crear_prestador(self, d: dict) -> int:
         return int(self.db.execute(text("""
             INSERT INTO prestadores (codigo_habilitacion, nit, razon_social, nivel_atencion,
-                tipo, departamento, municipio, direccion, telefono, email, zona, activo)
+                tipo, departamento, municipio, direccion, telefono, email, zona, plantilla, activo)
             VALUES (:codigo_habilitacion,:nit,:razon_social,:nivel_atencion,:tipo,
-                    :departamento,:municipio,:direccion,:telefono,:email,:zona,:activo)
+                    :departamento,:municipio,:direccion,:telefono,:email,:zona,:plantilla,:activo)
             RETURNING id"""), d).scalar())
 
     def actualizar_prestador(self, id_: int, d: dict) -> None:
@@ -143,7 +151,7 @@ class AdminRepository:
             UPDATE prestadores SET codigo_habilitacion=:codigo_habilitacion, nit=:nit,
                 razon_social=:razon_social, nivel_atencion=:nivel_atencion, tipo=:tipo,
                 departamento=:departamento, municipio=:municipio, direccion=:direccion,
-                telefono=:telefono, email=:email, zona=:zona, activo=:activo
+                telefono=:telefono, email=:email, zona=:zona, plantilla=:plantilla, activo=:activo
             WHERE id=:id"""), d)
 
     def prestador(self, id_: int) -> dict | None:
@@ -157,26 +165,8 @@ class AdminRepository:
             sql += " AND id <> :id"; pr["id"] = excluir_id
         return self.db.execute(text(sql + " LIMIT 1"), pr).first() is not None
 
-    # ─────────── GEO (departamentos / municipios dependientes) ───────────
-    def geo_departamentos(self) -> list[str]:
-        sql = text("""
-            SELECT DISTINCT TRIM(departamento) AS d FROM (
-                SELECT departamento FROM base_pob_suceptible
-                UNION ALL SELECT departamento FROM prestadores
-            ) t WHERE departamento IS NOT NULL AND TRIM(departamento) <> ''
-            ORDER BY d""")
-        return [r[0] for r in self.db.execute(sql)]
-
-    def geo_municipios(self, depto: str) -> list[str]:
-        sql = text("""
-            SELECT DISTINCT TRIM(municipio) AS m FROM (
-                SELECT departamento, municipio FROM base_pob_suceptible
-                UNION ALL SELECT departamento, municipio FROM prestadores
-            ) t
-            WHERE municipio IS NOT NULL AND TRIM(municipio) <> ''
-              AND LOWER(TRIM(departamento)) = LOWER(TRIM(:d))
-            ORDER BY m""")
-        return [r[0] for r in self.db.execute(sql, {"d": depto})]
+    # (GEO: los departamentos/municipios ya no se derivan de los datos; vienen del catálogo
+    #  único app/data/departamentos_municipios.json → services/geo_catalogo.py)
 
     # ─────────── CARGAS ───────────
     def listar_cargas(self) -> list[dict]:
