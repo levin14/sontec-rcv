@@ -14,7 +14,8 @@ plantilla guardado en app/data/plantillas_nt/ (PLANTILLA N = archivo que empieza
                                  recalcula todo al abrir
   · DEFINICION DE VARIABLES, GUIAS DE PRACTICAS CLINCIAS, ANEXO 1 INDICADORES DE
     RESULTAD y FICHA TECNICA DE INDICADORES → se conservan intactas
-  · Hoja3, ANEXO 2 y Hoja1 → se quitan (ninguna hoja conservada las usa)
+  · FILTROS → se conserva con su tabla dinámica y segmentaciones (sin registros; se actualiza al
+    abrir). La Plantilla 2027 V2 vigente ya no trae las hojas TARI ni ANEXO 2
 
 ¿Por qué no openpyxl? Al guardar, openpyxl reconstruye el libro completo y pierde
 o daña partes que la plantilla sí tiene (comentarios encadenados, imágenes,
@@ -167,8 +168,9 @@ HOJA_RESUMEN = "NT_RCV OK"                     # clave interna de la hoja de la 
 NOMBRES_RESUMEN = ("NT_RCV OK", "NT_RCV")
 # Hojas que la plantilla DEBE traer (si falta alguna → «plantilla no disponible»), además de la hoja
 # de la NT. El archivo descargado CONSERVA TODAS las hojas de la plantilla, en su orden y con su
-# visibilidad: también las auxiliares de la V2 (FILTROS con su tabla dinámica y segmentaciones,
-# TARI, ANEXO 2…). Antes solo quedaban estas 7 y se perdía, entre otras, la hoja FILTROS.
+# visibilidad: también las auxiliares de la V2 (FILTROS con su tabla dinámica y segmentaciones).
+# Antes solo quedaban estas 7 y se perdía, entre otras, la hoja FILTROS. La Plantilla 2027 V2
+# vigente ya no trae TARI ni ANEXO 2, así que tampoco salen en el Excel descargado.
 HOJAS_REQUERIDAS = ("DEFINICION DE VARIABLES", HOJA_SUSCEPTIBLE, HOJA_OBJETO, HOJA_RESUMEN,
                     "GUIAS DE PRACTICAS CLINCIAS", "ANEXO 1 INDICADORES DE RESULTAD",
                     "FICHA TECNICA DE INDICADORES")
@@ -412,7 +414,7 @@ def _preparar(ruta: str, mtime: float) -> dict:
     for n in requeridas:
         if n not in nombres:
             raise PlantillaNoDisponible(f"La plantilla «{Path(ruta).name}» no tiene la hoja «{n}».")
-    # Se conservan TODAS las hojas de la plantilla (FILTROS, TARI, ANEXO 2…): no se quita ninguna
+    # Se conservan TODAS las hojas de la plantilla (FILTROS…): no se quita ninguna
     conservar = list(hojas)
     quitar: list[dict] = []
     idx_nuevo = {h["nombre"]: i for i, h in enumerate(conservar)}
