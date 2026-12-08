@@ -31,8 +31,10 @@ cadenas compartidas se compactan a las que siguen en uso, se elimina calcChain
 from __future__ import annotations
 
 import io
+import os
 import posixpath
 import re
+import tempfile
 import zipfile
 from datetime import date, datetime
 from decimal import Decimal
@@ -394,7 +396,7 @@ def _vaciar_tablas_dinamicas(partes: dict, hojas: list[dict]) -> None:
             partes[hoja["ruta"]] = xml.encode("utf-8")
 
 
-@lru_cache(maxsize=4)      # una entrada por plantilla (PLANTILLA 1, 2 y 3)
+@lru_cache(maxsize=8)      # una entrada por plantilla (las de Control plantillas en uso)
 def _preparar(ruta: str, mtime: float) -> dict:
     """Lee la plantilla oficial y deja un paquete base con TODAS sus hojas: las BASE sin filas de
     ejemplo, la hoja de la NT lista para llenar y las tablas dinámicas (FILTROS) sin los registros de
@@ -870,7 +872,7 @@ def _llenar_hoja(xml: str, filas: list[list], n_cols: int, estilos: dict) -> str
     return xml
 
 
-def generar(filas_susceptible: list[list], filas_objeto: list[list], plantilla: str | None,
+def generar(filas_susceptible: list[list], filas_objeto: list[list], plantilla: str | Path | None,
             datos_basicos: dict | None = None, servicios: list[dict] | None = None,
             medicamentos: list[dict] | None = None) -> bytes:
     """Devuelve los bytes del .xlsx con las hojas BASE llenas desde la fila 2 y la hoja de la NT
@@ -878,7 +880,8 @@ def generar(filas_susceptible: list[list], filas_objeto: list[list], plantilla: 
 
     Cada fila de población es una lista con los valores en el orden de las columnas de la
     plantilla (24 para susceptible A..X, 18 para objeto A..R).
-    plantilla: la asignada al prestador ('PLANTILLA 1'…).
+    plantilla: RUTA del archivo de la plantilla (Control plantillas: la del prestador o la
+    predeterminada) o, como antes, el nombre 'PLANTILLA 1'… de app/data/plantillas_nt.
     datos_basicos: Código NT y datos de la NT para el bloque de datos básicos (claves de
     DATOS_BASICOS, ubicadas por la etiqueta de la columna B).
     servicios / medicamentos: filas VIGENTES de la NT ya calculadas con la función única
@@ -886,7 +889,7 @@ def generar(filas_susceptible: list[list], filas_objeto: list[list], plantilla: 
     NT queda como fórmula = total de servicios (Σ O) + total del período de medicamentos (Σ N).
     Sin plantilla asignada o sin la estructura esperada → PlantillaNoDisponible;
     archivo ausente → FileNotFoundError."""
-    ruta = ruta_plantilla(plantilla)
+    ruta = plantilla if isinstance(plantilla, Path) else ruta_plantilla(plantilla)
     base = _preparar(str(ruta), ruta.stat().st_mtime)
     partes = dict(base["partes"])     # copia superficial: no se toca la caché
     r = base["rutas"][HOJA_RESUMEN]
@@ -941,3 +944,57 @@ def generar(filas_susceptible: list[list], filas_objeto: list[list], plantilla: 
         for nombre in base["orden"]:
             z.writestr(nombre, partes[nombre])
     return buf.getvalue()
+
+
+# ───────────────── validación de una plantilla CARGADA en «Control plantillas» ─────────────────
+# Hojas que debe traer: las que exige el generador (HOJAS_REQUERIDAS, con la hoja de la NT «NT_RCV»
+# o «NT_RCV OK») y FILTROS (tabla dinámica de la V2 sobre la población susceptible).
+HOJAS_PLANTILLA_CARGADA = tuple(n for n in HOJAS_REQUERIDAS if n != HOJA_RESUMEN) + ("FILTROS",)
+FILA_ENCABEZADOS_SERVICIOS = 27      # encabezados de servicios (los datos empiezan en la 28)
+
+
+def validar_plantilla(contenido: bytes) -> list[str]:
+    """Revisa que un archivo .xlsx sirva como plantilla del Excel de la NT y devuelve los problemas
+    encontrados (lista vacía = válida):
+      · las hojas de HOJAS_PLANTILLA_CARGADA y la hoja de la NT (NT_RCV o NT_RCV OK);
+      · en la hoja de la NT, la fila 27 con los encabezados de servicios A–O que usa el generador
+        (PATOLOGIA, ESTADIO … VALOR UNITARIO, VALOR TOTAL);
+      · y, si lo anterior está bien, que el generador pueda preparar la plantilla."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(contenido)) as z:
+            partes = {n: z.read(n) for n in z.namelist()}
+        hojas = _hojas_del_libro(partes)
+    except Exception:
+        return ["el archivo no es un libro de Excel .xlsx válido"]
+    nombres = [h["nombre"] for h in hojas]
+    problemas = []
+    nombre_nt = next((n for n in NOMBRES_RESUMEN if n in nombres), None)
+    faltan = ([] if nombre_nt else ["NT_RCV"]) + [n for n in HOJAS_PLANTILLA_CARGADA if n not in nombres]
+    if faltan:
+        problemas.append("faltan las hojas " + ", ".join(f"«{n}»" for n in faltan))
+    if nombre_nt:
+        ruta = next(h["ruta"] for h in hojas if h["nombre"] == nombre_nt)
+        xml = partes.get(ruta, b"").decode("utf-8")
+        cadenas = re.findall(r"<si>.*?</si>|<si/>", partes.get("xl/sharedStrings.xml", b"").decode("utf-8"), re.S)
+        fila = FILA_ENCABEZADOS_SERVICIOS
+        mal = [f"{letra}{fila} ({titulo})" for letra, titulo, candidatas in COLUMNAS_SERVICIOS
+               if not any(_etiqueta_norm(_texto_celda(xml, f"{letra}{fila}", cadenas)).startswith(c)
+                          for c in candidatas)]
+        if mal:
+            problemas.append(f"la hoja «{nombre_nt}» no tiene en la fila {fila} los encabezados de servicios "
+                             "esperados; revise " + ", ".join(mal))
+    if problemas:
+        return problemas
+    # Prueba final: el generador prepara la plantilla igual que al descargar una NT (sin caché)
+    descriptor, temporal = tempfile.mkstemp(suffix=".xlsx")
+    try:
+        with os.fdopen(descriptor, "wb") as f:
+            f.write(contenido)
+        _preparar.__wrapped__(temporal, 0.0)
+    except PlantillaNoDisponible as e:
+        problemas.append(str(e))
+    except Exception as e:  # noqa: BLE001 — cualquier fallo del generador invalida la plantilla
+        problemas.append(f"el generador no pudo leer la plantilla ({e})")
+    finally:
+        os.unlink(temporal)
+    return problemas

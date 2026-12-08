@@ -5,7 +5,8 @@ from sqlalchemy.orm import Session
 from app.core.responses import ErrorNegocio
 from app.core.security import pwd_context
 from app.repositories.admin_repository import AdminRepository
-from app.services import auditoria_service, geo_catalogo, plantilla_nt_excel
+from app.repositories.plantillas_nt_repository import PlantillasNTRepository
+from app.services import auditoria_service, geo_catalogo
 from app.services.zona import normalizar_zona_prestador
 
 
@@ -138,11 +139,16 @@ class AdminService:
         if mun and not geo_catalogo.municipio_valido(dep, mun):
             raise ErrorNegocio(f"El municipio '{mun}' no pertenece al departamento '{dep}'.", 422)
 
-        # Plantilla Excel de NT asignada: una de las tres o vacía (sin asignar → plantilla oficial actual)
-        plantilla = (d.get("plantilla") or "").strip().upper() or None
-        if plantilla and plantilla not in plantilla_nt_excel.PLANTILLAS:
-            raise ErrorNegocio(f"La plantilla '{plantilla}' no es válida. Use: "
-                               f"{', '.join(plantilla_nt_excel.PLANTILLAS)}.", 422)
+        # Plantilla Excel de NT asignada (Control plantillas): una ACTIVA o ninguna (→ la predeterminada).
+        # Si el prestador ya la tenía asignada se conserva aunque hoy esté inactiva.
+        id_plantilla = d.get("id_plantilla") or None
+        if id_plantilla:
+            pl = PlantillasNTRepository(self.db).por_id(int(id_plantilla))
+            actual = (self.repo.prestador(id_) or {}).get("id_plantilla") if id_ else None
+            if pl is None:
+                raise ErrorNegocio("La plantilla seleccionada no existe.", 422)
+            if not pl["activa"] and pl["id"] != actual:
+                raise ErrorNegocio(f"La plantilla «{pl['nombre']}» está inactiva; elija una plantilla activa.", 422)
 
         payload = {
             # Se conserva 'nivel_atencion' con el valor existente (si lo hubiera); el
@@ -154,7 +160,7 @@ class AdminService:
             "telefono": (d.get("telefono") or None), "email": (d.get("email") or None),
             # 'TODAS' | 'RURAL' | 'URBANA' (vacío → TODAS; los anteriores 'Rural'/'Urbano'/'AMBAS' se normalizan; otro → 422)
             "zona": normalizar_zona_prestador(d.get("zona")),
-            "plantilla": plantilla,            # 'PLANTILLA 1' | 'PLANTILLA 2' | 'PLANTILLA 3' | None
+            "id_plantilla": int(id_plantilla) if id_plantilla else None,   # None → la predeterminada
             "activo": bool(d.get("activo", True)),
         }
         if id_:

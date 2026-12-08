@@ -8,7 +8,7 @@ from app.core.responses import fail, ErrorNegocio
 import app.models  # noqa: F401  (registra el mapeo de todos los modelos)
 from app.routers import (auth, health, poblacion, notas, nota_items,
                           concertacion, catalogos, dashboard, admin, evaluacion_nt, periodo_nt,
-                          seguimiento_nt, nt_evaluadas)
+                          seguimiento_nt, nt_evaluadas, control_plantillas)
 
 app = FastAPI(
     title="SONTEC API",
@@ -72,4 +72,5 @@ app.include_router(admin.router)
 app.include_router(evaluacion_nt.router)   # Evaluación NT: realizar la evaluación (programado vs ejecutado RIPS)
 app.include_router(nt_evaluadas.router)    # NT Evaluadas: consulta (solo lectura) de las NT ya evaluadas
 app.include_router(periodo_nt.router)      # Fijar período NT (año del Código NT)
+app.include_router(control_plantillas.router)  # Control plantillas (plantillas Excel de NT)
 app.include_router(seguimiento_nt.router)  # Seguimiento NT (línea de tiempo del ciclo de vida)

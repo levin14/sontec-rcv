@@ -8,6 +8,7 @@ Requisitos: la BD de desarrollo configurada en backend/.env, con las migraciones
 y los datos de ejemplo (prestadores, catálogo de servicios, NT de ejemplo).
 """
 import io
+import shutil
 from datetime import date
 
 import pytest
@@ -21,6 +22,24 @@ from app.db.session import engine, get_db
 from app.main import app
 
 CLAVE_PRUEBA = "Prueba2026"          # contraseña de los usuarios que crean las pruebas
+
+
+@pytest.fixture(autouse=True, scope="session")
+def carpeta_plantillas(tmp_path_factory):
+    """Las pruebas usan una carpeta TEMPORAL de plantillas (PLANTILLAS_DIR): no tocan la del sistema.
+    Cada plantilla registrada en plantillas_nt queda representada por la plantilla versionada
+    (app/data/plantillas_nt), para que «Descargar NT-RCV (Excel)» encuentre su archivo."""
+    from app.core.config import settings
+    from app.services.plantilla_nt_service import archivo_de_plantilla
+    carpeta = tmp_path_factory.mktemp("plantillas_nt")
+    anterior, settings.PLANTILLAS_DIR = settings.PLANTILLAS_DIR, str(carpeta)
+    origen = archivo_de_plantilla("PLANTILLA 1")
+    with engine.connect() as c:
+        if origen is not None and c.execute(text("SELECT to_regclass('plantillas_nt')")).scalar():
+            for (ruta,) in c.execute(text("SELECT ruta_archivo FROM plantillas_nt")):
+                shutil.copyfile(origen, carpeta / ruta)
+    yield carpeta
+    settings.PLANTILLAS_DIR = anterior
 
 
 @pytest.fixture

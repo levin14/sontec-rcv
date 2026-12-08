@@ -226,17 +226,20 @@ class NotaItemsService:
     # ─────────────── EXCEL de población: PLANTILLA OFICIAL de Nota Técnica ───────────────
     def excel_poblacion(self, id_nt: int) -> tuple[bytes, str]:
         """Genera el Excel de la NT con la PLANTILLA ASIGNADA AL PRESTADOR de la NT
-        (prestadores.plantilla → archivo de app/data/plantillas_nt/). Conserva las 7 hojas fijas:
+        (prestadores.id_plantilla → plantillas_nt, Control plantillas) o, si no tiene, con la
+        PREDETERMINADA. El archivo se lee de la carpeta PLANTILLAS_DIR. Conserva las hojas fijas:
           · BASE POBLACION SUCEPTIBLE (24 col.) ← base_pob_suceptible, desde la fila 2
           · BASE POBLACÓN OBJETO      (18 col.) ← base_pob_objeto, desde la fila 2
           · NT_RCV (u «NT_RCV OK»): Código NT («Id») y datos básicos de la NT en la columna C; desde la
             fila «PATOLOGIA» los servicios y medicamentos VIGENTES de la NT con las columnas y fórmulas
             de la Plantilla 2027 V2 (K, L, M, O y totales); lo demás intacto (Excel recalcula al abrir)
-        Sin plantilla asignada o sin archivo → ErrorNegocio 409 «Plantilla no disponible…».
+        Sin plantilla (ni predeterminada) → ErrorNegocio 409 «Plantilla no disponible…»; archivo
+        ausente → 409 «La plantilla X no se encuentra; vuelva a cargarla en Control plantillas».
 
         Susceptible: registros marcados con user_asignado = código de la NT.
         Objeto: registros del prestador de la NT (cod_habilitacion)."""
         from app.services import plantilla_nt_excel as plantilla
+        from app.services.control_plantillas_service import ControlPlantillasService
 
         nt = self._nt_o_404(id_nt)
         codigo = nt["codigo_nt"]
@@ -318,10 +321,10 @@ class NotaItemsService:
             "SELECT * FROM base_pob_objeto WHERE TRIM(cod_habilitacion) = TRIM(:c) ORDER BY id"),
             {"c": cod_hab}).mappings()]
 
-        # Plantilla asignada al PRESTADOR de la NT (prestadores.plantilla) y datos básicos de la NT
+        # Plantilla asignada al PRESTADOR de la NT (prestadores.id_plantilla) y datos básicos de la NT
         # para el bloque C4:C16 de «NT_RCV OK» (el Código NT va en C4, «ID»)
         d = self.db.execute(text("""
-            SELECT nt.codigo_nt, p.plantilla, p.razon_social, p.nit, p.codigo_habilitacion,
+            SELECT nt.codigo_nt, p.id_plantilla, p.razon_social, p.nit, p.codigo_habilitacion,
                    p.departamento, p.municipio, db.regimen, db.numero_contrato, db.periodo_meses,
                    db.modalidad_pago, db.fecha_inicio, db.fecha_fin,
                    COALESCE(nt.valor_total_servicios, 0) + COALESCE(nt.valor_total_medicamentos, 0) AS valor_nt
@@ -329,8 +332,10 @@ class NotaItemsService:
             JOIN prestadores p ON p.id = nt.id_prestador
             LEFT JOIN nt_cv_datos_basicos db ON db.id_nota_tecnica = nt.id
             WHERE nt.id = :id"""), {"id": id_nt}).mappings().first() or {}
-        asignada = (d.get("plantilla") or "").strip() or None
         razon = d.get("razon_social") or "de la NT"
+        # Archivo de la plantilla del prestador o de la predeterminada (errores claros si falta)
+        ruta_plantilla, nombre_plantilla = ControlPlantillasService(self.db).archivo_para_prestador(
+            d.get("id_plantilla"), razon)
 
         def _mayus(v):
             # Como los escribe la plantilla: SUBSIDIADO, CAPITA (mayúsculas, sin tildes)
@@ -362,17 +367,14 @@ class NotaItemsService:
                      for s in self._servicios_calculados(id_nt) if not s.get("excluido_concertacion")]
         medicamentos = [m for m in self._medicamentos_calculados(id_nt) if not m.get("excluido_concertacion")]
         try:
-            contenido = plantilla.generar(susceptible, objeto, asignada, datos_basicos,
+            contenido = plantilla.generar(susceptible, objeto, ruta_plantilla, datos_basicos,
                                           servicios=servicios, medicamentos=medicamentos)
         except plantilla.PlantillaNoDisponible as e:
-            if not asignada:
-                raise ErrorNegocio(f"Plantilla no disponible: el prestador {razon} no tiene plantilla asignada. "
-                                   "Asígnela en Administración › Prestadores.", 409)
             raise ErrorNegocio(f"Plantilla no disponible: {e}.", 409)
-        except FileNotFoundError as e:
-            raise ErrorNegocio(
-                f"Plantilla no disponible: la {asignada} asignada al prestador {razon} aún no está cargada. "
-                f"Coloque {e} en la carpeta de plantillas de nota técnica (backend/app/data/plantillas_nt).", 409)
+        except FileNotFoundError:
+            # El archivo se borró entre la verificación y la lectura
+            raise ErrorNegocio(f"La plantilla «{nombre_plantilla}» no se encuentra; vuelva a cargarla en "
+                               "Control plantillas.", 409)
         # Nombre del archivo = código de la NT, ej. "NT-RCV-20260001.xlsx"
         nombre = f"{codigo or f'NT-{id_nt}'}.xlsx"
         return contenido, nombre

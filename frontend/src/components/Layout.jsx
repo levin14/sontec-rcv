@@ -77,7 +77,9 @@ export default function Layout() {
       { modulo: 'modificar_tecnologias', ruta: '/tecnologias', texto: 'Tecnologías', icono: 'fa-screwdriver-wrench', accion: ir('/tecnologias') },
       { modulo: 'admin_bases', ruta: '/admin/bases', texto: 'Carga de Bases', icono: 'fa-database', accion: ir('/admin/bases') },
       // Fijar período NT: año del Código NT (debajo de Carga de Bases). Es una ventana modal, sin ruta.
-      { modulo: 'periodo_nt', texto: 'Fijar período NT', icono: 'fa-calendar-check', accion: () => setVerPeriodo(true) }] },
+      { modulo: 'periodo_nt', texto: 'Fijar período NT', icono: 'fa-calendar-check', accion: () => setVerPeriodo(true) },
+      // Control plantillas: plantillas Excel de NT (debajo de Fijar período NT; solo Administrador)
+      { modulo: 'control_plantillas', ruta: '/admin/plantillas', texto: 'Control plantillas', icono: 'fa-folder-open', accion: ir('/admin/plantillas') }] },
   ];
 
   return (

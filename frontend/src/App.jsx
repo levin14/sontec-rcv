@@ -14,6 +14,7 @@ import Catalogos from './pages/catalogos/Catalogos';
 import Usuarios from './pages/admin/Usuarios';
 import Prestadores from './pages/admin/Prestadores';
 import AdminBases from './pages/admin/AdminBases';
+import ControlPlantillas from './pages/admin/ControlPlantillas';
 import ConsultaPoblacion from './pages/consulta/ConsultaPoblacion';
 import GraficasPoblacion from './pages/consulta/GraficasPoblacion';
 import ListaEvaluacion from './pages/evaluacion/ListaEvaluacion';
@@ -58,6 +59,8 @@ export default function App() {
             <Route path="/admin/usuarios" element={<ProtectedRoute tipo="EPS" modulo="admin_usuarios"><Usuarios /></ProtectedRoute>} />
             <Route path="/admin/prestadores" element={<ProtectedRoute tipo="EPS" modulo="admin_prestadores"><Prestadores /></ProtectedRoute>} />
             <Route path="/admin/bases" element={<ProtectedRoute tipo="EPS" modulo="admin_bases"><AdminBases /></ProtectedRoute>} />
+            {/* Control plantillas: plantillas Excel de NT (solo Administrador; el backend también lo valida) */}
+            <Route path="/admin/plantillas" element={<ProtectedRoute tipo="EPS" modulo="control_plantillas"><ControlPlantillas /></ProtectedRoute>} />
             {/* Consulta Población */}
             <Route path="/consulta" element={<ProtectedRoute tipo="EPS" modulo="consulta_poblacion"><ConsultaPoblacion /></ProtectedRoute>} />
             <Route path="/consulta/graficas" element={<ProtectedRoute tipo="EPS" modulo="graficas_poblacion"><GraficasPoblacion /></ProtectedRoute>} />
