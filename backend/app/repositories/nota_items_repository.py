@@ -209,8 +209,11 @@ class NotaItemsRepository:
 
     def recalcular_servicios(self, id_nt: int) -> int:
         """Recalcula TODAS las filas de servicios de la NT con la función única calcular_servicio
-        para el PERIODO de la NT: guarda K (frec_anual_cache), K / P (frec_mensual_cache) y el VALOR
-        TOTAL O = N × L (costo_total). Devuelve el total de servicios: Σ O (como el =SUM(O…) de la V2)."""
+        para el PERIODO de la NT: guarda K (frec_anual_cache) y K / P (frec_mensual_cache).
+        costo_total es una columna GENERADA por la base (ROUND(poblacion_esperada × frec_anual_cache ×
+        tarifa) = N × L = O, el mismo VALOR TOTAL de calcular_servicio): no se escribe, PostgreSQL la
+        recalcula al cambiar la frecuencia, la tarifa o la población.
+        Devuelve el total de servicios: Σ O (como el =SUM(O…) de la V2)."""
         p = self.periodo_nt(id_nt)
         filas = self.db.execute(text("""
             SELECT s.id, s.poblacion_esperada, s.tarifa, c.frec_gpc, s.excluido_concertacion
@@ -219,14 +222,14 @@ class NotaItemsRepository:
         cambios, total = [], 0
         for f in filas:
             r = calcular_servicio(p, f["frec_gpc"], f["poblacion_esperada"], f["tarifa"])
-            cambios.append({"it": f["id"], "fa": r["frec_anual"], "fm": r["frec_mensual"], "n": r["costo_total"]})
+            cambios.append({"it": f["id"], "fa": r["frec_anual"], "fm": r["frec_mensual"]})
             # Σ O de las filas VIGENTES (sin las excluidas en Concertación): cuadra con la columna
             if not f["excluido_concertacion"]:
                 total += r["costo_total"]
         if cambios:
             self.db.execute(text("""
-                UPDATE nt_cv_servicios_nt SET frec_anual_cache = :fa, frec_mensual_cache = :fm, costo_total = :n
-                WHERE id = :it"""), cambios)
+                UPDATE nt_cv_servicios_nt SET frec_anual_cache = :fa, frec_mensual_cache = :fm
+                WHERE id = :it"""), cambios)          # costo_total: generada (la calcula la base)
         return total
 
     def recalcular_totales(self, id_nt: int) -> dict:

@@ -294,6 +294,8 @@ class NotaTecnicaRepository:
                                     JSON_BUILD_OBJECT('total', pob.total, 'asignada', pob.asignada))
                              FROM pob WHERE pob.cod = TRIM(p.codigo_habilitacion)), '{{}}'::json) AS poblacion,
                    (SELECT COUNT(*) FROM notas_tecnicas nt WHERE nt.id_prestador = p.id) AS total_nt,
+                   -- Plantilla asignada (Control plantillas); NULL = se usa la predeterminada
+                   (SELECT pl.nombre FROM plantillas_nt pl WHERE pl.id = p.id_plantilla) AS plantilla_nombre,
                    -- Mismo resultado que antes, pero leído del resumen «pob» (una sola pasada por la población)
                    COALESCE((
                        SELECT ARRAY_AGG(pob.modalidad ORDER BY pob.modalidad) FROM pob

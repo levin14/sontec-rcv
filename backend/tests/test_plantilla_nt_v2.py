@@ -81,7 +81,7 @@ def _fila_sus(i: int) -> list:
 
 
 def test_excel_conserva_filtros_con_su_tabla_dinamica_sin_datos_de_ejemplo():
-    """El Excel descargado conserva TODAS las hojas de la V2 (FILTROS, TARI, ANEXO 2…). La tabla dinámica de
+    """El Excel descargado conserva TODAS las hojas de la V2 (FILTROS…). La tabla dinámica de
     FILTROS sigue apuntando a la Tabla «filtroEstadi» de BASE POBLACION SUCEPTIBLE, cuyo rango = filas de la
     NT; se actualiza al abrir y no lleva los registros de ejemplo de la plantilla."""
     import io
@@ -96,6 +96,7 @@ def test_excel_conserva_filtros_con_su_tabla_dinamica_sin_datos_de_ejemplo():
     # Mismas hojas, en el mismo orden, que la plantilla
     original = load_workbook(archivo_de_plantilla("PLANTILLA 1"), read_only=True).sheetnames
     assert load_workbook(io.BytesIO(contenido), read_only=True).sheetnames == original and "FILTROS" in original
+    assert "TARI" not in original and "ANEXO 2" not in original     # la V2 vigente ya no las trae
 
     z = zipfile.ZipFile(io.BytesIO(contenido))
     wb = z.read("xl/workbook.xml").decode()

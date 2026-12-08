@@ -17,6 +17,18 @@ export const listarPrestadores = (q, depto, mun) =>
   api.get('/admin/prestadores', { params: { q, depto: depto || undefined, mun: mun || undefined } }).then(r => r.data);
 export const crearPrestador    = (d)     => api.post('/admin/prestadores', d).then(r => r.data);
 export const editarPrestador   = (id, d) => api.put(`/admin/prestadores/${id}`, d).then(r => r.data);
+// Control plantillas: plantillas Excel de Nota Técnica (plantillas_nt)
+export const listarPlantillasNT  = ()   => api.get('/admin/plantillas-nt').then(r => r.data);
+// Activas: para el select PLANTILLA de Prestadores
+export const plantillasNTActivas = ()   => api.get('/admin/plantillas-nt/activas').then(r => r.data);
+export const cargarPlantillaNT   = (nombre, descripcion, file) => {
+  const fd = new FormData(); fd.append('nombre', nombre); fd.append('descripcion', descripcion || ''); fd.append('archivo', file);
+  return api.post('/admin/plantillas-nt', fd, { headers: { 'Content-Type': 'multipart/form-data' } }).then(r => r.data);
+};
+export const descargarArchivoPlantillaNT = (id) => api.get(`/admin/plantillas-nt/${id}/archivo`, { responseType: 'blob' });
+export const predeterminadaPlantillaNT   = (id) => api.put(`/admin/plantillas-nt/${id}/predeterminada`).then(r => r.data);
+export const estadoPlantillaNT   = (id, activa) => api.put(`/admin/plantillas-nt/${id}/estado`, { activa }).then(r => r.data);
+export const eliminarPlantillaNT = (id) => api.delete(`/admin/plantillas-nt/${id}`).then(r => r.data);
 // Geo (departamento -> municipios dependientes)
 export const geoDepartamentos = ()  => api.get('/admin/geo/departamentos').then(r => r.data);
 export const geoMunicipios    = (d) => api.get('/admin/geo/municipios', { params: { departamento: d } }).then(r => r.data);

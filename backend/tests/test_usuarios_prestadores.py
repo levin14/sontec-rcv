@@ -47,7 +47,7 @@ def test_crear_rol_duplicado_409(client, h_admin):
 # ───────────────────────────── Prestadores ─────────────────────────────
 def _pss(**c):
     base = {"codigo_habilitacion": "999900000001", "razon_social": "IPS DE PRUEBA QA", "nit": "900000001",
-            "departamento": "NARIÑO", "municipio": "PASTO", "zona": "Rural", "plantilla": "PLANTILLA 1", "activo": True}
+            "departamento": "NARIÑO", "municipio": "PASTO", "zona": "Rural", "id_plantilla": None, "activo": True}
     base.update(c)
     return base
 
@@ -61,7 +61,7 @@ def test_prestador_valido(client, h_admin):
     {"departamento": "BOYACÁ", "municipio": "TUNJA"},          # departamento fuera del catálogo
     {"municipio": "EL TAMBO"},                                  # municipio retirado de NARIÑO
     {"departamento": "PUTUMAYO", "municipio": "PASTO"},         # municipio de otro departamento
-    {"plantilla": "PLANTILLA 9"},                               # plantilla inexistente
+    {"id_plantilla": 999999},                                   # plantilla inexistente (Control plantillas)
     {"codigo_habilitacion": "  "},                              # obligatorio
     {"razon_social": ""},                                       # obligatorio
 ])
@@ -70,9 +70,9 @@ def test_prestador_invalido_422(client, h_admin, cambios):
 
 
 def test_prestador_tildes_y_minusculas_aceptadas(client, h_admin):
-    """«Nariño» / «Túquerres» / «plantilla 2» se aceptan (comparación normalizada)."""
+    """«Nariño» / «Túquerres» se aceptan (comparación normalizada)."""
     j = assert_estandar(client.post("/api/admin/prestadores", headers=h_admin,
-                                    json=_pss(departamento="Nariño", municipio="Túquerres", plantilla="plantilla 2")), 200)
+                                    json=_pss(departamento="Nariño", municipio="Túquerres")), 200)
     assert j["data"]
 
 

@@ -134,15 +134,18 @@ class AdminRepository:
             cond.append(f"{sql_norm('departamento')} = {sql_norm(':depto')}"); p["depto"] = depto
         if mun:
             cond.append(f"{sql_norm('municipio')} = {sql_norm(':mun')}"); p["mun"] = mun
-        sql = text(f"SELECT * FROM prestadores WHERE {' AND '.join(cond)} ORDER BY razon_social")
+        # Nombre de la plantilla asignada (NULL = sin asignar → se usa la predeterminada)
+        sql = text(f"""SELECT prestadores.*, pl.nombre AS plantilla_nombre
+            FROM prestadores LEFT JOIN plantillas_nt pl ON pl.id = prestadores.id_plantilla
+            WHERE {' AND '.join(cond)} ORDER BY razon_social""")
         return [dict(r._mapping) for r in self.db.execute(sql, p)]
 
     def crear_prestador(self, d: dict) -> int:
         return int(self.db.execute(text("""
             INSERT INTO prestadores (codigo_habilitacion, nit, razon_social, nivel_atencion,
-                tipo, departamento, municipio, direccion, telefono, email, zona, plantilla, activo)
+                tipo, departamento, municipio, direccion, telefono, email, zona, id_plantilla, activo)
             VALUES (:codigo_habilitacion,:nit,:razon_social,:nivel_atencion,:tipo,
-                    :departamento,:municipio,:direccion,:telefono,:email,:zona,:plantilla,:activo)
+                    :departamento,:municipio,:direccion,:telefono,:email,:zona,:id_plantilla,:activo)
             RETURNING id"""), d).scalar())
 
     def actualizar_prestador(self, id_: int, d: dict) -> None:
@@ -151,7 +154,7 @@ class AdminRepository:
             UPDATE prestadores SET codigo_habilitacion=:codigo_habilitacion, nit=:nit,
                 razon_social=:razon_social, nivel_atencion=:nivel_atencion, tipo=:tipo,
                 departamento=:departamento, municipio=:municipio, direccion=:direccion,
-                telefono=:telefono, email=:email, zona=:zona, plantilla=:plantilla, activo=:activo
+                telefono=:telefono, email=:email, zona=:zona, id_plantilla=:id_plantilla, activo=:activo
             WHERE id=:id"""), d)
 
     def prestador(self, id_: int) -> dict | None:

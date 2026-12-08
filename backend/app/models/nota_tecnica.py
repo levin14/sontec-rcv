@@ -2,7 +2,7 @@
 mapeados a las tablas EXISTENTES."""
 from sqlalchemy import (
     Column, Integer, SmallInteger, BigInteger, String, Text, Date,
-    DateTime, Numeric, ForeignKey, Boolean
+    DateTime, Numeric, ForeignKey, Boolean, Computed
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
@@ -112,7 +112,10 @@ class NtCvServicioNt(Base):
     frec_anual_cache = Column(Numeric(8, 6), default=1.0)
     frec_mensual_cache = Column(Numeric(8, 6), default=0.083333)
     tarifa = Column(Integer, default=0)
-    costo_total = Column(BigInteger)  # columna generada en BD (solo lectura)
+    # Columna GENERADA en la BD (solo lectura): VALOR TOTAL O = N × L de la V2 (= calcular_servicio).
+    # Computed hace que SQLAlchemy nunca la incluya en un INSERT o UPDATE.
+    costo_total = Column(BigInteger, Computed(
+        "ROUND(poblacion_esperada * frec_anual_cache * tarifa)", persisted=True))
     # Versión de Concertación (migración 0007): fila excluida SOLO en Concertación (no se borra; al
     # devolver se restaura) y la tarifa con que la NT se envió (se restaura al devolver)
     excluido_concertacion = Column(Boolean, nullable=False, default=False)
@@ -132,7 +135,9 @@ class NtCvMedicamentoNt(Base):
     poblacion = Column(Integer, default=0)
     frec_mensual_cache = Column(SmallInteger, default=30)
     costo_unitario = Column(Integer, default=0)
-    costo_anual = Column(BigInteger)  # columna generada en BD (solo lectura)
+    # Columna GENERADA en la BD (solo lectura): Computed evita que SQLAlchemy la escriba
+    costo_anual = Column(BigInteger, Computed(
+        "poblacion * frec_mensual_cache * 12 * costo_unitario", persisted=True))
     # Versión de Concertación (migración 0007): fila excluida SOLO en Concertación
     excluido_concertacion = Column(Boolean, nullable=False, default=False)
     excluido_por = Column(Integer, ForeignKey("usuarios.id"))

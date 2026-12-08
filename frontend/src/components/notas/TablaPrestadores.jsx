@@ -27,7 +27,7 @@ const ETIQUETAS = {
   nivel_atencion: 'Nivel', tipo: 'Tipo', departamento: 'Departamento', municipio: 'Municipio',
   direccion: 'Dirección', telefono: 'Teléfono', email: 'Email',
   representante_legal: 'Representante Legal', zona: 'Zona', id_usuario: 'ID Usuario',
-  activo: 'Activo', total_nt: 'N.º NT creadas', plantilla: 'Plantilla',
+  activo: 'Activo', total_nt: 'N.º NT creadas', plantilla_nombre: 'Plantilla',
 };
 // Filas de prestadores por página (antes 10)
 const POR_PAGINA = 14;
@@ -40,6 +40,8 @@ const COLUMNAS_OCULTAS = new Set([
   'id', 'zona',   // ID y Zona: no se muestran como columnas (el filtro «Zona» también se ocultó)
   'modalidades',  // dato del backend sin uso en esta vista (se quitó el filtro «Modalidad Pago»)
   'poblacion',    // solo alimenta el resumen «Población: … pendiente · … asignada · … registros»
+  // plantilla (OBSOLETA) e id_plantilla: se muestra plantilla_nombre (vacío = usa la predeterminada)
+  'plantilla', 'id_plantilla',
 ]);
 
 const num = (n) => Number(n || 0).toLocaleString('es-CO');

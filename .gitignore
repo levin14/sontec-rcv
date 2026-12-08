@@ -24,6 +24,10 @@ Thumbs.db
 # El repositorio es público: estos archivos se copian al servidor por fuera de Git.
 backend/app/data/plantillas_nt/[0-9]*.xlsx
 
+# Plantillas cargadas en «Control plantillas» (carpeta PLANTILLAS_DIR por defecto). Nunca al
+# repositorio: así un git pull en el servidor no las borra ni las pisa.
+backend/storage/
+
 # Logs
 *.log
 logs/

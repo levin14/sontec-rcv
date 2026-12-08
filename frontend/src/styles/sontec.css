@@ -431,6 +431,8 @@ h5.fw-bold{font-size:15px;}
    · max-height:none anula el tope de 460 px de .tbl-scroll. */
 :root{--tabla-alto:60vh;}
 .tabla-scroll{height:var(--tabla-alto);min-height:280px;max-height:none;overflow:auto;}
+/* Variante de alto 80 % de la pantalla (Control plantillas) */
+.tabla-scroll.alto-80{height:80vh;}
 .tabla-scroll thead th{position:sticky;top:0;z-index:2;background:var(--plano);}
 /* «separate» evita que las filas se transparenten bajo el encabezado fijo al desplazar
    (con «collapse» los bordes no se mueven con la celda sticky). Las tablas con bordes en todas

@@ -21,8 +21,10 @@ class Prestador(Base):
     email = Column(String(120))
     representante_legal = Column(String(150))
     zona = Column(String(20))   # 'TODAS' | 'RURAL' | 'URBANA' (services/zona.py)
-    # Plantilla Excel de NT asignada: 'PLANTILLA 1' | 'PLANTILLA 2' | 'PLANTILLA 3' (NULL = sin asignar)
+    # OBSOLETA (script 38): antes 'PLANTILLA 1/2/3'. Ya no se lee ni se escribe; se eliminará después.
     plantilla = Column(String(20))
+    # Plantilla Excel de NT asignada (plantillas_nt.id, Control plantillas). NULL = la predeterminada
+    id_plantilla = Column(Integer)
     id_usuario = Column(Integer)
     activo = Column(Boolean, default=True)
 

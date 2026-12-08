@@ -214,8 +214,10 @@ def _verificar_valores_v2(db, contenido: bytes, id_nt):
         assert ws[f"O{28 + len(filas)}"].value == total
 
 
-def test_excel_sin_plantilla_asignada_409(client, db, h_admin):
+def test_excel_sin_plantilla_asignada_ni_predeterminada_409(client, db, h_admin):
+    """Sin plantilla asignada se usa la predeterminada; si tampoco hay predeterminada → 409 claro."""
     id_nt, _, id_p = _nt_de_prestador(db)
-    db.execute(text("UPDATE prestadores SET plantilla = NULL WHERE id = :i"), {"i": id_p})
+    db.execute(text("UPDATE prestadores SET id_plantilla = NULL WHERE id = :i"), {"i": id_p})
+    db.execute(text("UPDATE plantillas_nt SET predeterminada = FALSE"))
     j = assert_estandar(client.get(f"/api/notas/{id_nt}/poblacion-excel", headers=h_admin), 409)
-    assert "Plantilla no disponible" in j["message"]
+    assert "Plantilla no disponible" in j["message"] and "Control plantillas" in j["message"]

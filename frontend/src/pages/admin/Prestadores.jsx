@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { listarPrestadores, crearPrestador, editarPrestador } from '../../api/admin';
+import { listarPrestadores, crearPrestador, editarPrestador, plantillasNTActivas } from '../../api/admin';
 // Departamentos y municipios del catálogo ÚNICO del sistema (sin consultas a internet)
 import useGeo from '../../hooks/useGeo';
 import TotalFilas from '../../components/TotalFilas';
@@ -11,10 +11,9 @@ import { OPCIONES_ZONA_PRESTADOR, ZONA_TODAS, zonaPrestadorSelect } from '../../
 // 'nivel_atencion' se elimina del formulario (ya no se solicita ni se envía).
 // 'zona' (TODAS / RURAL / URBANA) se incluye en el formulario.
 const vacio = { codigo_habilitacion: '', razon_social: '', nit: '',
-  tipo: '', departamento: '', municipio: '', direccion: '', telefono: '', email: '', zona: ZONA_TODAS, plantilla: '', activo: true };
-// Plantilla Excel de NT que se le asigna al prestador (prestadores.plantilla). Define qué archivo
-// se usa al «Descargar NT-RCV (Excel)» de sus NT. Sin asignar → la plantilla oficial actual.
-const PLANTILLAS = ['PLANTILLA 1', 'PLANTILLA 2', 'PLANTILLA 3'];
+  tipo: '', departamento: '', municipio: '', direccion: '', telefono: '', email: '', zona: ZONA_TODAS, id_plantilla: '', activo: true };
+// Plantilla Excel de NT del prestador (prestadores.id_plantilla → plantillas_nt, Administración ›
+// Control plantillas): la que se usa al «Descargar NT-RCV (Excel)» de sus NT. Sin elegir → la predeterminada.
 
 export default function Prestadores() {
   const [lista, setLista] = useState([]);
@@ -23,6 +22,10 @@ export default function Prestadores() {
   const [geo, setGeo] = useState({ depto: '', mun: '' });
   const [modal, setModal] = useState(null);
   const [msg, setMsg] = useState('');
+  // Plantillas ACTIVAS para el select PLANTILLA (la predeterminada va primero)
+  const [plantillas, setPlantillas] = useState([]);
+  useEffect(() => { plantillasNTActivas().then(r => r.success && setPlantillas(r.data)).catch(() => {}); }, []);
+  const predeterminada = plantillas.find(p => p.predeterminada);
 
   // Departamentos y municipios del catálogo único (los mismos con que el backend valida al guardar).
   // El municipio depende del departamento elegido en el modal (comparación sin tildes ni mayúsculas).
@@ -38,7 +41,8 @@ export default function Prestadores() {
   async function guardar() {
     setMsg('');
     try {
-      const r = modal.id ? await editarPrestador(modal.id, modal) : await crearPrestador(modal);
+      const datos = { ...modal, id_plantilla: modal.id_plantilla ? Number(modal.id_plantilla) : null };
+      const r = modal.id ? await editarPrestador(modal.id, datos) : await crearPrestador(datos);
       if (r.success) { setModal(null); cargar(); } else setMsg(r.message);
     } catch (e) { setMsg(e.response?.data?.message || e.message); }
   }
@@ -72,14 +76,18 @@ export default function Prestadores() {
       {/* Alto FIJO (tabla-scroll): no depende del número de prestadores; scroll vertical interno y
           encabezado fijo. Ancho y scroll horizontal sin cambios. */}
       <div className="tbl-scroll tabla-scroll">
-        <table className="table table-hover s-tbl" style={{ minWidth: 900 }}>
-          <thead><tr><th>Cód. Hab.</th><th>Razón Social</th><th>NIT</th><th>Departamento</th><th>Municipio</th><th>Estado</th><th></th></tr></thead>
+        <table className="table table-hover s-tbl" style={{ minWidth: 1050 }}>
+          <thead><tr><th>Cód. Hab.</th><th>Razón Social</th><th>NIT</th><th>Departamento</th><th>Municipio</th><th>Plantilla</th><th>Estado</th><th></th></tr></thead>
           <tbody>
             {lista.map(p => (
               <tr key={p.id}>
                 <td><code>{p.codigo_habilitacion}</code></td>
                 <td style={{ maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.razon_social}</td>
                 <td>{p.nit || '—'}</td><td>{p.departamento || '—'}</td><td>{p.municipio || '—'}</td>
+                {/* Plantilla asignada; sin asignar → usa la predeterminada */}
+                <td>{p.plantilla_nombre
+                  || <span className="text-muted" title="Sin plantilla asignada: usa la predeterminada">
+                       Predeterminada{predeterminada ? ` (${predeterminada.nombre})` : ''}</span>}</td>
                 <td>{p.activo ? <span className="badge bg-success">Activo</span> : <span className="badge bg-secondary">Inactivo</span>}</td>
                 {/* Editar: abre el modal de edición en la MISMA pestaña */}
                 <td><button className="btn btn-xs btn-outline-primary" title="Editar"
@@ -87,7 +95,7 @@ export default function Prestadores() {
                   <i className="fas fa-pen"></i></button></td>
               </tr>
             ))}
-            {lista.length === 0 && <tr><td colSpan={7} className="text-center py-4 text-muted">Sin prestadores</td></tr>}
+            {lista.length === 0 && <tr><td colSpan={8} className="text-center py-4 text-muted">Sin prestadores</td></tr>}
           </tbody>
         </table>
       </div>
@@ -133,12 +141,16 @@ export default function Prestadores() {
                           onChange={e => set('zona', e.target.value)}>
                     {OPCIONES_ZONA_PRESTADOR.map(z => <option key={z} value={z}>{z}</option>)}
                   </select></div>
-                {/* Plantilla Excel asignada (se precarga al editar porque el modal copia el prestador) */}
+                {/* Plantilla Excel asignada (se precarga al editar porque el modal copia el prestador).
+                    Lista las plantillas ACTIVAS de Control plantillas; sin elegir → la predeterminada. */}
                 <div className="col-md-3"><label className="form-label-xs">Plantilla</label>
-                  <select className="form-select form-select-sm" value={modal.plantilla || ''} onChange={e => set('plantilla', e.target.value)}
+                  <select className="form-select form-select-sm" value={modal.id_plantilla || ''} onChange={e => set('id_plantilla', e.target.value)}
                           title="Plantilla Excel que se usa al descargar las NT de este prestador">
-                    <option value="">— Sin asignar —</option>
-                    {PLANTILLAS.map(p => <option key={p} value={p}>{p}</option>)}
+                    <option value="">— Predeterminada{predeterminada ? ` (${predeterminada.nombre})` : ''} —</option>
+                    {/* Conservar la asignada aunque ya no esté activa (al editar) */}
+                    {modal.id_plantilla && !plantillas.some(p => String(p.id) === String(modal.id_plantilla)) && (
+                      <option value={modal.id_plantilla}>{modal.plantilla_nombre || `Plantilla ${modal.id_plantilla}`}</option>)}
+                    {plantillas.map(p => <option key={p.id} value={p.id}>{p.nombre}</option>)}
                   </select></div>
                 <div className="col-md-3"><label className="form-label-xs">Estado</label>
                   <select className="form-select form-select-sm" value={modal.activo ? '1' : '0'} onChange={e => set('activo', e.target.value === '1')}>

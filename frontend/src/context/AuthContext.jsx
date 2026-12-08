@@ -18,6 +18,7 @@ export const PANTALLAS = [
   { ruta: '/admin/prestadores', modulo: 'admin_prestadores' },
   { ruta: '/tecnologias',       modulo: 'modificar_tecnologias' },   // en Administración, debajo de Prestadores
   { ruta: '/admin/bases',       modulo: 'admin_bases' },
+  { ruta: '/admin/plantillas',  modulo: 'control_plantillas' },    // debajo de Fijar período NT (modal)
 ];
 
 // Contexto de autenticación: usuario + token + permisos, con login/logout.

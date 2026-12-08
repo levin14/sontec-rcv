@@ -30,7 +30,7 @@ class PrestadorIn(BaseModel):
     nit: str | None = None; nivel_atencion: str | None = None; tipo: str | None = None
     departamento: str | None = None; municipio: str | None = None; direccion: str | None = None
     telefono: str | None = None; email: str | None = None; zona: str | None = None; activo: bool = True
-    plantilla: str | None = None   # 'PLANTILLA 1' | 'PLANTILLA 2' | 'PLANTILLA 3' | None (sin asignar)
+    id_plantilla: int | None = None   # plantillas_nt.id (Control plantillas); None → la predeterminada
 
 
 class RolIn(BaseModel):
