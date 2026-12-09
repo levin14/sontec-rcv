@@ -303,7 +303,7 @@ class NotaTecnicaService:
         edit_svc = {int(e["id_catalogo"]): e for e in (servicios_edit or []) if e.get("id_catalogo")}
         edit_med = {int(e["id_catalogo"]): e for e in (medicamentos_edit or []) if e.get("id_catalogo")}
         self._poblar_servicios(id_nt, filas, edit_svc)
-        self._poblar_medicamentos(id_nt, agg["total"], edit_med)
+        self._poblar_medicamentos(id_nt, edit_med)
         self._recalcular_totales(id_nt)
 
         # «Guardar Nota Técnica»: la población usada queda ASIGNADA a esta NT (user_asignado =
@@ -514,13 +514,16 @@ class NotaTecnicaService:
                 WHERE id_nota_tecnica=:id AND id_catalogo=:cat
             """), {"pob": pob, "id": id_nt, "cat": svc["id"]})
 
-    def _poblar_medicamentos(self, id_nt, pob_total, edits: dict | None = None):
+    def _poblar_medicamentos(self, id_nt, edits: dict | None = None):
+        """Medicamentos activos del catálogo en la NT nueva. Como en la Plantilla 2027 V2 (columna
+        POBLACION en 0), cada medicamento empieza con población 0 salvo que el formulario la envíe;
+        costo unitario: el enviado o el de referencia del catálogo."""
         edits = edits or {}
         for med in self.db.execute(text(
                 "SELECT id, frec_mensual, costo_unitario_referencia "
                 "FROM nt_cv_catalogo_medicamentos WHERE activo = TRUE")):
             ed = edits.get(int(med[0]), {})
-            pob = int(ed["poblacion"]) if ed.get("poblacion") is not None else pob_total
+            pob = int(ed["poblacion"]) if ed.get("poblacion") is not None else 0
             # Costo unitario con decimales (como la plantilla); sin ajuste → el de referencia del catálogo
             cu = max(0.0, float(ed["costo_unitario"])) if ed.get("costo_unitario") is not None else med[2]
             self.db.execute(text("""

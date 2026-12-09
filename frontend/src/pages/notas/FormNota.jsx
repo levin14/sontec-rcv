@@ -319,13 +319,14 @@ export default function FormNota() {
         pob: Number(d.pob_por_servicio?.[s.id] ?? d.totales?.objeto ?? 0),
         tarifa: Number(s.tarifa_referencia) || 0,
       })));
-      // Medicamentos: población total por defecto; costo unitario de referencia
+      // Medicamentos: población 0 por defecto, como la Plantilla 2027 V2 (se llena a mano);
+      // costo unitario de referencia
       setMedRows((d.medicamentos || []).map(m => ({
         id: m.id, codigo_cum: m.codigo_cum, codigo_atc: m.codigo_atc, nombre: m.nombre,
         principio_activo: m.principio_activo, forma_farmaceutica: m.forma_farmaceutica,
         concentracion: m.concentracion, via_administracion: m.via_administracion,
         frec_diaria: Number(m.frec_diaria) || 0, frec_mensual: Number(m.frec_mensual) || 0,
-        pob: Number(d.totales?.objeto || 0), costo_unitario: Number(m.costo_unitario_referencia) || 0,
+        pob: 0, costo_unitario: Number(m.costo_unitario_referencia) || 0,
       })));
       setPobSus(d.pob_susceptible || []);
       setPobObj(d.pob_objeto || []);

@@ -124,6 +124,29 @@ def test_script_41_actualiza_inserta_y_no_borra_los_usados(db):
                       {"n": id_nt, "a": existente, "b": usado}).scalar() == 2
 
 
+# ───────────────────── Nueva NT: población 0 por defecto ─────────────────────
+def test_nueva_nt_pone_los_medicamentos_con_poblacion_0_como_la_plantilla(db, nt_nueva):  # noqa: F811
+    """Nueva NT agrega los medicamentos activos del catálogo con POBLACION 0 (como la plantilla V2):
+    no suman al valor de la NT hasta que se les asigne población. Si el formulario envía la población
+    de un medicamento, se usa esa."""
+    from app.services.nota_tecnica_service import NotaTecnicaService
+    filas = db.execute(text("SELECT id_catalogo, poblacion FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :n"),
+                       {"n": nt_nueva}).all()
+    activos = db.execute(text("SELECT COUNT(*) FROM nt_cv_catalogo_medicamentos WHERE activo")).scalar()
+    assert len(filas) == activos
+    assert all(pob == 0 for _, pob in filas)
+    assert db.execute(text("SELECT valor_total_medicamentos FROM notas_tecnicas WHERE id = :n"),
+                      {"n": nt_nueva}).scalar() == 0
+    if not filas:
+        pytest.skip("El catálogo de medicamentos de desarrollo está vacío")
+    # Población enviada desde el formulario para un medicamento: se respeta; los demás quedan en 0
+    cat = filas[0][0]
+    NotaTecnicaService(db)._poblar_medicamentos(nt_nueva, {cat: {"id_catalogo": cat, "poblacion": 5}})
+    pobs = dict(db.execute(text("SELECT id_catalogo, poblacion FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :n"),
+                           {"n": nt_nueva}).all())
+    assert pobs[cat] == 5 and all(p == 0 for c, p in pobs.items() if c != cat)
+
+
 # ───────────────────── NT: pantalla, BD y Excel ─────────────────────
 def _medicamentos_qa(client, db, h, id_nt) -> list[dict]:
     """La NT queda SOLO con 3 medicamentos de prueba (con decimales y valores grandes), agregados desde la API."""
