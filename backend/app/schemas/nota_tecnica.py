@@ -27,7 +27,7 @@ class ServicioEdit(BaseModel):
 class MedicamentoEdit(BaseModel):
     id_catalogo: int
     poblacion: int | None = None
-    costo_unitario: int | None = None
+    costo_unitario: float | None = None      # con decimales, como la plantilla V2
 
 
 class GenerarIn(BaseModel):

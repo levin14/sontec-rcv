@@ -81,7 +81,7 @@ class CatalogoRepository:
     def listar_medicamentos(self, f: dict, pagina: int, por_pagina: int) -> dict:
         cond = ["1=1"]; p: dict = {}
         if f.get("q"):
-            cond.append("(codigo_cum ILIKE :q OR nombre ILIKE :q OR principio_activo ILIKE :q)")
+            cond.append("(codigo_cum ILIKE :q OR codigo_atc ILIKE :q OR nombre ILIKE :q OR principio_activo ILIKE :q)")
             p["q"] = f"%{f['q']}%"
         if f.get("via"):
             cond.append("via_administracion = :via"); p["via"] = f["via"]
@@ -103,9 +103,9 @@ class CatalogoRepository:
     def crear_medicamento(self, d: dict) -> int:
         return int(self.db.execute(text("""
             INSERT INTO nt_cv_catalogo_medicamentos
-                (codigo_cum, nombre, forma_farmaceutica, principio_activo, concentracion,
+                (codigo_cum, codigo_atc, nombre, forma_farmaceutica, principio_activo, concentracion,
                  via_administracion, frec_diaria, frec_mensual, costo_unitario_referencia, activo)
-            VALUES (:codigo_cum,:nombre,:forma_farmaceutica,:principio_activo,:concentracion,
+            VALUES (:codigo_cum,:codigo_atc,:nombre,:forma_farmaceutica,:principio_activo,:concentracion,
                     :via_administracion,:frec_diaria,:frec_mensual,:costo_unitario_referencia,:activo)
             RETURNING id"""), d).scalar())
 
@@ -113,7 +113,7 @@ class CatalogoRepository:
         d = dict(d, id=id_)
         self.db.execute(text("""
             UPDATE nt_cv_catalogo_medicamentos SET
-                codigo_cum=:codigo_cum, nombre=:nombre, forma_farmaceutica=:forma_farmaceutica,
+                codigo_cum=:codigo_cum, codigo_atc=:codigo_atc, nombre=:nombre, forma_farmaceutica=:forma_farmaceutica,
                 principio_activo=:principio_activo, concentracion=:concentracion,
                 via_administracion=:via_administracion, frec_diaria=:frec_diaria,
                 frec_mensual=:frec_mensual, costo_unitario_referencia=:costo_unitario_referencia, activo=:activo

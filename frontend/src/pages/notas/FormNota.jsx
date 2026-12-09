@@ -13,8 +13,9 @@ import TotalFilas from '../../components/TotalFilas';
 // Campo de solo lectura (etiqueta + valor como texto) para los datos que no se editan
 import CampoLectura from '../../components/CampoLectura';
 // Cálculo ÚNICO de servicios (fórmulas de la plantilla NT_RCV)
-import { calcularServicio, calcularMedicamento } from '../../utils/calculoServicio';
-import { EncabezadosMedicamentos } from '../../components/notas/TablaMedicamentosNT';
+import { calcularServicio, calcularMedicamento, totalMedicamentos } from '../../utils/calculoServicio';
+// Columnas de medicamentos (las 14 de la Plantilla 2027 V2), las mismas de Editar NT y Concertación
+import { EncabezadosMedicamentos, CeldasMedicamento, ANCHO_TABLA_MEDICAMENTOS } from '../../components/notas/TablaMedicamentosNT';
 import { OPCIONES_REGIMEN, regimenSelect } from '../../utils/regimen';
 // Zona de la población: RURAL (R1, R2) / URBANA (U1, U2)
 import { OPCIONES_ZONA_POBLACION, AYUDA_ZONA, ZONA_TODAS, zonaDeNT, zonaPrestadorSelect } from '../../utils/zona';
@@ -320,9 +321,10 @@ export default function FormNota() {
       })));
       // Medicamentos: población total por defecto; costo unitario de referencia
       setMedRows((d.medicamentos || []).map(m => ({
-        id: m.id, codigo_cum: m.codigo_cum, nombre: m.nombre, principio_activo: m.principio_activo,
+        id: m.id, codigo_cum: m.codigo_cum, codigo_atc: m.codigo_atc, nombre: m.nombre,
+        principio_activo: m.principio_activo, forma_farmaceutica: m.forma_farmaceutica,
         concentracion: m.concentracion, via_administracion: m.via_administracion,
-        frec_diaria: m.frec_diaria, frec_mensual: Number(m.frec_mensual) || 0,
+        frec_diaria: Number(m.frec_diaria) || 0, frec_mensual: Number(m.frec_mensual) || 0,
         pob: Number(d.totales?.objeto || 0), costo_unitario: Number(m.costo_unitario_referencia) || 0,
       })));
       setPobSus(d.pob_susceptible || []);
@@ -354,7 +356,8 @@ export default function FormNota() {
         filtros: { ...filtros, regimen, zona, modalidad_pago: modalidad },
         periodo_meses: Number(periodo), modalidad_pago: modalidad,
         servicios: svcRows.map(s => ({ id_catalogo: s.id, poblacion: Math.round(s.pob), tarifa: Math.round(s.tarifa) })),
-        medicamentos: medRows.map(m => ({ id_catalogo: m.id, poblacion: Math.round(m.pob), costo_unitario: Math.round(m.costo_unitario) })),
+        // Costo unitario con decimales, como la plantilla V2
+        medicamentos: medRows.map(m => ({ id_catalogo: m.id, poblacion: Math.round(m.pob), costo_unitario: Number(m.costo_unitario) || 0 })),
       };
       const r = await generarNota(payload);
       if (!r.success) { setMsg(r.message); return; }
@@ -503,7 +506,8 @@ export default function FormNota() {
 
   // Totales como la V2: Σ Valor total (servicios, O592) + Σ Costo período (medicamentos, N687)
   const totSvc = useMemo(() => svcCalc.reduce((a, c) => a + c.valor_total, 0), [svcCalc]);
-  const totMed = useMemo(() => medCalc.reduce((a, c) => a + c.costo_periodo, 0), [medCalc]);
+  // Σ N de la V2, redondeado a pesos una sola vez (como el backend)
+  const totMed = useMemo(() => totalMedicamentos(medCalc.map(c => c.costo_periodo)), [medCalc]);
   const totalNT = totSvc + totMed;
 
   // Edición: servicios = Σ Valor total que informa la tabla (en Concertación, para los meses simulados);
@@ -535,7 +539,7 @@ export default function FormNota() {
   const svcFilas = useMemo(() => svcRows.map(s => ({ ...s, poblacion_esperada: s.pob })), [svcRows]);
 
   const medVis = useMemo(() => medRows.map((m, i) => ({ ...m, _i: i })).filter(m =>
-    !fMed || (`${m.codigo_cum}${m.nombre}${m.principio_activo}`).toLowerCase().includes(fMed.toLowerCase())
+    !fMed || (`${m.codigo_cum}${m.codigo_atc || ''}${m.nombre}${m.principio_activo}`).toLowerCase().includes(fMed.toLowerCase())
   ), [medRows, fMed]);
 
   // Helpers de edición de filas
@@ -952,7 +956,7 @@ export default function FormNota() {
             {/* TAB MEDICAMENTOS */}
             {tab === 'med' && (<>
               <div className="d-flex gap-2 py-2 flex-wrap align-items-center">
-                <input type="text" className="form-control form-control-sm" placeholder="🔍 CUM, nombre, principio activo…"
+                <input type="text" className="form-control form-control-sm" placeholder="🔍 CUM, ATC, principio activo…"
                        style={{ maxWidth: 280 }} value={fMed} onChange={e => setFMed(e.target.value)} />
                 <button className="btn btn-xs btn-outline-secondary" onClick={() => setFMed('')}>Limpiar</button>
                 {/* Total de filas mostradas (con la búsqueda aplicada) */}
@@ -960,25 +964,17 @@ export default function FormNota() {
               </div>
               {/* Alto FIJO (tabla-scroll, el mismo en todas las tablas): mismo alto que la pestaña de servicios */}
               <div className="tbl-scroll tabla-scroll">
-                <table className="table table-bordered s-tbl" style={{ minWidth: 1180 }}>
+                <table className="table table-bordered s-tbl" style={{ minWidth: ANCHO_TABLA_MEDICAMENTOS }}>
                   <thead><tr><EncabezadosMedicamentos /></tr></thead>
                   <tbody>
                     {medVis.map(m => {
                       const c = medCalc[m._i] || {};
                       return (<tr key={m.id}>
-                        <td><code style={{ fontSize: '.67rem' }}>{m.codigo_cum}</code></td>
-                        <td style={{ fontSize: '.67rem' }}>{m.nombre}</td>
-                        <td style={{ fontSize: '.67rem' }}>{m.principio_activo || '—'}</td>
-                        <td style={{ fontSize: '.67rem' }}>{m.concentracion || '—'}</td>
-                        <td style={{ fontSize: '.67rem' }}>{m.via_administracion || '—'}</td>
-                        <td className="text-center">{m.frec_diaria}</td>
-                        <td className="text-center">{m.frec_mensual}</td>
-                        <td><input type="number" min={0} value={m.pob} onChange={e => setMed(m._i, 'pob', e.target.value)} /></td>
-                        <td className="text-center">{Math.round(c.total_mensual || 0)}</td>
-                        <td className="text-center">{Math.round(c.total_periodo || 0)}</td>
-                        <td><input type="number" min={0} value={m.costo_unitario} onChange={e => setMed(m._i, 'costo_unitario', e.target.value)} /></td>
-                        <td className="tabular">{cop(c.costo_mensual)}</td>
-                        <td style={{ fontWeight: 600, color: c.costo_periodo > 0 ? '#0d3b6e' : '#6c757d' }}>{cop(c.costo_periodo)}</td>
+                        {/* Las 14 columnas de la plantilla (mismas celdas que Editar NT y Concertación) */}
+                        <CeldasMedicamento m={m} c={c}
+                          inputPoblacion={<input type="number" min={0} value={m.pob} onChange={e => setMed(m._i, 'pob', e.target.value)} />}
+                          inputCosto={<input type="number" min={0} step="any" value={m.costo_unitario}
+                                             onChange={e => setMed(m._i, 'costo_unitario', e.target.value)} />} />
                       </tr>);
                     })}
                   </tbody>

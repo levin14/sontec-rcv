@@ -38,10 +38,12 @@ const CAMPOS_CUPS = {
 // En cada NT se usan su período y su población reales.
 const SIM_INICIAL = { periodo: 12, poblacion: 0 };
 const medVacio = {
-  codigo_cum: '', nombre: '', forma_farmaceutica: '', principio_activo: '', concentracion: '',
+  codigo_cum: '', codigo_atc: '', nombre: '', forma_farmaceutica: '', principio_activo: '', concentracion: '',
   via_administracion: '', frec_diaria: 1, frec_mensual: 30, costo_unitario_referencia: 0, activo: true,
 };
 const FILTROS_VACIOS = { q: '', activo: '', pat: '', est: '', cups: '' };
+// Costo unitario de medicamentos: en pesos con sus decimales si los tiene (la plantilla V2 trae p. ej. $51,8075)
+const fmtCOPDec = (n) => '$' + (Number(n) || 0).toLocaleString('es-CO', { maximumFractionDigits: 4 });
 
 
 /**
@@ -209,7 +211,8 @@ export default function Catalogos() {
   const hasta = Math.min(data.pagina * POR_PAGINA, data.total);
   // Sin columna «En uso»: el dato en_uso se sigue usando para la eliminación protegida
   // (botón Inactivar en vez de Eliminar y su diálogo) y el aviso del formulario
-  const columnas = 11;   // servicios y medicamentos: 11 columnas (en servicios se quitó Sexo)
+  // Servicios: 11 columnas (se quitó Sexo) · Medicamentos: 13 (con ATC y forma farmacéutica de la plantilla V2)
+  const columnas = svc ? 11 : 13;
   const estado = (r) => (r.activo ? <span className="badge bg-success">Activo</span> : <span className="badge bg-secondary">Inactivo</span>);
   const acciones = (r) => (
     <td className="text-nowrap">
@@ -248,7 +251,7 @@ export default function Catalogos() {
       {/* Filtros en una fila */}
       <div className="d-flex gap-2 mb-2 flex-wrap align-items-center">
         <input className="form-control form-control-sm" style={{ width: 260 }}
-               placeholder={svc ? '🔍 Descripción, agrupador o CUPS…' : '🔍 CUM, nombre o principio activo…'}
+               placeholder={svc ? '🔍 Descripción, agrupador o CUPS…' : '🔍 CUM, ATC, nombre o principio activo…'}
                value={f.q} onChange={e => setFiltro('q', e.target.value)} />
         {svc && (<>
           <select className="form-select form-select-sm" style={{ width: 130 }} title="Patología" value={f.pat}
@@ -312,9 +315,10 @@ export default function Catalogos() {
             </tbody>
           </table>
         ) : (
-          <table className="table table-hover s-tbl tabla-acciones-fija" style={{ minWidth: 1150 }}>
+          <table className="table table-hover s-tbl tabla-acciones-fija" style={{ minWidth: 1350 }}>
             <thead><tr>
-              <th>ID</th><th>CUM</th><th>Nombre</th><th>Principio activo</th><th>Concentr.</th><th>Vía</th>
+              <th>ID</th><th>CUM</th><th>ATC</th><th>Nombre</th><th>Principio activo</th><th>Forma farm.</th>
+              <th>Concentr.</th><th>Vía</th>
               <th className="text-end">F. diaria</th><th className="text-end">F. mensual</th><th className="text-end">Costo U.</th>
               <th>Estado</th><th>Acciones</th>
             </tr></thead>
@@ -325,13 +329,15 @@ export default function Catalogos() {
                 <tr key={r.id} className={r.activo ? '' : 'text-muted'}>
                   <td className="text-muted">{r.id}</td>
                   <td><code>{r.codigo_cum}</code></td>
+                  <td>{r.codigo_atc || '—'}</td>
                   <td title={r.nombre} style={{ maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.nombre}</td>
                   <td>{r.principio_activo || '—'}</td>
+                  <td>{r.forma_farmaceutica || '—'}</td>
                   <td>{r.concentracion || '—'}</td>
                   <td>{r.via_administracion || '—'}</td>
                   <td className="text-end tabular">{fmtFrec(r.frec_diaria)}</td>
                   <td className="text-end tabular">{fmtFrec(r.frec_mensual)}</td>
-                  <td className="text-end tabular">{fmtCOP(r.costo_unitario_referencia)}</td>
+                  <td className="text-end tabular">{fmtCOPDec(r.costo_unitario_referencia)}</td>
                   <td>{estado(r)}</td>
                   {acciones(r)}
                 </tr>
@@ -381,33 +387,38 @@ export default function Catalogos() {
                 <>
                   <div className="sec-label mt-0">Identificación</div>
                   <div className="row g-2">
-                    <div className="col-md-4"><label className="form-label-xs">CUM/IUM *</label>
+                    <div className="col-md-3"><label className="form-label-xs">CUM/IUM *</label>
                       <input className="form-control form-control-sm" value={modal.codigo_cum} onChange={e => set('codigo_cum', e.target.value)} /></div>
-                    <div className="col-md-5"><label className="form-label-xs">Nombre *</label>
+                    <div className="col-md-2"><label className="form-label-xs">Código ATC</label>
+                      <input className="form-control form-control-sm" maxLength={10} value={modal.codigo_atc || ''}
+                             onChange={e => set('codigo_atc', e.target.value)} /></div>
+                    <div className="col-md-4"><label className="form-label-xs">Nombre *</label>
                       <input className="form-control form-control-sm" value={modal.nombre} onChange={e => set('nombre', e.target.value)} /></div>
                     <div className="col-md-3"><label className="form-label-xs">Estado</label>
                       <select className="form-select form-select-sm" value={modal.activo ? '1' : '0'} onChange={e => set('activo', e.target.value === '1')}>
                         <option value="1">Activo</option><option value="0">Inactivo</option></select></div>
-                    <div className="col-md-5"><label className="form-label-xs">Principio activo</label>
+                    <div className="col-md-4"><label className="form-label-xs">Principio activo</label>
                       <input className="form-control form-control-sm" value={modal.principio_activo || ''} onChange={e => set('principio_activo', e.target.value)} /></div>
-                    <div className="col-md-3"><label className="form-label-xs">Concentración</label>
+                    <div className="col-md-3"><label className="form-label-xs">Forma farmacéutica</label>
+                      <input className="form-control form-control-sm" value={modal.forma_farmaceutica || ''} onChange={e => set('forma_farmaceutica', e.target.value)} /></div>
+                    <div className="col-md-2"><label className="form-label-xs">Concentración</label>
                       <input className="form-control form-control-sm" value={modal.concentracion || ''} onChange={e => set('concentracion', e.target.value)} /></div>
-                    <div className="col-md-4"><label className="form-label-xs">Vía de administración</label>
+                    <div className="col-md-3"><label className="form-label-xs">Vía de administración</label>
                       <input className="form-control form-control-sm" value={modal.via_administracion || ''} onChange={e => set('via_administracion', e.target.value)} /></div>
                   </div>
                   <div className="sec-label">Frecuencia y costo</div>
                   <div className="row g-2">
                     <div className="col-md-4"><label className="form-label-xs">Frec. diaria *</label>
-                      <input type="number" min={0} className="form-control form-control-sm" value={modal.frec_diaria}
+                      <input type="number" min={0} step="any" className="form-control form-control-sm" value={modal.frec_diaria}
                              onChange={e => set('frec_diaria', e.target.value)} /></div>
                     <div className="col-md-4"><label className="form-label-xs">Frec. mensual *</label>
-                      <input type="number" min={0} className="form-control form-control-sm" value={modal.frec_mensual}
+                      <input type="number" min={0} step="any" className="form-control form-control-sm" value={modal.frec_mensual}
                              onChange={e => set('frec_mensual', e.target.value)} />
                       <small className="text-muted" style={{ fontSize: '.66rem' }}>Se sugiere: frec. diaria × 30</small></div>
                     <div className="col-md-4"><label className="form-label-xs">Costo unitario *</label>
-                      <input type="number" min={0} className="form-control form-control-sm" value={modal.costo_unitario_referencia}
+                      <input type="number" min={0} step="any" className="form-control form-control-sm" value={modal.costo_unitario_referencia}
                              onChange={e => set('costo_unitario_referencia', e.target.value)} />
-                      <small className="text-muted" style={{ fontSize: '.66rem' }}>{fmtCOP(modal.costo_unitario_referencia)}</small></div>
+                      <small className="text-muted" style={{ fontSize: '.66rem' }}>{fmtCOPDec(modal.costo_unitario_referencia)}</small></div>
                   </div>
                 </>
               )}

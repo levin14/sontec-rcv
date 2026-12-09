@@ -270,8 +270,13 @@ def _periodo(db, id_nt):
 
 
 def _en_concertacion(client, db, h, con_med=True):
-    """NT en Concertación con 2 medicamentos de prueba (el catálogo de desarrollo puede estar vacío)."""
+    """NT en Concertación con 2 medicamentos de prueba (el catálogo de desarrollo puede estar vacío).
+    con_med=False: NT SIN medicamentos (se quitan los que Nueva NT toma del catálogo, si está cargado)."""
     id_nt = assert_estandar(_generar(client, h), 200)["data"]["id"]
+    if not con_med:
+        db.execute(text("DELETE FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :n"), {"n": id_nt})
+        from app.repositories.nota_items_repository import NotaItemsRepository
+        NotaItemsRepository(db).recalcular_totales(id_nt)
     if con_med:
         for cum in ("QA-CC-1", "QA-CC-2"):
             cat = db.execute(text("INSERT INTO nt_cv_catalogo_medicamentos (codigo_cum, nombre) VALUES (:c, :c) "
@@ -359,11 +364,14 @@ def test_excluir_fila_de_otra_nt_404_sin_cambios(client, db, h_admin, poblacion_
 def test_calcular_concertacion_suma_solo_vigentes_para_el_periodo(client, db, h_admin, poblacion_pgp):
     """«Calcular» / «Guardar ajustes» en Concertación: el valor = Σ función única (período ajustado) de los
     servicios VIGENTES + Σ costo del período de los medicamentos vigentes (sin los excluidos)."""
-    from app.services.calculo_servicio import calcular_medicamento, calcular_servicio
+    from app.services.calculo_servicio import calcular_medicamento, calcular_servicio, total_medicamentos
     id_nt = _en_concertacion(client, db, h_admin)
     ids = sorted(_filas(db, id_nt))
     med = db.execute(text("SELECT id FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :i ORDER BY id LIMIT 1"),
                      {"i": id_nt}).scalar()
+    # Medicamentos de la NT: los 2 de prueba más los del catálogo activo (si el catálogo está cargado)
+    n_meds = db.execute(text("SELECT COUNT(*) FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :i"),
+                        {"i": id_nt}).scalar()
     assert_estandar(client.put(f"/api/notas/{id_nt}/ajustes-concertacion", headers=h_admin, json={
         "periodo_meses": 5, "excluir_servicios": ids[:4], "excluir_medicamentos": [med]}), 200)
     svc = db.execute(text("""SELECT s.poblacion_esperada, s.tarifa, c.frec_gpc
@@ -372,8 +380,8 @@ def test_calcular_concertacion_suma_solo_vigentes_para_el_periodo(client, db, h_
     meds = db.execute(text("""SELECT poblacion, frec_mensual_cache, costo_unitario FROM nt_cv_medicamentos_nt
         WHERE id_nota_tecnica = :i AND NOT excluido_concertacion"""), {"i": id_nt}).all()
     esperado_svc = sum(calcular_servicio(5, g, p, t)["valor_total"] for p, t, g in svc)
-    esperado_med = sum(calcular_medicamento(p, f, cu, 5)["costo_periodo"] for p, f, cu in meds)
-    assert len(svc) == len(ids) - 4 and len(meds) == 1
+    esperado_med = total_medicamentos(calcular_medicamento(p, f, cu, 5)["costo_periodo"] for p, f, cu in meds)
+    assert len(svc) == len(ids) - 4 and len(meds) == n_meds - 1
     assert db.execute(text("SELECT valor_total_servicios, valor_total_medicamentos FROM notas_tecnicas WHERE id = :i"),
                       {"i": id_nt}).one() == (esperado_svc, esperado_med)
 
@@ -382,7 +390,7 @@ def test_calcular_concertacion_suma_solo_vigentes_para_el_periodo(client, db, h_
 def test_asignar_contrato_fija_periodo_por_datedif_y_recalcula(client, db, h_admin, poblacion_pgp):
     """Vigencia 01/01/2027–30/06/2027 → PERIODO 6: periodo_meses = 6 y el valor contratado se recalcula
     con ese período (servicios Σ O + medicamentos Σ N)."""
-    from app.services.calculo_servicio import calcular_medicamento, calcular_servicio
+    from app.services.calculo_servicio import calcular_medicamento, calcular_servicio, total_medicamentos
     id_nt = _en_concertacion(client, db, h_admin)
     d = assert_estandar(client.post(f"/api/notas/{id_nt}/asignar-contrato", headers=h_admin, json={
         "numero_contrato": "QA-DATEDIF", "fecha_inicio": "2027-01-01", "fecha_fin": "2027-06-30"}), 200)["data"]
@@ -395,7 +403,7 @@ def test_asignar_contrato_fija_periodo_por_datedif_y_recalcula(client, db, h_adm
     meds = db.execute(text("""SELECT poblacion, frec_mensual_cache, costo_unitario FROM nt_cv_medicamentos_nt
         WHERE id_nota_tecnica = :i AND NOT excluido_concertacion"""), {"i": id_nt}).all()
     esperado = (sum(calcular_servicio(6, g, p, t)["valor_total"] for p, t, g in svc)
-                + sum(calcular_medicamento(p, f, cu, 6)["costo_periodo"] for p, f, cu in meds))
+                + total_medicamentos(calcular_medicamento(p, f, cu, 6)["costo_periodo"] for p, f, cu in meds))
     assert d["valor_total"] == esperado
     assert db.execute(text("SELECT valor_nota_tecnica FROM nt_cv_datos_basicos WHERE id_nota_tecnica = :i"),
                       {"i": id_nt}).scalar() == esperado

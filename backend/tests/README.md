@@ -33,6 +33,7 @@ V2.xlsx») sí se versiona, en su copia LIMPIA (sin pacientes): ver `scripts/lim
 | `test_carga_bases.py` | Carga de población susceptible y objeto: obligatorios, REGIMEN S/C, GENERO, ZONA, fechas, geo, duplicados, todo o nada |
 | `test_ciclo_nt.py` | Nueva NT → Concertación (tarifa CUPS, ajustes, devolver, contrato con fechas, userAsignado) → Evaluación |
 | `test_evaluacion_excel.py` | Evaluación NT con RIPS, cierre y finalización, NT Evaluadas, Seguimiento, Excel por plantilla |
+| `test_medicamentos_v2.py` | Medicamentos como la Plantilla 2027 V2: fórmulas iguales a Excel (3 medicamentos reales), decimales, catálogo de la plantilla (script 41), NT y Excel con los mismos totales que la pantalla |
 
 ## Fallos conocidos (`XFAIL`)
 

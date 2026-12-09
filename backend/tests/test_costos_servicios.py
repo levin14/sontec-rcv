@@ -3,7 +3,7 @@ import pytest
 from sqlalchemy import text
 
 from app.services import carga_service as cs
-from app.services.calculo_servicio import calcular_servicio
+from app.services.calculo_servicio import calcular_medicamento, calcular_servicio, total_medicamentos
 from tests.conftest import assert_estandar, excel, fila_susceptible, prestador, subir_carga
 
 COD = "522240091401"
@@ -316,8 +316,14 @@ def test_guardar_nt_aplica_pendientes_recalcula_y_audita(client, db, h_admin, nt
                       {"i": meds[0]["id"]}).scalar() == 0
     assert tuple(db.execute(text("SELECT poblacion, costo_unitario FROM nt_cv_medicamentos_nt WHERE id = :i"),
                             {"i": meds[1]["id"]}).one()) == (7, 1234)
-    # Medicamentos recalculados como la V2: costo del PERÍODO = 30 × 7 × 12 × 1.234 (frec. mensual por defecto 30)
-    assert d["valor_total_medicamentos"] == 30 * 7 * 12 * 1234
+    # Medicamentos recalculados como la V2: costo del PERÍODO de la fila editada = 30 × 7 × 12 × 1.234
+    # (frec. mensual por defecto 30) y el total = Σ de los medicamentos de la NT (incluidos los que Nueva NT
+    # tomó del catálogo, si está cargado), redondeado una sola vez
+    meds_nt = db.execute(text("SELECT id, poblacion, frec_mensual_cache, costo_unitario FROM nt_cv_medicamentos_nt "
+                              "WHERE id_nota_tecnica = :n AND NOT excluido_concertacion"), {"n": nt_nueva}).all()
+    costos = {i: calcular_medicamento(pob, fm, cu, 12)["costo_periodo"] for i, pob, fm, cu in meds_nt}
+    assert costos[meds[1]["id"]] == 30 * 7 * 12 * 1234
+    assert d["valor_total_medicamentos"] == total_medicamentos(costos.values())
     # Recalculado: el valor de servicios guardado = Σ de su columna «Valor total»
     s, m = _valor_nt(db, nt_nueva)
     assert s == db.execute(text("SELECT COALESCE(SUM(costo_total),0) FROM nt_cv_servicios_nt "

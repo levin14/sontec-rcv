@@ -133,11 +133,13 @@ class NtCvMedicamentoNt(Base):
     id_nota_tecnica = Column(Integer, ForeignKey("notas_tecnicas.id"), nullable=False)
     id_catalogo = Column(Integer, ForeignKey("nt_cv_catalogo_medicamentos.id"), nullable=False)
     poblacion = Column(Integer, default=0)
-    frec_mensual_cache = Column(SmallInteger, default=30)
-    costo_unitario = Column(Integer, default=0)
-    # Columna GENERADA en la BD (solo lectura): Computed evita que SQLAlchemy la escriba
-    costo_anual = Column(BigInteger, Computed(
-        "poblacion * frec_mensual_cache * 12 * costo_unitario", persisted=True))
+    frec_mensual_cache = Column(Numeric(10, 4), default=30)
+    costo_unitario = Column(Numeric(14, 4), default=0)
+    # Columna GENERADA en la BD (solo lectura): Computed evita que SQLAlchemy la escriba.
+    # Referencia a 12 meses, calculada en NUMERIC (script 40 / migración 0017: sin desborde de enteros).
+    # El costo del PERÍODO de la NT (columna N de la V2) lo calcula calcular_medicamento.
+    costo_anual = Column(Numeric(20, 4), Computed(
+        "poblacion::NUMERIC * frec_mensual_cache * 12 * costo_unitario", persisted=True))
     # Versión de Concertación (migración 0007): fila excluida SOLO en Concertación
     excluido_concertacion = Column(Boolean, nullable=False, default=False)
     excluido_por = Column(Integer, ForeignKey("usuarios.id"))

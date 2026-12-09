@@ -136,12 +136,14 @@ class CatalogoService:
         self._validar_medicamento(d)
         payload = {
             "codigo_cum": d["codigo_cum"].strip(), "nombre": d["nombre"].strip(),
+            "codigo_atc": ((d.get("codigo_atc") or "").strip().upper() or None),
             "forma_farmaceutica": (d.get("forma_farmaceutica") or None),
             "principio_activo": (d.get("principio_activo") or None),
             "concentracion": (d.get("concentracion") or None),
             "via_administracion": (d.get("via_administracion") or None),
-            "frec_diaria": int(d["frec_diaria"]), "frec_mensual": int(d["frec_mensual"]),
-            "costo_unitario_referencia": int(d["costo_unitario_referencia"]),
+            # Con decimales, como la plantilla V2 (NUMERIC(10,4) / NUMERIC(14,4))
+            "frec_diaria": float(d["frec_diaria"]), "frec_mensual": float(d["frec_mensual"]),
+            "costo_unitario_referencia": float(d["costo_unitario_referencia"]),
             "activo": bool(d.get("activo", True)),
         }
         if id_:
@@ -202,11 +204,12 @@ class CatalogoService:
         err = []
         if not (d.get("codigo_cum") or "").strip(): err.append("El código CUM/IUM es obligatorio.")
         if not (d.get("nombre") or "").strip(): err.append("El nombre es obligatorio.")
+        if len((d.get("codigo_atc") or "").strip()) > 10: err.append("El código ATC admite máximo 10 caracteres.")
         for campo in ("frec_diaria", "frec_mensual", "costo_unitario_referencia"):
             try:
-                if int(d.get(campo)) < 0: err.append(f"{campo} debe ser ≥ 0.")
+                if float(d.get(campo)) < 0: err.append(f"{campo} debe ser ≥ 0.")
             except (TypeError, ValueError):
-                err.append(f"{campo} debe ser entero.")
+                err.append(f"{campo} debe ser numérico.")
         if err: raise ErrorNegocio(" | ".join(err), 422)
 
     @staticmethod

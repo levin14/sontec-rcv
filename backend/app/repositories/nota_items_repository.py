@@ -6,13 +6,14 @@ Servicios: frec_anual_cache (K FRECUENCIA DE USO), frec_mensual_cache (K / P) y 
 (O VALOR TOTAL = valor unitario × intervenciones anuales) los calcula recalcular_servicios() con la
 función ÚNICA app.services.calculo_servicio (fórmulas de la Plantilla Nota Técnica 2027 V2) para el
 PERIODO de la NT. Medicamentos: el COSTO DEL PERÍODO (N = frec. mensual × población × P × costo
-unitario) lo calcula calcular_medicamento; costo_anual sigue siendo una columna GENERADA en la BD
-(solo informativa).
+unitario) lo calcula calcular_medicamento y el total, total_medicamentos; costo_anual sigue siendo una
+columna GENERADA en la BD (referencia a 12 meses, solo informativa: nunca se escribe).
 """
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.services.calculo_servicio import calcular_medicamento, calcular_servicio, periodo_valido
+from app.services.calculo_servicio import (calcular_medicamento, calcular_servicio, periodo_valido,
+                                           total_medicamentos)
 
 
 class NotaItemsRepository:
@@ -97,8 +98,8 @@ class NotaItemsRepository:
             SELECT m.id, m.id_catalogo, m.poblacion,
                    m.frec_mensual_cache AS frec_mensual,
                    m.costo_unitario, m.costo_anual, m.excluido_concertacion,
-                   c.codigo_cum, c.nombre, c.principio_activo, c.forma_farmaceutica, c.concentracion,
-                   c.via_administracion, c.frec_diaria
+                   c.codigo_cum, c.codigo_atc, c.nombre, c.principio_activo, c.forma_farmaceutica,
+                   c.concentracion, c.via_administracion, c.frec_diaria
             FROM nt_cv_medicamentos_nt m
             JOIN nt_cv_catalogo_medicamentos c ON c.id = m.id_catalogo
             WHERE m.id_nota_tecnica = :id
@@ -118,7 +119,7 @@ class NotaItemsRepository:
             "FROM nt_cv_catalogo_medicamentos WHERE id = :id AND activo = TRUE"), {"id": id_cat}).first()
         return dict(r._mapping) if r else None
 
-    def agregar_medicamento(self, id_nt: int, id_cat: int, pob: int, cu: int, fm) -> int:
+    def agregar_medicamento(self, id_nt: int, id_cat: int, pob: int, cu: float, fm) -> int:
         return int(self.db.execute(text("""
             INSERT INTO nt_cv_medicamentos_nt
                 (id_nota_tecnica, id_catalogo, poblacion, frec_mensual_cache, costo_unitario)
@@ -128,7 +129,7 @@ class NotaItemsRepository:
             RETURNING id
         """), {"id": id_nt, "cat": id_cat, "pob": pob, "cu": cu, "fm": fm}).scalar())
 
-    def actualizar_medicamento(self, id_nt: int, id_item: int, pob: int, cu: int) -> None:
+    def actualizar_medicamento(self, id_nt: int, id_item: int, pob: int, cu: float) -> None:
         self.db.execute(text("""
             UPDATE nt_cv_medicamentos_nt SET poblacion = :pob, costo_unitario = :cu
             WHERE id = :it AND id_nota_tecnica = :id
@@ -242,7 +243,8 @@ class NotaItemsRepository:
         meds = self.db.execute(text(
             "SELECT poblacion, frec_mensual_cache, costo_unitario FROM nt_cv_medicamentos_nt "
             "WHERE id_nota_tecnica=:id AND NOT excluido_concertacion"), {"id": id_nt}).all()
-        med = sum(calcular_medicamento(m[0], m[1], m[2], p)["costo_periodo"] for m in meds)
+        # Σ N sin redondear por fila; el total se redondea a pesos una sola vez (como Excel)
+        med = total_medicamentos(calcular_medicamento(m[0], m[1], m[2], p)["costo_periodo"] for m in meds)
         self.db.execute(text(
             "UPDATE notas_tecnicas SET valor_total_servicios=:s, valor_total_medicamentos=:m, "
             "updated_at=NOW() WHERE id=:id"), {"s": svc, "m": med, "id": id_nt})

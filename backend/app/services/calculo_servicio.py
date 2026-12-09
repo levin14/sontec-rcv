@@ -22,11 +22,14 @@ Columnas de servicios de la V2 (fila 27) y sus fórmulas, sea P = PERIODO:
   O  VALOR TOTAL                      = N × L
 Total de servicios (O592) = Σ O.
 
-Medicamentos (bloque de la V2, filas 594–687):
-  H FRECUENCIA MENSUAL · I POBLACION · L COSTO UNITARIO
-  J TOTAL MEDICAMENTOS MENSUAL = H × I       K TOTAL MEDICAMENTOS ANUAL (período) = J × P
+Medicamentos (bloque de la V2: encabezados en la fila 594, datos desde la 595), en este orden:
+  A CODIGO CUMS · B CODIGO ATC · C PRINCIPIO ACTIVO · D FORMA FARMACEUTICA · E CONCENTRACION
+  F VIAS DE ADMINISTRACION · G FRECUENCIA DIARIA · H FRECUENCIA MENSUAL · I POBLACION
+  J TOTAL MEDICAMENTOS MENSUAL = H × I       K TOTAL MEDICAMENTOS ANUAL (período) = J × P ($C$14)
+  L COSTO UNITARIO
   M COSTO MENSUAL              = J × L       N COSTO ANUAL (período)              = K × L
-Total de medicamentos (N687) = Σ N.
+  Ninguna de estas fórmulas redondea (el costo unitario puede traer decimales).
+Total de medicamentos (N687) = Σ N, redondeado a pesos UNA sola vez → total_medicamentos().
 
 VALOR CONTRATADO (C15) = Σ O servicios + Σ N medicamentos.
 """
@@ -60,6 +63,8 @@ SEXOS = ("AMBOS", "FEMENINO", "MASCULINO")    # columna D (SEXO) del catálogo d
 # Redondeos (iguales en el frontend)
 DEC_FRECUENCIA = 6        # columnas NUMERIC de frecuencias (frec_anual_cache / frec_mensual_cache)
 DEC_INTERVENCIONES = 4    # L y M (M puede tener decimales: L / P)
+DEC_MEDICAMENTO = 4       # J, K, M y N de medicamentos: SIN redondear a pesos (como Excel); 4 decimales
+                          # solo para quitar el ruido de la coma flotante
 
 
 def redondear(valor: float, decimales: int = 0):
@@ -169,18 +174,37 @@ def calcular_servicio(periodo, periodicidad, poblacion, valor_unitario) -> dict:
 
 
 def calcular_medicamento(poblacion, frec_mensual, costo_unitario, periodo=12) -> dict:
-    """Medicamento con las fórmulas de la V2 (bloque de medicamentos de NT_RCV):
+    """Medicamento con las fórmulas de la V2 (bloque de medicamentos de NT_RCV), en orden de dependencia:
     J = H × I (total mensual), K = J × P (total del período), M = J × L (costo mensual),
     N = K × L (costo del período). Lo que suma al VALOR CONTRATADO es N (=SUM(N…), N687).
-    Negativos o vacíos → 0."""
+    Como en la plantilla, NO se redondea por fila (M y N conservan los decimales del costo unitario);
+    el total se redondea a pesos una sola vez con total_medicamentos(). Negativos o vacíos → 0.
+    Es la ÚNICA fórmula de medicamentos: la usan el detalle de la NT, los totales (Resumen NT,
+    Concertación) y el Excel descargado; el frontend tiene la réplica exacta (calculoServicio.js)."""
     p = periodo_valido(periodo)
     i = _no_negativo(poblacion)
     h = _no_negativo(frec_mensual)
     l_ = _no_negativo(costo_unitario)
     j = h * i
+    k = j * p
     return {
-        "total_mensual": redondear(j, DEC_INTERVENCIONES),          # J
-        "total_periodo": redondear(j * p, DEC_INTERVENCIONES),      # K
-        "costo_mensual": redondear(j * l_),                         # M
-        "costo_periodo": redondear(j * p * l_),                     # N (suma al valor de la NT)
+        "total_mensual": redondear(j, DEC_MEDICAMENTO),             # J = H × I
+        "total_periodo": redondear(k, DEC_MEDICAMENTO),             # K = J × P
+        "costo_mensual": redondear(j * l_, DEC_MEDICAMENTO),        # M = J × L
+        "costo_periodo": redondear(k * l_, DEC_MEDICAMENTO),        # N = K × L (suma al valor de la NT)
     }
+
+
+def total_medicamentos(costos_periodo) -> int:
+    """Σ N (=SUM(N595:N685) de la V2, N687) redondeado a pesos UNA sola vez: el total de medicamentos
+    que suma al valor de la NT."""
+    return redondear(sum(float(c or 0) for c in costos_periodo))
+
+
+def a_numero(valor):
+    """Valor NUMERIC de la BD (Decimal) → int si no tiene decimales o float si los tiene, para el
+    JSON de la API y el snapshot de la versión enviada (vacío → None)."""
+    if valor is None:
+        return None
+    f = float(valor)
+    return int(f) if f.is_integer() else f

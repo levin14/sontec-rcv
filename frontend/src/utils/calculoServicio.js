@@ -14,8 +14,9 @@
  *   M  N° INTERVENCIONES MENSUAL    = L / P
  *   N  VALOR UNITARIO               tarifa del catálogo por CUPS
  *   O  VALOR TOTAL                  = N × L            → total de servicios = Σ O
- * Medicamentos: J = frec. mensual × población, K = J × P, M = J × costo unitario,
- *   N = K × costo unitario           → total de medicamentos = Σ N
+ * Medicamentos (bloque de la V2, fila 594: A CODIGO CUMS … N COSTO ANUAL):
+ *   J = frec. mensual (H) × población (I), K = J × P ($C$14), M = J × costo unitario (L),
+ *   N = K × costo unitario, SIN redondeo por fila → total de medicamentos = Σ N redondeado una vez
  * VALOR CONTRATADO = Σ O servicios + Σ N medicamentos.
  */
 
@@ -93,17 +94,25 @@ export function calcularServicio({ periodo, periodicidad, poblacion, valorUnitar
   };
 }
 
-/** Medicamento con las fórmulas de la V2 (réplica de calcular_medicamento del backend). */
+/** Medicamento con las fórmulas de la V2 (réplica de calcular_medicamento del backend).
+ *  Como Excel, no se redondea por fila: M y N conservan los decimales del costo unitario (4 decimales,
+ *  solo para quitar el ruido de la coma flotante). El total se redondea una vez: totalMedicamentos. */
 export function calcularMedicamento({ poblacion, frecMensual, costoUnitario, periodo = 12 }) {
   const p = periodoValido(periodo);
   const j = noNeg(frecMensual) * noNeg(poblacion);
+  const k = j * p;
   const l = noNeg(costoUnitario);
   return {
-    total_mensual: redondear(j, 4),              // J
-    total_periodo: redondear(j * p, 4),          // K
-    costo_mensual: Math.round(j * l),            // M
-    costo_periodo: Math.round(j * p * l),        // N: suma al valor de la NT
+    total_mensual: redondear(j, 4),              // J = H × I
+    total_periodo: redondear(k, 4),              // K = J × P
+    costo_mensual: redondear(j * l, 4),          // M = J × L
+    costo_periodo: redondear(k * l, 4),          // N = K × L: suma al valor de la NT
   };
+}
+
+/** Σ N (=SUM(N…) de la V2) redondeado a pesos UNA sola vez (réplica de total_medicamentos del backend). */
+export function totalMedicamentos(costosPeriodo) {
+  return Math.round(costosPeriodo.reduce((a, c) => a + (Number(c) || 0), 0));
 }
 
 /** Frecuencias de referencia que guarda el catálogo (12 meses): [K, K / 12] */

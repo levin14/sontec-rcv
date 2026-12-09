@@ -50,6 +50,8 @@ from xml.sax.saxutils import escape
 # HOJAS_REQUERIDAS y las mismas columnas en las hojas BASE; pueden variar las filas de CÓDIGO CUPS.
 # Sin plantilla asignada o sin archivo → «plantilla no disponible» (ya no hay plantilla por defecto).
 from app.services.plantilla_nt_service import PLANTILLAS_NT as PLANTILLAS, archivo_de_plantilla
+# Medicamentos: la función ÚNICA de la plantilla V2 (la misma de la pantalla y de los totales de la NT)
+from app.services.calculo_servicio import calcular_medicamento
 
 
 class PlantillaNoDisponible(Exception):
@@ -723,7 +725,7 @@ def _preparar_bloque(xml: str, cadenas: list[str]) -> tuple[str, dict | None]:
             cum = (_texto_celda(f[2], f"A{f[0]}", cadenas) or "").strip()
             cod = (_texto_celda(f[2], f"B{f[0]}", cadenas) or "").strip()
             if cum and cod:
-                atc[cum] = cod          # CODIGO ATC de la plantilla por CUM (el catálogo no lo guarda)
+                atc[cum] = cod          # CODIGO ATC de la plantilla por CUM (si el catálogo no lo tiene)
 
     # Se quitan las filas desde el encabezado (contiguas al final de sheetData)
     ultima = next(f for f in reversed(filas) if f[0] >= n_hdr)
@@ -799,18 +801,21 @@ def _escribir_bloque(info: dict, servicios: list[dict], medicamentos: list[dict]
     total_m = total_n = 0.0
     for i, m in enumerate(medicamentos, start=mh + 1):
         hh, pob, cu = _num(m.get("frec_mensual")), _num(m.get("poblacion")), _num(m.get("costo_unitario"))
-        j = hh * pob
-        total_m += j * cu
-        total_n += j * periodo * cu
+        # Resultados (visibles aunque Excel no recalcule) con la función ÚNICA: los mismos de la pantalla
+        calc = calcular_medicamento(pob, hh, cu, periodo)
+        total_m += calc["costo_mensual"]
+        total_n += calc["costo_periodo"]
         cum = (str(m.get("codigo_cum") or "").strip()) or None
-        valores = [cum, info["atc"].get(cum or ""), m.get("principio_activo") or m.get("nombre"),
+        # CODIGO ATC del catálogo; si el catálogo no lo tiene, el de la plantilla para ese CUM
+        atc = (str(m.get("codigo_atc") or "").strip()) or info["atc"].get(cum or "")
+        valores = [cum, atc or None, m.get("principio_activo") or m.get("nombre"),
                    m.get("forma_farmaceutica"), m.get("concentracion"), m.get("via_administracion"),
                    m.get("frec_diaria"), hh, pob,
-                   Formula(f"H{i}*I{i}", j),                       # J total mensual
-                   Formula(f"J{i}*{p}", j * periodo),              # K total del período
-                   cu,                                             # L costo unitario
-                   Formula(f"J{i}*L{i}", j * cu),                  # M costo mensual
-                   Formula(f"K{i}*L{i}", j * periodo * cu)]        # N costo del período
+                   Formula(f"H{i}*I{i}", calc["total_mensual"]),      # J total mensual = H × I
+                   Formula(f"J{i}*{p}", calc["total_periodo"]),       # K total del período = J × $C$14
+                   cu,                                             # L costo unitario (con decimales)
+                   Formula(f"J{i}*L{i}", calc["costo_mensual"]),      # M costo mensual = J × L
+                   Formula(f"K{i}*L{i}", calc["costo_periodo"])]      # N costo del período = K × L
         filas.append(_fila_xml(i, info["attrs_med_dato"],
                                [(_letra(c), v, est_m.get(_letra(c))) for c, v in enumerate(valores, start=1)]))
     ult_med = mh + len(medicamentos)

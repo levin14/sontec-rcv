@@ -29,21 +29,22 @@ class TarifaCupsIn(BaseModel):
     tarifa: int
 
 
+# Costo unitario de medicamentos con decimales, como la Plantilla 2027 V2 (p. ej. 51,8075)
 class MedicamentoAddIn(BaseModel):
     id_catalogo: int
     poblacion: int = 0
-    costo_unitario: int | None = None
+    costo_unitario: float | None = None
 
 
 class MedicamentoEditIn(BaseModel):
     poblacion: int = 0
-    costo_unitario: int = 0
+    costo_unitario: float = 0
 
 
 class MedicamentoCambioIn(BaseModel):
     id: int                     # fila de nt_cv_medicamentos_nt de ESTA NT
     poblacion: int = 0
-    costo_unitario: int = 0
+    costo_unitario: float = 0
 
 
 class GuardarNTIn(BaseModel):

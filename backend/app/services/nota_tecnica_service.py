@@ -227,8 +227,8 @@ class NotaTecnicaService:
 
     def _catalogo_medicamentos_full(self) -> list[dict]:
         return [dict(r._mapping) for r in self.db.execute(text(
-            "SELECT id, codigo_cum, nombre, principio_activo, concentracion, via_administracion, "
-            "frec_diaria, frec_mensual, costo_unitario_referencia "
+            "SELECT id, codigo_cum, codigo_atc, nombre, principio_activo, forma_farmaceutica, concentracion, "
+            "via_administracion, frec_diaria, frec_mensual, costo_unitario_referencia "
             "FROM nt_cv_catalogo_medicamentos WHERE activo = TRUE ORDER BY id"))]
 
     def _filas_vista(self, filas: list[dict]) -> list[dict]:
@@ -521,7 +521,8 @@ class NotaTecnicaService:
                 "FROM nt_cv_catalogo_medicamentos WHERE activo = TRUE")):
             ed = edits.get(int(med[0]), {})
             pob = int(ed["poblacion"]) if ed.get("poblacion") is not None else pob_total
-            cu = int(ed["costo_unitario"]) if ed.get("costo_unitario") is not None else med[2]
+            # Costo unitario con decimales (como la plantilla); sin ajuste → el de referencia del catálogo
+            cu = max(0.0, float(ed["costo_unitario"])) if ed.get("costo_unitario") is not None else med[2]
             self.db.execute(text("""
                 INSERT INTO nt_cv_medicamentos_nt
                     (id_nota_tecnica, id_catalogo, poblacion, frec_mensual_cache, costo_unitario)

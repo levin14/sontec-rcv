@@ -28,10 +28,12 @@ class ServicioIn(BaseModel):
 
 class MedicamentoIn(BaseModel):
     codigo_cum: str; nombre: str
+    codigo_atc: str | None = None                              # CODIGO ATC (Plantilla 2027 V2)
     forma_farmaceutica: str | None = None; principio_activo: str | None = None
     concentracion: str | None = None; via_administracion: str | None = None
-    frec_diaria: int = 1; frec_mensual: int = 30
-    costo_unitario_referencia: int = 0; activo: bool = True
+    # Frecuencias y costo unitario con decimales, como la plantilla
+    frec_diaria: float = 1; frec_mensual: float = 30
+    costo_unitario_referencia: float = 0; activo: bool = True
 
 
 # ── Catálogo ÚNICO de departamentos y municipios (fuente de verdad: app/data/departamentos_municipios.json) ──

@@ -12,7 +12,7 @@ from app.core.responses import ErrorNegocio
 from app.repositories.nota_items_repository import NotaItemsRepository
 from app.repositories.nota_tecnica_repository import NotaTecnicaRepository
 from app.services import auditoria_service, geo_catalogo
-from app.services.calculo_servicio import calcular_medicamento, calcular_servicio
+from app.services.calculo_servicio import a_numero, calcular_medicamento, calcular_servicio
 # Regla única de Pob.Esp. por servicio (patología + estadio), la misma de Nueva NT
 from app.services.nota_tecnica_service import poblacion_por_servicio
 
@@ -80,11 +80,14 @@ class NotaItemsService:
 
     def _medicamentos_calculados(self, id_nt: int) -> list[dict]:
         """Medicamentos de la NT con las columnas de la V2 (J, K, M y N) para el PERIODO de la NT.
-        Lo que suma al valor de la NT es costo_periodo (N = K × costo unitario)."""
+        Lo que suma al valor de la NT es costo_periodo (N = K × costo unitario).
+        Las columnas NUMERIC (frecuencias, costo unitario, costo_anual) se entregan como número
+        (entero si no tienen decimales), también en el snapshot de la versión enviada."""
         p = self.repo.periodo_nt(id_nt)
         filas = self.repo.listar_medicamentos(id_nt)
         for m in filas:
-            m["costo_anual"] = int(m.get("costo_anual") or 0)
+            for campo in ("frec_diaria", "frec_mensual", "costo_unitario", "costo_anual"):
+                m[campo] = a_numero(m.get(campo))
             m.update(calcular_medicamento(m.get("poblacion"), m.get("frec_mensual"), m.get("costo_unitario"), p))
         return filas
 
@@ -162,20 +165,21 @@ class NotaItemsService:
         return {"items": self._medicamentos_calculados(id_nt), "resumen": self._resumen(id_nt),
                 "periodo_meses": self.repo.periodo_nt(id_nt)}
 
-    def agregar_medicamento(self, id_nt: int, id_cat: int, pob: int, cu: int | None) -> dict:
+    def agregar_medicamento(self, id_nt: int, id_cat: int, pob: int, cu: float | None) -> dict:
         self._nt_en_proyeccion(id_nt, "agregar medicamentos")
         cat = self.repo.catalogo_medicamento(id_cat)
         if not cat:
             raise ErrorNegocio("El medicamento del catálogo no existe o está inactivo.", 422)
-        costo = int(cu) if cu is not None else int(cat["costo_unitario_referencia"] or 0)
-        self.repo.agregar_medicamento(id_nt, id_cat, max(0, int(pob or 0)), max(0, costo), cat["frec_mensual"])
+        # Costo unitario con decimales (como la plantilla); vacío → el de referencia del catálogo
+        costo = float(cu) if cu is not None else float(cat["costo_unitario_referencia"] or 0)
+        self.repo.agregar_medicamento(id_nt, id_cat, max(0, int(pob or 0)), max(0.0, costo), cat["frec_mensual"])
         return self._commit_y_resumen(id_nt)
 
-    def editar_medicamento(self, id_nt: int, id_item: int, pob: int, cu: int) -> dict:
+    def editar_medicamento(self, id_nt: int, id_item: int, pob: int, cu: float) -> dict:
         self._nt_en_proyeccion(id_nt, "editar medicamentos")
         if not self.repo.medicamento_en_nt(id_nt, id_item):
             raise ErrorNegocio("El medicamento no pertenece a esta NT.", 404)
-        self.repo.actualizar_medicamento(id_nt, id_item, max(0, int(pob or 0)), max(0, int(cu or 0)))
+        self.repo.actualizar_medicamento(id_nt, id_item, max(0, int(pob or 0)), max(0.0, float(cu or 0)))
         return self._commit_y_resumen(id_nt)
 
     def eliminar_medicamento(self, id_nt: int, id_item: int) -> dict:
@@ -212,7 +216,7 @@ class NotaItemsService:
         editados = [m for m in medicamentos or [] if int(m["id"]) not in med_ids]   # los eliminados no se editan
         for m in editados:
             self.repo.actualizar_medicamento(id_nt, int(m["id"]), max(0, int(m.get("poblacion") or 0)),
-                                             max(0, int(m.get("costo_unitario") or 0)))
+                                             max(0.0, float(m.get("costo_unitario") or 0)))
         despues = self.repo.recalcular_totales(id_nt)
         auditoria_service.registrar(
             self.db, usuario, "notas_tecnicas", id_nt, "GUARDAR_PROYECCION",
