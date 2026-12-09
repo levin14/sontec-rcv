@@ -76,8 +76,11 @@ export const asignarTarifaCups = (id, codigo_cups, tarifa) =>
 // ── Ítems de la NT: Medicamentos ──
 export const listarMedicamentosNT = (id)          => api.get(`/notas/${id}/medicamentos`).then(r => r.data);
 export const agregarMedicamentoNT = (id, payload) => api.post(`/notas/${id}/medicamentos`, payload).then(r => r.data);
-export const editarMedicamentoNT  = (id, it, p)   => api.put(`/notas/${id}/medicamentos/${it}`, p).then(r => r.data);
+// (Se quitó editarMedicamentoNT: población y costo unitario de medicamentos no se editan a mano)
 export const eliminarMedicamentoNT= (id, it)      => api.delete(`/notas/${id}/medicamentos/${it}`).then(r => r.data);
+// Población (Base de Medicamentos) y costo unitario (catálogo) de medicamentos (Editar NT, solo ① Proyección)
+export const recalcularPoblacionMedicamentosNT = (id) =>
+  api.post(`/notas/${id}/medicamentos/recalcular-poblacion`).then(r => r.data);
 
 // ── Ítems de la NT: Bases de población ──
 export const poblacionSusceptibleNT = (id, params) => api.get(`/notas/${id}/poblacion-susceptible`, { params }).then(r => r.data);

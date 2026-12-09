@@ -29,29 +29,16 @@ class TarifaCupsIn(BaseModel):
     tarifa: int
 
 
-# Costo unitario de medicamentos con decimales, como la Plantilla 2027 V2 (p. ej. 51,8075)
+# Medicamentos: la POBLACION (Base de Medicamentos) y el COSTO UNITARIO (catálogo) no se reciben del
+# navegador; si llegan, se ignoran (pydantic descarta los campos que no están en el esquema).
 class MedicamentoAddIn(BaseModel):
     id_catalogo: int
-    poblacion: int = 0
-    costo_unitario: float | None = None
-
-
-class MedicamentoEditIn(BaseModel):
-    poblacion: int = 0
-    costo_unitario: float = 0
-
-
-class MedicamentoCambioIn(BaseModel):
-    id: int                     # fila de nt_cv_medicamentos_nt de ESTA NT
-    poblacion: int = 0
-    costo_unitario: float = 0
 
 
 class GuardarNTIn(BaseModel):
     """Ajustes pendientes de «Editar NT» que se guardan juntos con el botón «Guardar»."""
     eliminar_servicios: list[int] = []
     eliminar_medicamentos: list[int] = []
-    medicamentos: list[MedicamentoCambioIn] = []
 
 
 # ═══════════════ GUARDAR (Editar NT, ① Proyección) ═══════════════
@@ -59,8 +46,7 @@ class GuardarNTIn(BaseModel):
 def guardar_nt(id_nt: int, body: GuardarNTIn, claims: dict = Depends(get_current_claims),
                db: Session = Depends(get_db)):
     r = NotaItemsService(db).guardar_proyeccion(
-        id_nt, body.eliminar_servicios, body.eliminar_medicamentos,
-        [m.model_dump() for m in body.medicamentos], int(claims["sub"]))
+        id_nt, body.eliminar_servicios, body.eliminar_medicamentos, int(claims["sub"]))
     return ok(r, "Nota técnica guardada.")
 
 
@@ -106,14 +92,12 @@ def listar_medicamentos(id_nt: int, db: Session = Depends(get_db)):
 
 @router.post("/{id_nt}/medicamentos", dependencies=[Depends(require_permiso("nt_cv", "editar"))])
 def agregar_medicamento(id_nt: int, body: MedicamentoAddIn, db: Session = Depends(get_db)):
-    r = NotaItemsService(db).agregar_medicamento(id_nt, body.id_catalogo, body.poblacion, body.costo_unitario)
+    r = NotaItemsService(db).agregar_medicamento(id_nt, body.id_catalogo)
     return ok(r, "Medicamento agregado a la NT.")
 
 
-@router.put("/{id_nt}/medicamentos/{id_item}", dependencies=[Depends(require_permiso("nt_cv", "editar"))])
-def editar_medicamento(id_nt: int, id_item: int, body: MedicamentoEditIn, db: Session = Depends(get_db)):
-    r = NotaItemsService(db).editar_medicamento(id_nt, id_item, body.poblacion, body.costo_unitario)
-    return ok(r, "Medicamento actualizado.")
+# (Se quitó PUT /{id_nt}/medicamentos/{id_item}: solo editaba población y costo unitario, que ya no se
+#  editan a mano)
 
 
 @router.delete("/{id_nt}/medicamentos/{id_item}", dependencies=[Depends(require_permiso("nt_cv", "editar"))])

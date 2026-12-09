@@ -124,32 +124,27 @@ def test_script_41_actualiza_inserta_y_no_borra_los_usados(db):
                       {"n": id_nt, "a": existente, "b": usado}).scalar() == 2
 
 
-# ───────────────────── Nueva NT: población 0 por defecto ─────────────────────
-def test_nueva_nt_pone_los_medicamentos_con_poblacion_0_como_la_plantilla(db, nt_nueva):  # noqa: F811
-    """Nueva NT agrega los medicamentos activos del catálogo con POBLACION 0 (como la plantilla V2):
-    no suman al valor de la NT hasta que se les asigne población. Si el formulario envía la población
-    de un medicamento, se usa esa."""
-    from app.services.nota_tecnica_service import NotaTecnicaService
-    filas = db.execute(text("SELECT id_catalogo, poblacion FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :n"),
-                       {"n": nt_nueva}).all()
+# ───────────────────── Nueva NT: población desde la Base de Medicamentos ─────────────────────
+def test_nueva_nt_toma_la_poblacion_de_la_base_y_el_costo_del_catalogo(db, nt_nueva):  # noqa: F811
+    """Nueva NT agrega los medicamentos activos del catálogo con la POBLACION calculada desde la Base de
+    Medicamentos (0 si el CUMS no tiene registros para la NT) y el COSTO UNITARIO del catálogo. Ninguno
+    de los dos se recibe del formulario."""
+    from app.services import poblacion_medicamentos
+    calculada = poblacion_medicamentos.calcular_para_nt(db, nt_nueva)["por_catalogo"]
+    filas = db.execute(text("""SELECT m.id_catalogo, m.poblacion, m.costo_unitario, c.costo_unitario_referencia
+        FROM nt_cv_medicamentos_nt m JOIN nt_cv_catalogo_medicamentos c ON c.id = m.id_catalogo
+        WHERE m.id_nota_tecnica = :n"""), {"n": nt_nueva}).all()
     activos = db.execute(text("SELECT COUNT(*) FROM nt_cv_catalogo_medicamentos WHERE activo")).scalar()
     assert len(filas) == activos
-    assert all(pob == 0 for _, pob in filas)
-    assert db.execute(text("SELECT valor_total_medicamentos FROM notas_tecnicas WHERE id = :n"),
-                      {"n": nt_nueva}).scalar() == 0
-    if not filas:
-        pytest.skip("El catálogo de medicamentos de desarrollo está vacío")
-    # Población enviada desde el formulario para un medicamento: se respeta; los demás quedan en 0
-    cat = filas[0][0]
-    NotaTecnicaService(db)._poblar_medicamentos(nt_nueva, {cat: {"id_catalogo": cat, "poblacion": 5}})
-    pobs = dict(db.execute(text("SELECT id_catalogo, poblacion FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :n"),
-                           {"n": nt_nueva}).all())
-    assert pobs[cat] == 5 and all(p == 0 for c, p in pobs.items() if c != cat)
+    assert all(pob == calculada.get(cat, 0) for cat, pob, _, _ in filas)
+    assert all(cu == (ref or 0) for _, _, cu, ref in filas)
 
 
 # ───────────────────── NT: pantalla, BD y Excel ─────────────────────
 def _medicamentos_qa(client, db, h, id_nt) -> list[dict]:
-    """La NT queda SOLO con 3 medicamentos de prueba (con decimales y valores grandes), agregados desde la API."""
+    """La NT queda SOLO con 3 medicamentos de prueba (con decimales y valores grandes), agregados desde la API.
+    La POBLACION viene de la Base de Medicamentos: aquí se fija directo en la BD y se recalculan los totales."""
+    from app.repositories.nota_items_repository import NotaItemsRepository
     db.execute(text("DELETE FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :n"), {"n": id_nt})
     casos = [("QA-MED-1", "C02CA01", 1, 30, 7, 51.8075),          # costo con decimales (PRAZOSINA)
              ("QA-MED-2", "A10BK03", 1, 30, 1000, 6000),          # antes desbordaba costo_anual (entero)
@@ -161,7 +156,10 @@ def _medicamentos_qa(client, db, h, id_nt) -> list[dict]:
             "VALUES (:c, :a, :c, :c, 'TABLETA', '1 MG', 'ORAL', :fd, :fm, :cu) RETURNING id"),
             {"c": cum, "a": atc, "fd": fd, "fm": fm, "cu": cu}).scalar()
         assert_estandar(client.post(f"/api/notas/{id_nt}/medicamentos", headers=h,
-                                    json={"id_catalogo": cat, "poblacion": pob, "costo_unitario": cu}), 200)
+                                    json={"id_catalogo": cat}), 200)   # costo: el del catálogo
+        db.execute(text("UPDATE nt_cv_medicamentos_nt SET poblacion = :p WHERE id_nota_tecnica = :n AND id_catalogo = :c"),
+                   {"p": pob, "n": id_nt, "c": cat})
+    NotaItemsRepository(db).recalcular_totales(id_nt)
     return casos
 
 
@@ -184,14 +182,15 @@ def test_nt_con_decimales_y_valores_grandes_calcula_sin_desborde(client, db, h_a
                       {"i": nt_nueva}).scalar() == esperado
 
 
-def test_editar_nt_guarda_costo_unitario_con_decimales(client, db, h_admin, nt_nueva):  # noqa: F811
+def test_guardar_nt_no_cambia_poblacion_ni_costo_de_medicamentos(client, db, h_admin, nt_nueva):  # noqa: F811
     _medicamentos_qa(client, db, h_admin, nt_nueva)
     meds = assert_estandar(client.get(f"/api/notas/{nt_nueva}/medicamentos", headers=h_admin), 200)["data"]["items"]
-    m = next(x for x in meds if x["codigo_cum"] == "QA-MED-3")
+    m = next(x for x in meds if x["codigo_cum"] == "QA-MED-1")
     assert_estandar(client.post(f"/api/notas/{nt_nueva}/guardar", headers=h_admin, json={
         "medicamentos": [{"id": m["id"], "poblacion": 3, "costo_unitario": 12.3456}]}), 200)
+    # Población (Base de Medicamentos) y costo unitario con decimales (catálogo): no se editan a mano
     assert tuple(db.execute(text("SELECT poblacion, costo_unitario FROM nt_cv_medicamentos_nt WHERE id = :i"),
-                            {"i": m["id"]}).one()) == (3, Decimal("12.3456"))
+                            {"i": m["id"]}).one()) == (7, Decimal("51.8075"))
 
 
 def test_excel_tiene_las_14_columnas_y_los_mismos_totales_que_la_pantalla(client, db, h_admin, nt_nueva):  # noqa: F811

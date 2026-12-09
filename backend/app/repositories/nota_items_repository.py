@@ -129,12 +129,6 @@ class NotaItemsRepository:
             RETURNING id
         """), {"id": id_nt, "cat": id_cat, "pob": pob, "cu": cu, "fm": fm}).scalar())
 
-    def actualizar_medicamento(self, id_nt: int, id_item: int, pob: int, cu: float) -> None:
-        self.db.execute(text("""
-            UPDATE nt_cv_medicamentos_nt SET poblacion = :pob, costo_unitario = :cu
-            WHERE id = :it AND id_nota_tecnica = :id
-        """), {"pob": pob, "cu": cu, "it": id_item, "id": id_nt})
-
     def eliminar_medicamento(self, id_nt: int, id_item: int) -> int:
         return self.db.execute(text(
             "DELETE FROM nt_cv_medicamentos_nt WHERE id = :it AND id_nota_tecnica = :id"),

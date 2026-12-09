@@ -96,7 +96,6 @@ def generar(body: GenerarIn, claims: dict = Depends(get_current_claims), db: Ses
     data = NotaTecnicaService(db).generar(
         body.filtros.model_dump(), body.periodo_meses, int(claims["sub"]),
         servicios_edit=[s.model_dump() for s in body.servicios],
-        medicamentos_edit=[m.model_dump() for m in body.medicamentos],
         modalidad_pago=body.modalidad_pago)
     return ok(data, f"Nota técnica {data['codigo_nt']} generada.")
 
@@ -106,3 +105,13 @@ def actualizar(id_nt: int, body: ActualizarIn,
                claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):
     data = NotaTecnicaService(db).actualizar(id_nt, int(claims["sub"]), body.confirmar)
     return ok(data, "Actualización de población procesada.")
+
+
+@router.post("/{id_nt}/medicamentos/recalcular-poblacion", dependencies=[Depends(require_permiso("nt_cv", "editar"))])
+def recalcular_poblacion_medicamentos(id_nt: int, claims: dict = Depends(get_current_claims),
+                                      db: Session = Depends(get_db)):
+    """Botón «Recalcular población y costo de medicamentos» (Editar NT, solo ① Proyección): vuelve a
+    contar los registros de la Base de Medicamentos, toma el costo unitario del catálogo y recalcula
+    costos y totales."""
+    data = NotaTecnicaService(db).recalcular_poblacion_medicamentos(id_nt, int(claims["sub"]))
+    return ok(data, "Población y costo de medicamentos recalculados.")

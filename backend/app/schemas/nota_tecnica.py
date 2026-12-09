@@ -24,19 +24,14 @@ class ServicioEdit(BaseModel):
     tarifa: int | None = None
 
 
-class MedicamentoEdit(BaseModel):
-    id_catalogo: int
-    poblacion: int | None = None
-    costo_unitario: float | None = None      # con decimales, como la plantilla V2
-
-
 class GenerarIn(BaseModel):
     filtros: FiltrosPoblacion
     periodo_meses: int = 12
     modalidad_pago: str | None = None
     # Valores ajustados por el usuario en el formulario (opcionales)
     servicios: list[ServicioEdit] = []
-    medicamentos: list[MedicamentoEdit] = []
+    # Sin «medicamentos»: la población (Base de Medicamentos) y el costo unitario (catálogo) no se
+    # reciben del navegador; si llegan, se ignoran
 
 
 class ActualizarIn(BaseModel):

@@ -34,6 +34,7 @@ V2.xlsx») sí se versiona, en su copia LIMPIA (sin pacientes): ver `scripts/lim
 | `test_ciclo_nt.py` | Nueva NT → Concertación (tarifa CUPS, ajustes, devolver, contrato con fechas, userAsignado) → Evaluación |
 | `test_evaluacion_excel.py` | Evaluación NT con RIPS, cierre y finalización, NT Evaluadas, Seguimiento, Excel por plantilla |
 | `test_carga_medicamentos.py` | Carga de la Base de Medicamentos: plantilla de 20 columnas, CODIGO CUMS y CODIGO ATC obligatorios sin formato (se normalizan), cruces con los catálogos como advertencias que no bloquean, duplicados |
+| `test_poblacion_medicamentos.py` | POBLACION de medicamentos de la NT desde la Base de Medicamentos: conteo por CUMS para código, departamento, municipio y modalidad (sin mayúsculas, tildes ni espacios), CUMS fuera del catálogo o repetidos, «Recalcular» solo en Proyección (congelada al enviar o concertar), no editable a mano, pantalla = Excel |
 | `test_medicamentos_v2.py` | Medicamentos como la Plantilla 2027 V2: fórmulas iguales a Excel (3 medicamentos reales), decimales, catálogo de la plantilla (script 41), NT y Excel con los mismos totales que la pantalla |
 
 ## Fallos conocidos (`XFAIL`)

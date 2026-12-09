@@ -305,24 +305,26 @@ def test_guardar_nt_aplica_pendientes_recalcula_y_audita(client, db, h_admin, nt
         db.execute(text("INSERT INTO nt_cv_medicamentos_nt (id_nota_tecnica, id_catalogo, poblacion, costo_unitario) "
                         "VALUES (:n, :c, 3, 100)"), {"n": nt_nueva, "c": cat})
     meds = assert_estandar(client.get(f"/api/notas/{nt_nueva}/medicamentos", headers=h_admin), 200)["data"]["items"]
-    assert len(meds) >= 2
+    meds = [m for m in meds if m["codigo_cum"].startswith("QA-CUM-")]   # los 2 de prueba (población 3)
+    assert len(meds) == 2
     cuerpo = {"eliminar_servicios": [svc[0]["id"]], "eliminar_medicamentos": [meds[0]["id"]],
+              # población y costo de medicamentos enviados desde el navegador: se ignoran
               "medicamentos": [{"id": meds[1]["id"], "poblacion": 7, "costo_unitario": 1234}]}
     d = assert_estandar(_guardar(client, h_admin, nt_nueva, **cuerpo), 200)["data"]
-    assert (d["servicios_eliminados"], d["medicamentos_eliminados"], d["medicamentos_editados"]) == (1, 1, 1)
+    assert (d["servicios_eliminados"], d["medicamentos_eliminados"]) == (1, 1)
     # Persistido y acotado a la NT
     assert db.execute(text("SELECT COUNT(*) FROM nt_cv_servicios_nt WHERE id = :i"), {"i": svc[0]["id"]}).scalar() == 0
     assert db.execute(text("SELECT COUNT(*) FROM nt_cv_medicamentos_nt WHERE id = :i"),
                       {"i": meds[0]["id"]}).scalar() == 0
     assert tuple(db.execute(text("SELECT poblacion, costo_unitario FROM nt_cv_medicamentos_nt WHERE id = :i"),
-                            {"i": meds[1]["id"]}).one()) == (7, 1234)
-    # Medicamentos recalculados como la V2: costo del PERÍODO de la fila editada = 30 × 7 × 12 × 1.234
+                            {"i": meds[1]["id"]}).one()) == (3, 100)   # población y costo no se editan a mano
+    # Medicamentos recalculados como la V2: costo del PERÍODO de la fila = 30 × 3 × 12 × 100
     # (frec. mensual por defecto 30) y el total = Σ de los medicamentos de la NT (incluidos los que Nueva NT
     # tomó del catálogo, si está cargado), redondeado una sola vez
     meds_nt = db.execute(text("SELECT id, poblacion, frec_mensual_cache, costo_unitario FROM nt_cv_medicamentos_nt "
                               "WHERE id_nota_tecnica = :n AND NOT excluido_concertacion"), {"n": nt_nueva}).all()
     costos = {i: calcular_medicamento(pob, fm, cu, 12)["costo_periodo"] for i, pob, fm, cu in meds_nt}
-    assert costos[meds[1]["id"]] == 30 * 7 * 12 * 1234
+    assert costos[meds[1]["id"]] == 30 * 3 * 12 * 100
     assert d["valor_total_medicamentos"] == total_medicamentos(costos.values())
     # Recalculado: el valor de servicios guardado = Σ de su columna «Valor total»
     s, m = _valor_nt(db, nt_nueva)

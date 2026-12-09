@@ -15,7 +15,8 @@ import CampoLectura from '../../components/CampoLectura';
 // Cálculo ÚNICO de servicios (fórmulas de la plantilla NT_RCV)
 import { calcularServicio, calcularMedicamento, totalMedicamentos } from '../../utils/calculoServicio';
 // Columnas de medicamentos (las 14 de la Plantilla 2027 V2), las mismas de Editar NT y Concertación
-import { EncabezadosMedicamentos, CeldasMedicamento, ANCHO_TABLA_MEDICAMENTOS } from '../../components/notas/TablaMedicamentosNT';
+import { EncabezadosMedicamentos, CeldasMedicamento, ANCHO_TABLA_MEDICAMENTOS,
+         AvisosMedicamentos } from '../../components/notas/TablaMedicamentosNT';
 import { OPCIONES_REGIMEN, regimenSelect } from '../../utils/regimen';
 // Zona de la población: RURAL (R1, R2) / URBANA (U1, U2)
 import { OPCIONES_ZONA_POBLACION, AYUDA_ZONA, ZONA_TODAS, zonaDeNT, zonaPrestadorSelect } from '../../utils/zona';
@@ -89,7 +90,8 @@ export default function FormNota() {
   const [zona, setZona] = useState(ZONA_TODAS);
   const [pob, setPob] = useState(null);               // totales/geo/tipo/sexo/curso_vida/estadios
   const [svcRows, setSvcRows] = useState([]);          // servicios editables
-  const [medRows, setMedRows] = useState([]);          // medicamentos editables
+  const [medRows, setMedRows] = useState([]);          // medicamentos (costo unitario editable)
+  const [avisosMed, setAvisosMed] = useState([]);      // avisos del cálculo de población de medicamentos
   const [pobSus, setPobSus] = useState([]);
   const [pobObj, setPobObj] = useState([]);
   const [generado, setGenerado] = useState(false);
@@ -114,20 +116,17 @@ export default function FormNota() {
   const onTotalMedicamentosEd = useCallback((t, c) => { setMedTotalEd(t); if (c) setCntMed(c); }, []);
 
   // ── Ajustes PENDIENTES de Editar NT (se persisten juntos con «Guardar») ──
-  //   svc / med: ids marcados para eliminar · medCambios: { id: { poblacion, costo_unitario } }
+  //   svc / med: ids marcados para eliminar (población y costo unitario de medicamentos no se editan:
+  //   vienen de la Base de Medicamentos y del catálogo)
   //   svcRest / medRest (Concertación): filas YA excluidas que se marcan para volver a incluir
   //   En Concertación svc / med son EXCLUSIONES locales (no tocan la versión de Proyección).
-  const PEND_VACIO = { svc: [], med: [], medCambios: {}, svcRest: [], medRest: [] };
+  const PEND_VACIO = { svc: [], med: [], svcRest: [], medRest: [] };
   const [pend, setPend] = useState(PEND_VACIO);
   const [recarga, setRecarga] = useState(0);   // al cambiar, las tablas vuelven a leer de la BD
-  const nPendientes = pend.svc.length + pend.med.length + Object.keys(pend.medCambios).length
-    + pend.svcRest.length + pend.medRest.length;
+  const nPendientes = pend.svc.length + pend.med.length + pend.svcRest.length + pend.medRest.length;
   const hayPendientes = nPendientes > 0;
   const marcar = useCallback((tipo, id, si) => setPend(p => ({
     ...p, [tipo]: si ? [...new Set([...p[tipo], id])] : p[tipo].filter(x => x !== id),
-  })), []);
-  const onCambioMed = useCallback((id, campo, valor) => setPend(p => ({
-    ...p, medCambios: { ...p.medCambios, [id]: { ...p.medCambios[id], [campo]: Math.max(0, Number(valor) || 0) } },
   })), []);
   // Conteos de población en vivo (de la pestaña Susceptible) para el Resumen NT
   const onConteosSus = useCallback((c) => {
@@ -210,14 +209,11 @@ export default function FormNota() {
       if (!ok) return;
       if (!(await onGuardarAjustes({ silencioso: true }))) return;   // si no se guardó, no se descarga
     }
-    // Editar NT (① Proyección): lo mismo con los servicios / medicamentos marcados para eliminar y los
-    // cambios de medicamentos, que solo se aplican con «Guardar»
+    // Editar NT (① Proyección): lo mismo con los servicios / medicamentos marcados para eliminar, que
+    // solo se aplican con «Guardar»
     if (modo === 'editar' && hayPendientes) {
-      const nElim = pend.svc.length + pend.med.length, nMed = Object.keys(pend.medCambios).length;
-      const cambios = [
-        nElim ? `${nElim} eliminación(es)` : '',
-        nMed ? `${nMed} medicamento(s) modificado(s)` : '',
-      ].filter(Boolean).join(' · ');
+      const nElim = pend.svc.length + pend.med.length;
+      const cambios = nElim ? `${nElim} eliminación(es)` : '';
       const ok = window.confirm(`Hay cambios de la NT sin guardar: ${cambios}.\n\n`
         + 'El Excel se genera con la versión GUARDADA (sin los servicios eliminados y con los totales '
         + 'recalculados).\n\n¿Guardar la NT y descargar?');
@@ -319,14 +315,15 @@ export default function FormNota() {
         pob: Number(d.pob_por_servicio?.[s.id] ?? d.totales?.objeto ?? 0),
         tarifa: Number(s.tarifa_referencia) || 0,
       })));
-      // Medicamentos: población 0 por defecto, como la Plantilla 2027 V2 (se llena a mano);
-      // costo unitario de referencia
+      // Medicamentos: POBLACION = registros de la Base de Medicamentos con su CUMS para el prestador,
+      // departamento, municipio y modalidad (0 si no aparece); costo unitario de referencia
+      setAvisosMed(d.advertencias_medicamentos || []);
       setMedRows((d.medicamentos || []).map(m => ({
         id: m.id, codigo_cum: m.codigo_cum, codigo_atc: m.codigo_atc, nombre: m.nombre,
         principio_activo: m.principio_activo, forma_farmaceutica: m.forma_farmaceutica,
         concentracion: m.concentracion, via_administracion: m.via_administracion,
         frec_diaria: Number(m.frec_diaria) || 0, frec_mensual: Number(m.frec_mensual) || 0,
-        pob: 0, costo_unitario: Number(m.costo_unitario_referencia) || 0,
+        pob: Number(d.pob_por_medicamento?.[m.id] ?? 0), costo_unitario: Number(m.costo_unitario_referencia) || 0,
       })));
       setPobSus(d.pob_susceptible || []);
       setPobObj(d.pob_objeto || []);
@@ -336,6 +333,8 @@ export default function FormNota() {
         `• Población total:        ${num(d.totales?.total)}\n` +
         `• Población susceptible:  ${num(d.totales?.susceptible)}\n` +
         `• Población objeto:       ${num(d.totales?.objeto)}\n\n` +
+        ((d.advertencias_medicamentos || []).length
+          ? `⚠️ ${d.advertencias_medicamentos.join('\n⚠️ ')}\n\n` : '') +
         `Revise los datos y haga clic en "Guardar Nota Técnica" para crearla.`);
     } catch (e) { setMsg(e.response?.data?.message || e.message); }
     finally { setProc(false); }
@@ -357,8 +356,8 @@ export default function FormNota() {
         filtros: { ...filtros, regimen, zona, modalidad_pago: modalidad },
         periodo_meses: Number(periodo), modalidad_pago: modalidad,
         servicios: svcRows.map(s => ({ id_catalogo: s.id, poblacion: Math.round(s.pob), tarifa: Math.round(s.tarifa) })),
-        // Costo unitario con decimales, como la plantilla V2
-        medicamentos: medRows.map(m => ({ id_catalogo: m.id, poblacion: Math.round(m.pob), costo_unitario: Number(m.costo_unitario) || 0 })),
+        // Medicamentos: no se envían; el backend calcula la población (Base de Medicamentos) y toma el
+        // costo unitario del catálogo al guardar
       };
       const r = await generarNota(payload);
       if (!r.success) { setMsg(r.message); return; }
@@ -393,7 +392,12 @@ export default function FormNota() {
       if (!window.confirm(`Se encontraron ${chk.data.nuevos} registros nuevos (actuales: ${chk.data.total_anterior}).\n¿Agregarlos a la NT?`)) return;
       const ap = await actualizarNota(id, true);
       if (ap.success) {
-        window.alert(`✅ ${ap.data.resumen}`);
+        // + población (Base de Medicamentos) y costo unitario (catálogo) de medicamentos recalculados, y avisos
+        const avisos = ap.data.advertencias_medicamentos || [];
+        window.alert(`✅ ${ap.data.resumen}`
+          + (ap.data.medicamentos ? '\nMedicamentos: población y costo unitario recalculados (base de medicamentos y catálogo) '
+            + `(${ap.data.medicamentos.actualizados} actualizados, ${ap.data.medicamentos.agregados} agregados).` : '')
+          + (avisos.length ? `\n\n⚠️ ${avisos.join('\n⚠️ ')}` : ''));
         detalleNota(id).then(r => r.success && setNt(r.data));
         setRecarga(n => n + 1);   // las tablas muestran la población actualizada (los pendientes se conservan)
       }
@@ -465,16 +469,13 @@ export default function FormNota() {
 
   // ───────────────────── Guardar (Editar NT, ① Proyección) ─────────────────────
   // Persiste TODOS los ajustes pendientes de la vista en una sola transacción del backend (eliminar
-  // servicios / medicamentos, población y costo unitario de medicamentos), que además recalcula los
-  // costos (Resumen NT) y registra la auditoría. Devuelve true si se guardó.
+  // servicios / medicamentos), que además recalcula los costos (Resumen NT) y registra la auditoría.
+  // Devuelve true si se guardó.
   // silencioso: sin el mensaje de confirmación (lo usa la descarga del Excel).
   async function onGuardarNT({ silencioso = false } = {}) {
     setProc(true); setMsg('');
     try {
-      const r = await guardarNT(id, {
-        eliminar_servicios: pend.svc, eliminar_medicamentos: pend.med,
-        medicamentos: Object.entries(pend.medCambios).map(([mid, c]) => ({ id: Number(mid), ...c })),
-      });
+      const r = await guardarNT(id, { eliminar_servicios: pend.svc, eliminar_medicamentos: pend.med });
       if (!r.success) { setMsg(r.message); return false; }
       setPend(PEND_VACIO); setSvcTotalEd(null); setMedTotalEd(null);
       setResumenEd({ valor_total_servicios: r.data.valor_total_servicios,
@@ -483,7 +484,7 @@ export default function FormNota() {
       const d = r.data;
       if (!silencioso) {
         window.alert(`✅ ${r.message}\nServicios eliminados: ${d.servicios_eliminados} · Medicamentos eliminados: `
-          + `${d.medicamentos_eliminados} · Medicamentos actualizados: ${d.medicamentos_editados}\n`
+          + `${d.medicamentos_eliminados}\n`
           + `Valor NT: ${cop(d.valor_total)}`);
       }
       return true;
@@ -543,11 +544,8 @@ export default function FormNota() {
     !fMed || (`${m.codigo_cum}${m.codigo_atc || ''}${m.nombre}${m.principio_activo}`).toLowerCase().includes(fMed.toLowerCase())
   ), [medRows, fMed]);
 
-  // Helpers de edición de filas
-  // (Se quitó setSvc: en Nueva NT la Tarifa de servicios ya no se edita; era su único uso)
-  const setMed = useCallback((i, campo, val) => setMedRows(rs => {
-    const c = [...rs]; c[i] = { ...c[i], [campo]: Math.max(0, Number(val) || 0) }; return c;
-  }), []);
+  // (Se quitaron setSvc y setMed: en Nueva NT ni la tarifa de servicios ni la población / costo
+  //  unitario de medicamentos se editan)
 
   // ═══ MODO ÚNICO de la pantalla (una sola vista para crear, editar, revisar y ver la NT) ═══
   //   · 'nueva'        → /notas/nueva
@@ -912,12 +910,12 @@ export default function FormNota() {
                                 restaurar={pend.svcRest} onRestaurarExcluido={(i, si) => marcar('svcRest', i, si)} />
             </div>
             <div style={{ display: tab === 'med' ? 'block' : 'none' }}>
-              {/* Medicamentos: se editan solo en ① Proyección; en Concertación quedan en solo lectura */}
-              {/* Proyección: editar / eliminar · Concertación: solo excluir / restaurar (locales a Concertación) */}
+              {/* Medicamentos: valores de solo lectura en todos los módulos (población de la base, costo del catálogo) */}
+              {/* Proyección: agregar / eliminar / recalcular · Concertación: solo excluir / restaurar (locales a Concertación) */}
               <TablaMedicamentosNT key={`med-${recarga}`} idNt={nt.id} editable={ntEditable}
                                    enConcertacion={enConcertacion} periodo={enConcertacion ? mesesCalc : undefined}
                                    onResumen={onResumenEd} onTotalMedicamentos={onTotalMedicamentosEd}
-                                   eliminados={pend.med} cambios={pend.medCambios} onCambio={onCambioMed}
+                                   eliminados={pend.med}
                                    onEliminar={i => marcar('med', i, true)} onRestaurar={i => marcar('med', i, false)}
                                    restaurar={pend.medRest} onRestaurarExcluido={(i, si) => marcar('medRest', i, si)} />
             </div>
@@ -963,6 +961,7 @@ export default function FormNota() {
                 {/* Total de filas mostradas (con la búsqueda aplicada) */}
                 <TotalFilas total={medVis.length} />
               </div>
+              <AvisosMedicamentos avisos={avisosMed} />
               {/* Alto FIJO (tabla-scroll, el mismo en todas las tablas): mismo alto que la pestaña de servicios */}
               <div className="tbl-scroll tabla-scroll">
                 <table className="table table-bordered s-tbl" style={{ minWidth: ANCHO_TABLA_MEDICAMENTOS }}>
@@ -971,11 +970,9 @@ export default function FormNota() {
                     {medVis.map(m => {
                       const c = medCalc[m._i] || {};
                       return (<tr key={m.id}>
-                        {/* Las 14 columnas de la plantilla (mismas celdas que Editar NT y Concertación) */}
-                        <CeldasMedicamento m={m} c={c}
-                          inputPoblacion={<input type="number" min={0} value={m.pob} onChange={e => setMed(m._i, 'pob', e.target.value)} />}
-                          inputCosto={<input type="number" min={0} step="any" value={m.costo_unitario}
-                                             onChange={e => setMed(m._i, 'costo_unitario', e.target.value)} />} />
+                        {/* Las 14 columnas de la plantilla (mismas celdas que Editar NT y Concertación), de
+                            solo lectura: población de la Base de Medicamentos y costo unitario del catálogo */}
+                        <CeldasMedicamento m={{ ...m, poblacion: m.pob }} c={c} />
                       </tr>);
                     })}
                   </tbody>

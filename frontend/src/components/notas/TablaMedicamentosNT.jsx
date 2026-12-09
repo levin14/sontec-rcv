@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import { listarMedicamentosNT, agregarMedicamentoNT, catalogoMedicamentos } from '../../api/notas';
+import { listarMedicamentosNT, agregarMedicamentoNT, catalogoMedicamentos,
+         recalcularPoblacionMedicamentosNT } from '../../api/notas';
 // Cálculo ÚNICO de medicamentos (fórmulas de la Plantilla 2027 V2, hoja NT_RCV)
 import { calcularMedicamento, totalMedicamentos as sumarMedicamentos } from '../../utils/calculoServicio';
 // Botón de la fila (Eliminar / Excluir en Concertación / Restaurar / Deshacer), el mismo de servicios
@@ -8,18 +9,26 @@ import { AccionFila } from './TablaServiciosNT';
 const cop = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
 // Costo unitario: en pesos, con sus decimales si los tiene (la plantilla trae p. ej. $51,8075)
 const copDec = (n) => '$' + (Number(n) || 0).toLocaleString('es-CO', { maximumFractionDigits: 4 });
-// Frecuencias, población y totales de unidades (pueden traer decimales)
+// Frecuencias y totales de unidades (pueden traer decimales)
 const num = (n) => (Number(n) || 0).toLocaleString('es-CO', { maximumFractionDigits: 4 });
+// Población: entero con separador de miles (p. ej. 1.250)
+const entero = (n) => Math.round(Number(n) || 0).toLocaleString('es-CO');
 const chico = { fontSize: '.67rem' };
+
+/** Ayuda de la columna Población: se calcula desde la Base de Medicamentos cargada (no se edita a mano). */
+export const AYUDA_POBLACION_MED = 'Registros de la base de medicamentos con este CUMS para el prestador, '
+  + 'departamento, municipio y modalidad de la NT';
+/** Ayuda de la columna Costo unitario: el del catálogo (Modificar Tecnologías), no se edita en la NT. */
+export const AYUDA_COSTO_MED = 'Costo unitario del catálogo de medicamentos (Modificar Tecnologías)';
 
 /** Columnas de la tabla de medicamentos: las 14 del bloque de medicamentos de la Plantilla 2027 V2
  *  (hoja NT_RCV, fila 594), en su orden: [título, fórmula (tooltip)]. */
 export const COLUMNAS_MEDICAMENTOS = [
   ['Código CUMS'], ['Código ATC'], ['Principio activo'], ['Forma farmacéutica'], ['Concentración'],
-  ['Vías de administración'], ['Frecuencia diaria'], ['Frecuencia mensual'], ['Población'],
+  ['Vías de administración'], ['Frecuencia diaria'], ['Frecuencia mensual'], ['Población', AYUDA_POBLACION_MED],
   ['Total medicamentos mensual', 'J = Frecuencia mensual × Población'],
   ['Total medicamentos anual', 'K = Total mensual × meses del período del contrato'],
-  ['Costo unitario', 'L · costo por unidad'],
+  ['Costo unitario', `L · ${AYUDA_COSTO_MED}`],
   ['Costo mensual', 'M = Total mensual × Costo unitario'],
   ['Costo anual', 'N = Total anual × Costo unitario (suma al valor de la NT)'],
 ];
@@ -29,12 +38,26 @@ export const ANCHO_TABLA_MEDICAMENTOS = 1560;
 /** Encabezados de la tabla de medicamentos. Los comparte Nueva NT (FormNota) para que las tablas se
  *  vean igual en todas las pantallas. */
 export function EncabezadosMedicamentos() {
-  return (<>{COLUMNAS_MEDICAMENTOS.map(([t, f]) => <th key={t} title={f}>{t}</th>)}</>);
+  return (<>{COLUMNAS_MEDICAMENTOS.map(([t, f]) => (
+    <th key={t} title={f}>{t}
+      {t === 'Población' && <i className="fas fa-circle-info ms-1 text-muted" style={{ fontSize: '.65rem' }}></i>}
+    </th>))}</>);
+}
+
+/** Avisos del cálculo de la población de medicamentos (CUMS de la base fuera del catálogo, CUMS
+ *  repetidos en el catálogo). Lo usan Nueva NT y Editar NT. */
+export function AvisosMedicamentos({ avisos }) {
+  if (!avisos?.length) return null;
+  return (
+    <div className="alert alert-warning py-1 px-2 mb-2" style={{ fontSize: '.76rem' }}>
+      {avisos.map((a, i) => <div key={i}><i className="fas fa-triangle-exclamation me-1"></i>{a}</div>)}
+    </div>);
 }
 
 /** Las 14 celdas de un medicamento en el orden de la plantilla. c: resultado de calcularMedicamento.
- *  inputPoblacion / inputCosto: campos editables que reemplazan el valor (Nueva NT y Editar NT). */
-export function CeldasMedicamento({ m, c, inputPoblacion, inputCosto }) {
+ *  Todas son de solo lectura, en todos los módulos: POBLACION viene de la Base de Medicamentos y COSTO
+ *  UNITARIO del catálogo (ambos los guarda el backend al crear o recalcular la NT). */
+export function CeldasMedicamento({ m, c }) {
   return (<>
     <td><code style={chico}>{m.codigo_cum}</code></td>
     <td style={chico}>{m.codigo_atc || '—'}</td>
@@ -44,10 +67,10 @@ export function CeldasMedicamento({ m, c, inputPoblacion, inputCosto }) {
     <td style={chico}>{m.via_administracion || '—'}</td>
     <td className="text-center">{num(m.frec_diaria)}</td>
     <td className="text-center">{num(m.frec_mensual)}</td>
-    <td>{inputPoblacion ?? num(m.poblacion)}</td>
+    <td className="text-end tabular" title={AYUDA_POBLACION_MED}>{entero(m.poblacion)}</td>
     <td className="text-center">{num(c.total_mensual)}</td>
     <td className="text-center">{num(c.total_periodo)}</td>
-    <td className="tabular">{inputCosto ?? copDec(m.costo_unitario)}</td>
+    <td className="text-end tabular" title={AYUDA_COSTO_MED}>{copDec(m.costo_unitario)}</td>
     <td className="tabular">{cop(c.costo_mensual)}</td>
     <td style={{ fontWeight: 600, color: c.costo_periodo > 0 ? '#0d3b6e' : '#6c757d' }}>{cop(c.costo_periodo)}</td>
   </>);
@@ -55,22 +78,23 @@ export function CeldasMedicamento({ m, c, inputPoblacion, inputCosto }) {
 
 /**
  * Tabla "Medicamentos" de una NT (modo edición).
- * Agregar desde catálogo (se guarda al instante, con su modal). Editar población / costo unitario y
- * eliminar quedan PENDIENTES (la fila cambiada se resalta y la eliminada se tacha, con «Deshacer»)
- * y se guardan todos juntos con el botón «Guardar» de la NT (Editar NT, ① Proyección).
+ * Agregar desde catálogo (se guarda al instante, con su modal). Eliminar queda PENDIENTE (la fila se
+ * tacha, con «Deshacer») y se guarda con el botón «Guardar» de la NT (Editar NT, ① Proyección).
+ * POBLACION y COSTO UNITARIO no se editan: vienen de la Base de Medicamentos y del catálogo;
+ * «Recalcular población y costo de medicamentos» los vuelve a tomar (solo en ① Proyección: enviada o
+ * concertada la NT queda congelada).
  *
- * eliminados: ids marcados para eliminar · cambios: { id: { poblacion, costo_unitario } }
- * onEliminar(id) / onRestaurar(id) / onCambio(id, campo, valor): los maneja la NT (FormNota)
- * onTotalMedicamentos(total): Σ costo del PERÍODO con los cambios pendientes (sin los eliminados), como
- *   el =SUM(N…) de la V2
+ * eliminados: ids marcados para eliminar
+ * onEliminar(id) / onRestaurar(id): los maneja la NT (FormNota)
+ * onTotalMedicamentos(total): Σ costo del PERÍODO sin los eliminados / excluidos, como el =SUM(N…) de la V2
  * periodo: meses con que se calcula (en Concertación, el que se simula con «Calcular»); si no se
  *   indica, el período guardado de la NT (lo envía el backend)
  * enConcertacion: solo se pueden EXCLUIR / RESTAURAR filas (sin «Agregar» ni edición de valores);
  *   la exclusión es local a Concertación y se aplica al «Guardar ajustes».
  * restaurar / onRestaurarExcluido(id, si): filas ya excluidas en Concertación que se vuelven a incluir.
  */
-export default function TablaMedicamentosNT({ idNt, editable = true, onResumen, eliminados = [], cambios = {},
-                                              onEliminar, onRestaurar, onCambio, onTotalMedicamentos,
+export default function TablaMedicamentosNT({ idNt, editable = true, onResumen, eliminados = [],
+                                              onEliminar, onRestaurar, onTotalMedicamentos,
                                               enConcertacion = false, restaurar = [], onRestaurarExcluido,
                                               periodo }) {
   const [items, setItems] = useState([]);
@@ -80,6 +104,8 @@ export default function TablaMedicamentosNT({ idNt, editable = true, onResumen, 
   const [modal, setModal] = useState(false);
   const [listo, setListo] = useState(false);   // ya se leyó la tabla al menos una vez
   const [periodoNt, setPeriodoNt] = useState(12);   // período guardado de la NT (lo envía el backend)
+  const [recalculando, setRecalculando] = useState(false);
+  const [avisos, setAvisos] = useState([]);         // avisos del último «Recalcular»
 
   const cargar = useCallback(() => {
     setCargando(true); setError('');
@@ -96,13 +122,37 @@ export default function TablaMedicamentosNT({ idNt, editable = true, onResumen, 
   }, [idNt, onResumen]);
   useEffect(() => { cargar(); }, [cargar]);
 
-  // (Se quitaron guardarFila / borrar inmediatos: los cambios se guardan con «Guardar» de la NT)
-  // Filas con los cambios pendientes aplicados (lo que se ve y lo que suma al Resumen NT)
-  const filas = useMemo(() => items.map(m => ({ ...m, ...(cambios[m.id] || {}) })), [items, cambios]);
+  // (Se quitaron guardarFila / borrar inmediatos: eliminar se guarda con «Guardar» de la NT)
+  const filas = items;
   // Fuera de la versión vigente: excluida en Concertación (sin marca de restaurar) o pendiente de quitar
   const fuera = useCallback((m) => (m.excluido_concertacion && !restaurar.includes(m.id)) || eliminados.includes(m.id),
     [eliminados, restaurar]);
-  const editaValores = editable && !enConcertacion;   // población / costo unitario y «Agregar»: solo Proyección
+  const editaFilas = editable && !enConcertacion;   // «Agregar» y «Recalcular»: solo Proyección
+
+  // «Recalcular población y costo de medicamentos»: vuelve a contar los registros de la Base de
+  // Medicamentos para el prestador, departamento, municipio y modalidad de la NT, toma el costo unitario
+  // del catálogo y recalcula costos y totales (V2)
+  async function recalcularPoblacion() {
+    if (!window.confirm('Se volverán a calcular la población (Base de Medicamentos cargada: prestador, '
+      + 'departamento, municipio y modalidad de la NT) y el costo unitario (catálogo de medicamentos) '
+      + 'de los medicamentos.\n\n¿Desea continuar?')) return;
+    setRecalculando(true); setError('');
+    try {
+      const r = await recalcularPoblacionMedicamentosNT(idNt);
+      if (!r.success) { setError(r.message); return; }
+      const d = r.data;
+      setAvisos(d.advertencias || []);
+      onResumen?.({ valor_total_servicios: d.valor_total_servicios,
+                    valor_total_medicamentos: d.valor_total_medicamentos, valor_total: d.valor_total });
+      cargar();
+      window.alert(`✅ ${r.message}\n\n`
+        + `• Registros de la base para la NT: ${num(d.registros_base)}\n`
+        + `• Medicamentos con población: ${num(d.medicamentos_con_poblacion)}\n`
+        + `• Filas actualizadas: ${num(d.actualizados)} · agregadas: ${num(d.agregados)}`
+        + ((d.advertencias || []).length ? `\n\n⚠️ ${d.advertencias.join('\n⚠️ ')}` : ''));
+    } catch (e) { setError(e.response?.data?.message || e.message); }
+    finally { setRecalculando(false); }
+  }
   const periodoCalc = Number(periodo) || periodoNt;
   const calcular = useCallback((m) => calcularMedicamento({
     poblacion: m.poblacion, frecMensual: m.frec_mensual, costoUnitario: m.costo_unitario, periodo: periodoCalc,
@@ -126,15 +176,22 @@ export default function TablaMedicamentosNT({ idNt, editable = true, onResumen, 
         <input className="form-control form-control-sm" placeholder="🔍 CUM, ATC, principio activo…"
                style={{ maxWidth: 280 }} value={fQ} onChange={e => setFQ(e.target.value)} />
         <button className="btn btn-xs btn-outline-secondary" onClick={() => setFQ('')}>Limpiar</button>
-        {editaValores && (
+        {editaFilas && (
           <button className="btn btn-xs btn-outline-info" onClick={() => setModal(true)}>
             <i className="fas fa-plus me-1"></i>Agregar medicamento
+          </button>)}
+        {editaFilas && (
+          <button className="btn btn-xs btn-outline-primary" onClick={recalcularPoblacion} disabled={recalculando}
+                  title={`Población: ${AYUDA_POBLACION_MED}. ${AYUDA_COSTO_MED}.`}>
+            <i className={`fas fa-${recalculando ? 'spinner fa-spin' : 'calculator'} me-1`}></i>
+            Recalcular población y costo de medicamentos
           </button>)}
         <span className="ms-auto small text-muted">{vis.length} filas</span>
       </div>
 
       {error && <div className="alert alert-danger py-1 px-2" style={{ fontSize: '.76rem' }}>
         <i className="fas fa-circle-exclamation me-1"></i>{error}</div>}
+      <AvisosMedicamentos avisos={avisos} />
 
       {/* Alto FIJO (tabla-scroll, el mismo en todas las tablas) y scroll horizontal para las 14 columnas */}
       <div className="tbl-scroll tabla-scroll">
@@ -151,21 +208,14 @@ export default function TablaMedicamentosNT({ idNt, editable = true, onResumen, 
             {vis.map(m => {
               const c = calcular(m);
               const tachada = fuera(m);
-              const cambiada = !!cambios[m.id] && !tachada;
               return (
-                // Pendientes de «Guardar»: eliminada → tachada · cambiada → resaltada
-                <tr key={m.id} className={cambiada ? 'table-warning' : undefined}
+                // Pendiente de «Guardar»: eliminada → tachada
+                <tr key={m.id}
                     style={tachada ? { opacity: .45, textDecoration: 'line-through' } : undefined}
                     title={tachada ? 'Fuera de la NT: se elimina / excluye al guardar, o ya excluida en Concertación'
-                                   : cambiada ? 'Cambio pendiente de guardar' : undefined}>
-                  {/* Las 14 columnas de la plantilla; población y costo unitario editables solo en Proyección */}
-                  <CeldasMedicamento m={m} c={c}
-                    inputPoblacion={editaValores && !tachada
-                      ? <input type="number" min={0} value={m.poblacion}
-                               onChange={e => onCambio?.(m.id, 'poblacion', e.target.value)} /> : undefined}
-                    inputCosto={editaValores && !tachada
-                      ? <input type="number" min={0} step="any" value={m.costo_unitario}
-                               onChange={e => onCambio?.(m.id, 'costo_unitario', e.target.value)} /> : undefined} />
+                                   : undefined}>
+                  {/* Las 14 columnas de la plantilla, todas de solo lectura */}
+                  <CeldasMedicamento m={m} c={c} />
                   {editable && (
                     <td className="text-nowrap">
                       {/* Proyección: Eliminar (al «Guardar») · Concertación: Excluir / Restaurar (al
@@ -189,8 +239,6 @@ export default function TablaMedicamentosNT({ idNt, editable = true, onResumen, 
 function ModalAgregarMedicamento({ idNt, onCerrar, onAgregado }) {
   const [cat, setCat] = useState([]);
   const [sel, setSel] = useState('');
-  const [pob, setPob] = useState(0);
-  const [cu, setCu] = useState('');
   const [q, setQ] = useState('');
   const [guardando, setGuardando] = useState(false);
 
@@ -199,16 +247,13 @@ function ModalAgregarMedicamento({ idNt, onCerrar, onAgregado }) {
   }, [q]);
 
   const elegido = cat.find(c => String(c.id) === String(sel));
-  useEffect(() => { if (elegido) setCu(elegido.costo_unitario_referencia ?? 0); }, [sel]); // eslint-disable-line
 
   async function agregar() {
     if (!sel) return;
     setGuardando(true);
     try {
-      const r = await agregarMedicamentoNT(idNt, {
-        id_catalogo: Number(sel), poblacion: Math.round(pob || 0),
-        costo_unitario: cu === '' ? undefined : Math.max(0, Number(cu) || 0),   // con decimales, como la plantilla
-      });
+      // Solo el medicamento: el backend calcula la población (Base de Medicamentos) y toma el costo del catálogo
+      const r = await agregarMedicamentoNT(idNt, { id_catalogo: Number(sel) });
       if (r.success) onAgregado(r.data);
     } finally { setGuardando(false); }
   }
@@ -235,13 +280,15 @@ function ModalAgregarMedicamento({ idNt, onCerrar, onAgregado }) {
           <div className="row g-2">
             <div className="col">
               <label className="form-label-xs">Población</label>
-              <input type="number" min={0} className="form-control form-control-sm"
-                     value={pob} onChange={e => setPob(e.target.value)} />
+              {/* Solo lectura: se calcula al agregar, desde la Base de Medicamentos */}
+              <div className="form-control form-control-sm bg-light text-muted" title={AYUDA_POBLACION_MED}>
+                Calculada desde la base de medicamentos</div>
             </div>
             <div className="col">
               <label className="form-label-xs">Costo unitario (COP)</label>
-              <input type="number" min={0} step="any" className="form-control form-control-sm"
-                     value={cu} onChange={e => setCu(e.target.value)} />
+              {/* Solo lectura: el del catálogo (Modificar Tecnologías) */}
+              <div className="form-control form-control-sm bg-light text-end tabular" title={AYUDA_COSTO_MED}>
+                {elegido ? copDec(elegido.costo_unitario_referencia) : '—'}</div>
             </div>
           </div>
         </div>

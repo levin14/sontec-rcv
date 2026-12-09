@@ -16,7 +16,7 @@ from app.core.responses import ErrorNegocio
 from app.repositories.poblacion_repository import PoblacionRepository, ESTADIO_MAP
 from app.repositories.nota_tecnica_repository import NotaTecnicaRepository
 from app.repositories.nota_items_repository import NotaItemsRepository
-from app.services import auditoria_service
+from app.services import auditoria_service, poblacion_medicamentos
 from app.services.zona import zona_de_nt
 
 GRUPOS = ["0-5", "6-11", "12-17", "18-26", "27-59", "60+"]
@@ -158,6 +158,14 @@ class NotaTecnicaService:
         # Datos del prestador (de 'prestadores' o derivados de la población)
         pss = self._datos_prestador(cod_efectivo)
         pob_objeto_cnt = self._contar_objeto(cod_efectivo)
+        # POBLACION de medicamentos: registros de la Base de Medicamentos por CUMS para el prestador,
+        # departamento, municipio y modalidad (misma modalidad por defecto con que se guarda la NT)
+        pob_med = poblacion_medicamentos.calcular(
+            self.db, cod_efectivo, pss.get("departamento"), pss.get("municipio"),
+            filtros.get("modalidad_pago") or "CAPITA")
+        extra_med = {"pob_por_medicamento": pob_med["por_catalogo"],
+                     "medicamentos_fuera_catalogo": pob_med["fuera_catalogo"],
+                     "advertencias_medicamentos": pob_med["advertencias"]}
 
         if not filas:
             # Sin población pendiente: estructura vacía como en el PHP
@@ -176,6 +184,7 @@ class NotaTecnicaService:
                 "servicios": self._catalogo_servicios_full(),
                 "medicamentos": self._catalogo_medicamentos_full(),
                 "pob_por_servicio": {}, "pob_susceptible": [], "pob_objeto": [],
+                **extra_med,
             }
 
         agg = self._agregados(filas)
@@ -197,7 +206,7 @@ class NotaTecnicaService:
             "sexo": {"femenino": agg["femenino"], "masculino": agg["masculino"]},
             "curso_vida": agg["curso_vida"], "estadios": agg["estadios"],
             "servicios": servicios, "medicamentos": self._catalogo_medicamentos_full(),
-            "pob_por_servicio": pob_por_servicio,
+            "pob_por_servicio": pob_por_servicio, **extra_med,
             "pob_susceptible": self._filas_vista(filas),
             "pob_objeto": self._filas_objeto(cod_efectivo),
         }
@@ -257,7 +266,6 @@ class NotaTecnicaService:
     # ───────────────────────── GENERAR (btnGenerar) ─────────────────────────
     def generar(self, filtros: dict, periodo_meses: int, id_usuario: int,
                 servicios_edit: list[dict] | None = None,
-                medicamentos_edit: list[dict] | None = None,
                 modalidad_pago: str | None = None) -> dict:
         cod = filtros.get("cod")
         if not cod and not filtros.get("id_carga"):
@@ -299,11 +307,12 @@ class NotaTecnicaService:
         self._insertar_curso_vida(id_nt, agg["curso_vida"])
         self._insertar_estadios(id_nt, agg["estadios"])
         self._insertar_snapshot(id_nt, id_prestador, filas)
-        # Mapas de valores editados en el formulario (población/tarifa por id de catálogo)
+        # Mapa de valores editados en el formulario (población/tarifa de servicios por id de catálogo).
+        # Medicamentos: no se reciben valores del navegador (población de la base, costo del catálogo)
         edit_svc = {int(e["id_catalogo"]): e for e in (servicios_edit or []) if e.get("id_catalogo")}
-        edit_med = {int(e["id_catalogo"]): e for e in (medicamentos_edit or []) if e.get("id_catalogo")}
         self._poblar_servicios(id_nt, filas, edit_svc)
-        self._poblar_medicamentos(id_nt, edit_med)
+        pob_med = poblacion_medicamentos.calcular_para_nt(self.db, id_nt)
+        self._poblar_medicamentos(id_nt, pob_med["por_catalogo"])
         self._recalcular_totales(id_nt)
 
         # «Guardar Nota Técnica»: la población usada queda ASIGNADA a esta NT (user_asignado =
@@ -316,6 +325,7 @@ class NotaTecnicaService:
         self.db.commit()
         return {"id": id_nt, "codigo_nt": codigo, "pob_susceptible": agg["total"],
                 "poblacion_asignada": asignados,
+                "advertencias_medicamentos": pob_med["advertencias"],
                 "femenino": agg["femenino"], "masculino": agg["masculino"]}
 
     def _reservar_poblacion(self, codigo_nt: str, filas: list[dict]) -> int:
@@ -378,6 +388,9 @@ class NotaTecnicaService:
         self._insertar_estadios(id_nt, agg["estadios"])
         self._actualizar_datos_basicos(id_nt, agg)
         self._repoblar_servicios(id_nt, filas_totales)
+        # Población de medicamentos desde la Base de Medicamentos (la NT sigue en ① Proyección)
+        pob_med = poblacion_medicamentos.calcular_para_nt(self.db, id_nt)
+        res_med = poblacion_medicamentos.aplicar_a_nt(self.db, id_nt, pob_med)
         self._recalcular_totales(id_nt)
 
         # Los registros agregados también quedan asignados a esta NT (igual que al guardarla)
@@ -387,11 +400,37 @@ class NotaTecnicaService:
         auditoria_service.registrar(self.db, id_usuario, "notas_tecnicas", id_nt, "ACTUALIZAR_POB",
                                     antes={"pob_susceptible": total_anterior},
                                     despues={"codigo_nt": nt["codigo_nt"], "registros_nuevos": len(nuevos),
-                                             "total_nuevo": total_nuevo, "poblacion_asignada": asignados})
+                                             "total_nuevo": total_nuevo, "poblacion_asignada": asignados,
+                                             "medicamentos": res_med})
         self.db.commit()
         return {"nuevos": len(nuevos), "total_anterior": total_anterior, "total_nuevo": total_nuevo,
+                "medicamentos": res_med, "advertencias_medicamentos": pob_med["advertencias"],
                 "resumen": f"La NT tenía {total_anterior} registros. Se agregaron {len(nuevos)} "
                            f"nuevos. Total actualizado: {total_nuevo}."}
+
+    # ─────────── RECALCULAR POBLACIÓN DE MEDICAMENTOS (Editar NT, ① Proyección) ───────────
+    def recalcular_poblacion_medicamentos(self, id_nt: int, id_usuario: int) -> dict:
+        """Botón «Recalcular población y costo de medicamentos»: vuelve a contar los registros de la Base
+        de Medicamentos para ESTA NT, guarda la POBLACION y el COSTO UNITARIO actual del catálogo y
+        recalcula costos y totales (fórmulas V2).
+        Solo en ① Proyección: enviada o concertada, la población queda congelada (la versión enviada
+        se conserva en snapshot_enviado y la de Concertación no cambia con una carga nueva)."""
+        nt = self.nts.por_id_detalle(id_nt)
+        if not nt:
+            raise ErrorNegocio(f"Nota técnica #{id_nt} no encontrada.", 404)
+        ciclo_nt.exigir_etapa(nt, ciclo_nt.PROYECCION, "recalcular la población y el costo de medicamentos")
+        pob_med = poblacion_medicamentos.calcular_para_nt(self.db, id_nt)
+        res = poblacion_medicamentos.aplicar_a_nt(self.db, id_nt, pob_med)
+        totales = NotaItemsRepository(self.db).recalcular_totales(id_nt)
+        auditoria_service.registrar(self.db, id_usuario, "notas_tecnicas", id_nt, "RECALCULAR_POB_MED",
+                                    despues={"codigo_nt": nt["codigo_nt"], **res,
+                                             "registros_base": pob_med["registros"],
+                                             "fuera_catalogo": len(pob_med["fuera_catalogo"])})
+        self.db.commit()
+        return {**res, **totales, "registros_base": pob_med["registros"],
+                "medicamentos_con_poblacion": len(pob_med["por_catalogo"]),
+                "fuera_catalogo": pob_med["fuera_catalogo"], "repetidos": pob_med["repetidos"],
+                "advertencias": pob_med["advertencias"]}
 
     # ───────────────────────── Helpers de persistencia ─────────────────────────
     def _contar_objeto(self, cod: str) -> int:
@@ -514,18 +553,17 @@ class NotaTecnicaService:
                 WHERE id_nota_tecnica=:id AND id_catalogo=:cat
             """), {"pob": pob, "id": id_nt, "cat": svc["id"]})
 
-    def _poblar_medicamentos(self, id_nt, edits: dict | None = None):
-        """Medicamentos activos del catálogo en la NT nueva. Como en la Plantilla 2027 V2 (columna
-        POBLACION en 0), cada medicamento empieza con población 0 salvo que el formulario la envíe;
-        costo unitario: el enviado o el de referencia del catálogo."""
-        edits = edits or {}
+    def _poblar_medicamentos(self, id_nt, pob_calc: dict | None = None):
+        """Medicamentos activos del catálogo en la NT nueva. Ninguno de los dos valores se edita a mano:
+          · POBLACION: la calculada desde la Base de Medicamentos (poblacion_medicamentos; 0 si el CUMS
+            no tiene registros).
+          · COSTO UNITARIO: el del catálogo (costo_unitario_referencia, con decimales como la plantilla)."""
+        pob_calc = pob_calc or {}
         for med in self.db.execute(text(
-                "SELECT id, frec_mensual, costo_unitario_referencia "
+                "SELECT id, frec_mensual, COALESCE(costo_unitario_referencia, 0) "
                 "FROM nt_cv_catalogo_medicamentos WHERE activo = TRUE")):
-            ed = edits.get(int(med[0]), {})
-            pob = int(ed["poblacion"]) if ed.get("poblacion") is not None else 0
-            # Costo unitario con decimales (como la plantilla); sin ajuste → el de referencia del catálogo
-            cu = max(0.0, float(ed["costo_unitario"])) if ed.get("costo_unitario") is not None else med[2]
+            pob = int(pob_calc.get(int(med[0]), 0))
+            cu = med[2]
             self.db.execute(text("""
                 INSERT INTO nt_cv_medicamentos_nt
                     (id_nota_tecnica, id_catalogo, poblacion, frec_mensual_cache, costo_unitario)
