@@ -93,3 +93,32 @@ class BasePobObjeto(Base):
     codigoSiris = Column("codigoSiris", String(15))
     nombre_completo = Column(String(250))
     direccion = Column(String(250))
+
+
+class BaseMedicamento(Base):
+    """Base de Medicamentos (script 42 / migración 0018): una fila por medicamento entregado a un
+    usuario en una fecha de prestación. Las columnas y el orden del archivo de carga están en
+    carga_service.MED_COLUMNAS."""
+    __tablename__ = "base_medicamentos"
+    id = Column(Integer, primary_key=True)
+    id_carga = Column(Integer, ForeignKey("base_cargas.id"), nullable=False)
+    tipo_id = Column(String(5))
+    identificacion = Column(String(25), nullable=False)
+    nombre_completo = Column(String(250))
+    fecha_nacimiento = Column(Date)
+    genero = Column(String(1))
+    departamento = Column(String(100))
+    municipio = Column(String(100))
+    direccion = Column(String(250))
+    zona = Column(String(5))
+    telefono = Column(String(30))
+    regimen = Column(String(30))
+    fecha_prestacion = Column(Date, nullable=False)
+    codigo_cum = Column(String(30), nullable=False)      # CODIGO CUMS: texto, sin formato obligatorio
+    codigo_atc = Column(String(20), nullable=False)      # CODIGO ATC: en mayúsculas, sin formato obligatorio
+    nombre_medicamento = Column(String(250))
+    nit_prestador = Column(String(20))
+    cod_habilitacion = Column(String(25))
+    razon_social = Column(String(250))
+    codigo_siris = Column("codigoSiris", String(15))
+    modalidad_pago = Column("ModalidadPago", String(20))

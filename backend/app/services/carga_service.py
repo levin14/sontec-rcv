@@ -1,4 +1,4 @@
-"""Carga de bases de población (Excel .xlsx) a base_pob_suceptible / base_pob_objeto.
+"""Carga de bases (Excel .xlsx) a base_pob_suceptible / base_pob_objeto / base_medicamentos.
 
 La carga se valida en 3 PASOS, en orden, y NO se inserta nada hasta que los 3 pasan:
   Paso 1 · Estructura: archivo legible, con encabezados y filas de datos, y EXACTAMENTE las
@@ -12,6 +12,9 @@ La carga se valida en 3 PASOS, en orden, y NO se inserta nada hasta que los 3 pa
            ya en la Población Susceptible.
 Las dos cargas validan las columnas que comparten con las MISMAS reglas y mensajes («Reglas por
 columna COMPARTIDAS» en CargaService).
+Base de Medicamentos: las columnas de usuario y prestador usan esas mismas reglas; CODIGO CUMS y CODIGO
+ATC solo son obligatorios y con longitud máxima (sin formato). En su paso 3, los cruces de CUMS / ATC con
+los catálogos son ADVERTENCIAS: se informan, pero NO bloquean la carga.
 Si un paso falla, los siguientes no se ejecutan. El proceso es un GENERADOR que produce eventos de
 avance reales (filas leídas/validadas, lotes insertados) para la barra de avance del frontend.
 No recrea tablas.
@@ -105,7 +108,7 @@ MODALIDAD_CANON = {"capita": "Cápita", "cápita": "Cápita", "pgp": "PGP"}
 # están definidas, EXCLUYENDO las columnas autogeneradas o de control:
 #   id, id_carga (las genera PostgreSQL) y user_asignado (control interno).
 # Se obtienen dinámicamente del modelo para mantenerse sincronizadas con la tabla.
-from app.models.poblacion import BasePobSusceptible, BasePobObjeto
+from app.models.poblacion import BasePobSusceptible, BasePobObjeto, BaseMedicamento
 
 # Columnas que NUNCA deben aparecer en la plantilla (el usuario no las diligencia)
 COLS_EXCLUIR_PLANTILLA = {"id", "id_carga", "user_asignado"}
@@ -134,7 +137,7 @@ PLANTILLA_HEADERS = {
     "objeto": _cols_tabla(BasePobObjeto),
 }
 
-TIPOS_BASE = ("susceptible", "objeto")
+TIPOS_BASE = ("susceptible", "objeto", "medicamentos")
 
 # Posición de cada columna en el archivo (la estructura es fija, así que la posición identifica la columna)
 SUS_IDX = {c: i for i, c in enumerate(SUS_COLUMNAS)}
@@ -288,6 +291,50 @@ LISTADO_EN_SUSCEPTIBLE = [
 ]
 
 
+# ═══════════════════ BASE DE MEDICAMENTOS: estructura de 20 columnas ═══════════════════
+# Una fila por medicamento entregado a un usuario en una FECHA PRESTACION (tabla base_medicamentos,
+# script 42). Hoja «BASE MEDICAMENTOS»; si el libro no la tiene, la hoja activa.
+MED_HOJA = "BASE MEDICAMENTOS"
+# (encabezado EXACTO del archivo, columna REAL en base_medicamentos), en el orden obligatorio
+MED_COLUMNAS = [
+    ("tipo_id", "tipo_id"),
+    ("identificacion", "identificacion"),
+    ("nombre_completo", "nombre_completo"),
+    ("fecha_nacimiento", "fecha_nacimiento"),
+    ("genero", "genero"),
+    ("departamento", "departamento"),
+    ("municipio", "municipio"),
+    ("direccion", "direccion"),
+    ("zona", "zona"),
+    ("telefono", "telefono"),
+    ("regimen", "regimen"),
+    ("FECHA PRESTACION", "fecha_prestacion"),
+    ("CODIGO CUMS", "codigo_cum"),
+    ("CODIGO ATC", "codigo_atc"),
+    ("NOMBRE MEDICAMENTO", "nombre_medicamento"),
+    ("nit_prestador", "nit_prestador"),
+    ("cod_habilitacion", "cod_habilitacion"),
+    ("razon_social", "razon_social"),
+    ("codigoSiris", "codigoSiris"),
+    ("ModalidadPago", "ModalidadPago"),
+]
+MED_ENCABEZADOS = [e for e, _ in MED_COLUMNAS]
+MED_ETIQUETA = {c: e for e, c in MED_COLUMNAS}          # columna real → encabezado (para el reporte)
+MED_OPCIONALES = {"direccion", "telefono"}             # las demás 18 son obligatorias
+# Toda columna del archivo debe existir en la tabla (si no, la inserción fallaría)
+assert set(MED_ETIQUETA) <= set(_cols_tabla(BaseMedicamento)), "Columna de la base de medicamentos fuera de la tabla"
+# Longitud máxima de las columnas de texto, leída de la tabla (CODIGO CUMS 30, CODIGO ATC 20…). Las de
+# lista cerrada (genero, zona, regimen, ModalidadPago) ya quedan limitadas por su regla.
+MED_MAXLEN = {c.name: c.type.length for c in BaseMedicamento.__table__.columns
+              if isinstance(c.type, String) and c.type.length and c.name in MED_ETIQUETA
+              and c.name not in {"genero", "zona", "regimen", "ModalidadPago"}}
+PLANTILLA_HEADERS["medicamentos"] = MED_ENCABEZADOS
+# Paso 3: cruces de CODIGO CUMS / CODIGO ATC con los catálogos → ADVERTENCIAS (no bloquean la carga)
+MSG_CUMS_FUERA_CUM_IUM = "El CODIGO CUMS no está en el catálogo CUM/IUM (cum_ium_catalogo)."
+MSG_FUERA_CATALOGO_NT = ("El medicamento no está en el catálogo de medicamentos de la NT: no coincide el "
+                         "CODIGO CUMS ni el CODIGO ATC.")
+
+
 class CargaService:
     def __init__(self, db: Session):
         self.db = db
@@ -297,26 +344,30 @@ class CargaService:
         """Devuelve los encabezados de la plantilla (estructura BASENT) para el tipo,
         sin las columnas autogeneradas/control (id, id_carga, etc.)."""
         if tipo not in PLANTILLA_HEADERS:
-            raise ErrorNegocio("Tipo de base no válido (susceptible | objeto).", 422)
+            raise ErrorNegocio("Tipo de base no válido (susceptible | objeto | medicamentos).", 422)
         # Población objeto: los 18 encabezados exactos del archivo (estructura estricta)
         if tipo == "objeto":
             return list(OBJ_ENCABEZADOS)
+        # Base de medicamentos: los 20 encabezados exactos del archivo
+        if tipo == "medicamentos":
+            return list(MED_ENCABEZADOS)
         return list(PLANTILLA_HEADERS[tipo])
 
     def plantilla_bytes(self, tipo: str) -> bytes:
         """Genera un Excel (.xlsx) con la fila de encabezados de la plantilla del tipo.
         Los encabezados son los de la estructura BASENT (los que el usuario diligencia),
         sin id ni id_carga ni columnas de control."""
-        if tipo not in ("susceptible", "objeto"):
-            raise ErrorNegocio("Tipo de base no válido (susceptible | objeto).", 422)
+        if tipo not in TIPOS_BASE:
+            raise ErrorNegocio("Tipo de base no válido (susceptible | objeto | medicamentos).", 422)
         from openpyxl import Workbook
         from openpyxl.styles import Font, PatternFill
         wb = Workbook()
         ws = wb.active
         # Población objeto: hoja y 18 encabezados exactos que exige la validación
         # Población susceptible: hoja POB_SUSCEPTIBLE con las 25 columnas oficiales (sin tipo_poblacion)
-        ws.title = SUS_HOJA if tipo == "susceptible" else OBJ_HOJA
-        encabezados = SUS_COLUMNAS if tipo == "susceptible" else OBJ_ENCABEZADOS
+        # Base de medicamentos: hoja BASE MEDICAMENTOS con sus 20 columnas
+        ws.title = {"susceptible": SUS_HOJA, "objeto": OBJ_HOJA, "medicamentos": MED_HOJA}[tipo]
+        encabezados = {"susceptible": SUS_COLUMNAS, "objeto": OBJ_ENCABEZADOS, "medicamentos": MED_ENCABEZADOS}[tipo]
         ws.append(encabezados)
         # Estilo del encabezado (gris + negrita) y ancho de columnas
         relleno = PatternFill("solid", fgColor="E6E6E6")
@@ -368,7 +419,7 @@ class CargaService:
     @staticmethod
     def _validar_tipo(tipo: str) -> None:
         if tipo not in TIPOS_BASE:
-            raise ErrorNegocio("Tipo de base no válido (susceptible | objeto).", 422)
+            raise ErrorNegocio("Tipo de base no válido (susceptible | objeto | medicamentos).", 422)
         try:
             from openpyxl import load_workbook  # noqa: F401
         except ImportError:
@@ -377,6 +428,8 @@ class CargaService:
     @staticmethod
     def _esperados(tipo: str) -> list[str]:
         """Encabezados EXACTOS que debe traer el archivo, en orden (los de la plantilla)."""
+        if tipo == "medicamentos":
+            return list(MED_ENCABEZADOS)
         return list(SUS_COLUMNAS) if tipo == "susceptible" else list(OBJ_ENCABEZADOS)
 
     # (Se quitó «Validar estructura» —analizar_estructura y _escanear_datos—: «Cargar» valida
@@ -736,6 +789,11 @@ class CargaService:
         hasta que los 3 pasos pasan; la inserción es todo o nada (una sola transacción)."""
         self._validar_tipo(tipo)
         resultado = yield from self._ejecutar_pasos(tipo, nombre_archivo, contenido, actor)
+        if tipo == "medicamentos":
+            # Base de medicamentos: el resultado siempre trae sus advertencias, separadas de los errores
+            # (vacías si el proceso se detuvo antes del paso 3)
+            resultado.setdefault("advertencias", [])
+            resultado.setdefault("total_advertencias", len(resultado["advertencias"]))
         yield {"tipo": "resultado", **resultado}
 
     def cargar_excel(self, tipo: str, nombre_archivo: str, contenido: bytes, actor: int) -> dict:
@@ -749,6 +807,9 @@ class CargaService:
     @staticmethod
     def mensaje_resultado(data: dict) -> str:
         """Mensaje para el usuario según el resultado del proceso."""
+        # Base de medicamentos: advertencias del paso 3 (no bloquean la carga)
+        adv = data.get("total_advertencias") or 0
+        aviso_adv = f" {_fmt(adv)} advertencia(s) (no bloquean la carga)." if adv else ""
         if not data.get("cargado"):
             paso = data.get("paso_fallido")
             nombre = NOMBRES_PASOS.get(paso, "")
@@ -756,10 +817,11 @@ class CargaService:
             en_sus = (data.get("resumen_cruce") or {}).get("en_susceptible", 0)
             aviso = f"{_fmt(en_sus)} usuario(s) ya están en la Población Susceptible. " if en_sus else ""
             return (f"Paso {paso} ({nombre.lower()}): {data.get('total_errores', 0)} error(es). {aviso}"
-                    "No se cargó ningún registro.")
+                    "No se cargó ningún registro." + aviso_adv)
         return (f"Carga aceptada: {_fmt(data['filas_ok'])} registro(s) cargado(s), "
                 f"{_fmt(data.get('omitidos_duplicado', 0))} duplicado(s) omitido(s), "
-                f"{_fmt(data.get('total_cambios_ips', 0))} cambio(s) de IPS (id_carga {data['id_carga']}).")
+                f"{_fmt(data.get('total_cambios_ips', 0))} cambio(s) de IPS (id_carga {data['id_carga']})."
+                + aviso_adv)
 
     @staticmethod
     def _rechazo(paso: int, errores: list, total: int = 0, **extra) -> dict:
@@ -797,8 +859,10 @@ class CargaService:
         if tipo == "susceptible":
             errores = yield from self._datos_susceptible(datos)
             normalizadas = None
-        else:
+        elif tipo == "objeto":
             errores, normalizadas = yield from self._datos_objeto(datos)
+        else:
+            errores, normalizadas = yield from self._datos_medicamentos(datos)
         if errores:
             return self._rechazo(2, errores, total)
         yield _progreso("datos", 1, 1, f"Paso 2 · Datos válidos en las {_fmt(total)} fila(s).")
@@ -808,10 +872,15 @@ class CargaService:
         extra = {}
         if tipo == "susceptible":
             errores = yield from self._cruce_susceptible(datos)
-        else:
+        elif tipo == "objeto":
             errores, en_susceptible = yield from self._cruce_objeto(normalizadas)
             extra = {"en_susceptible": en_susceptible,
                      "resumen_cruce": self._resumen_cruce(total, errores, en_susceptible)}
+        else:
+            # Base de medicamentos: los errores bloquean la carga; las advertencias (CUMS / ATC fuera de
+            # los catálogos) solo se informan
+            errores, advertencias = yield from self._cruce_medicamentos(normalizadas)
+            extra = {"advertencias": advertencias, "total_advertencias": len(advertencias)}
         if errores:
             return self._rechazo(3, errores, total, **extra)
         yield _progreso("duplicados", 0, 1, "Paso 3 · Buscando duplicados y cambios de IPS…")
@@ -819,12 +888,19 @@ class CargaService:
             tabla, modelo, tipo_base = "base_pob_suceptible", BasePobSusceptible, "POB_SUCEPTIBLE"
             duplicados, cambios_ips, omitir = self._clasificar_existentes(datos, SUS_IDX, tabla)
             registros = [self._registro_susceptible(f) for pos, f in enumerate(datos) if pos not in omitir]
-        else:
+        elif tipo == "objeto":
             tabla, modelo, tipo_base = "base_pob_objeto", BasePobObjeto, "POB_OBJETO"
             src_idx = {col: i for i, (_, col) in enumerate(OBJ_COLUMNAS)}
             datos_txt = [[self._t(v) for v in f] for f in datos]
             duplicados, cambios_ips, omitir = self._clasificar_existentes(datos_txt, src_idx, tabla)
             registros = [self._registro_objeto(n) for pos, n in enumerate(normalizadas) if pos not in omitir]
+        else:
+            # Base de medicamentos: duplicado = mismo usuario + fecha de prestación + CUMS + prestador
+            # (no aplica «cambio de IPS»: un usuario recibe medicamentos de varios prestadores)
+            tabla, modelo, tipo_base = "base_medicamentos", BaseMedicamento, "MEDICAMENTOS"
+            duplicados, omitir = self._duplicados_medicamentos(normalizadas)
+            cambios_ips = []
+            registros = [self._registro_medicamento(n) for pos, n in enumerate(normalizadas) if pos not in omitir]
         yield _progreso("duplicados", 1, 1, "Paso 3 · Cruce con la base de datos sin errores: se acepta el cargue.")
 
         # ── ACEPTACIÓN DEL CARGUE: nuevo id_carga + inserción por lotes, todo o nada ──
@@ -889,6 +965,7 @@ class CargaService:
     def _leer_archivo(self, tipo: str, contenido: bytes):
         """PASO 1 (lectura): abre el Excel y devuelve (encabezados_crudos, filas_de_datos, error).
         Susceptible: hoja «POB_SUSCEPTIBLE» si existe; si no, la hoja activa (como antes).
+        Medicamentos: hoja «BASE MEDICAMENTOS» si existe; si no, la hoja activa.
         Objeto: hoja «BASE POBLACÓN OBJETO» (o «BASE POBLACIÓN OBJETO»);
         si el libro tiene una sola hoja, esa. Las filas totalmente vacías se descartan.
         Generador: informa el avance de lectura (filas leídas sobre el total de la hoja)."""
@@ -908,7 +985,8 @@ class CargaService:
                                     + ", ".join(wb.sheetnames) + ".")
             ws = wb[hoja]
         else:
-            hoja = next((n for n in wb.sheetnames if _norm(n) == _norm(SUS_HOJA)), None)
+            nombre_hoja = MED_HOJA if tipo == "medicamentos" else SUS_HOJA
+            hoja = next((n for n in wb.sheetnames if _norm(n) == _norm(nombre_hoja)), None)
             ws = wb[hoja] if hoja else wb.active
         # Total de filas según la dimensión de la hoja (puede faltar en algunos archivos: entonces
         # la lectura se informa al terminar)
@@ -1155,6 +1233,189 @@ class CargaService:
             "direccion": t["direccion"] or None,
             "regimen": OBJ_REGIMEN[t["regimen"]],      # S/C → Subsidiado/Contributivo
             "estado": t["estado"],
+        }
+
+    # ═══════════════════════ BASE DE MEDICAMENTOS ═══════════════════════
+    def _datos_medicamentos(self, datos: list):
+        """PASO 2 (base de medicamentos): valida los DATOS de TODAS las filas, sin consultar la base (no
+        se detiene en el primer error). Las filas de datos empiezan en la fila 2 del Excel.
+          · Obligatorias: todas menos direccion y telefono (mismo criterio de vacío de las otras bases).
+          · Columnas de usuario y prestador: MISMAS reglas y mensajes de la población susceptible
+            (genero F/M, zona R1/R2/U1/U2, regimen S/C, ModalidadPago Cápita/PGP, fecha de nacimiento).
+          · FECHA PRESTACION: fecha válida, no posterior a hoy.
+          · CODIGO CUMS: sin espacios en los extremos; se toma como texto aunque Excel lo traiga como
+            número (19936296 → «19936296»). CODIGO ATC: sin espacios en los extremos y en mayúsculas.
+            De los dos solo se valida la longitud máxima de su columna (30 y 20): NO se valida formato.
+          · Longitud máxima de cada columna de texto según la tabla.
+        Generador: informa el avance y devuelve (errores, filas_normalizadas); cada fila normalizada es
+        el texto limpio de sus columnas + '_fila', '_fnac' y '_fpres' (fechas ya convertidas)."""
+        errores, normalizadas = [], []
+        total, cada = len(datos), _cada(len(datos))
+        hoy = date.today()
+
+        for pos, fila in enumerate(datos):
+            nfila = pos + 2
+            if pos % cada == 0:
+                yield _progreso("datos", pos, total, f"Validando datos: fila {_fmt(pos + 1)} de {_fmt(total)}…")
+            crudo = {col: (fila[i] if i < len(fila) else None) for i, (_, col) in enumerate(MED_COLUMNAS)}
+            # Texto limpio: sin espacios en los extremos y sin el '.0' de un número entero de Excel
+            t = {col: self._t(v) for col, v in crudo.items()}
+            errores_fila = []
+
+            def err(col, valor, motivo):
+                errores_fila.append({"fila": nfila, "columna": MED_ETIQUETA.get(col, col),
+                                     "valor": "" if valor is None else str(valor), "motivo": motivo})
+
+            # 1) Obligatorios no vacíos (vacío = celda vacía, solo espacios, invisibles o NULL, N/A, "-"…)
+            vacios = {col for _, col in MED_COLUMNAS if col not in MED_OPCIONALES and self._vacio(t[col])}
+            for col in [c for _, c in MED_COLUMNAS if c in vacios]:
+                err(col, t[col], "Campo obligatorio vacío.")
+            for col in vacios | {c for c in MED_OPCIONALES if self._vacio(t[c])}:
+                t[col] = ""
+
+            # 2) CODIGO ATC en mayúsculas (CODIGO CUMS ya es texto sin espacios en los extremos)
+            t["codigo_atc"] = t["codigo_atc"].upper()
+
+            # 3) Longitud máxima según la columna de la tabla (CODIGO CUMS 30, CODIGO ATC 20…)
+            for col, mx in MED_MAXLEN.items():
+                if t[col] and len(t[col]) > mx:
+                    err(col, t[col], f"Supera la longitud máxima de la columna ({mx} caracteres).")
+
+            # 4) Fechas: nacimiento (regla compartida) y prestación (además, no posterior a hoy)
+            fnac = fpres = None
+            if t["fecha_nacimiento"]:
+                fnac, motivo = self._fecha_valida(crudo["fecha_nacimiento"])
+                if motivo:
+                    err("fecha_nacimiento", t["fecha_nacimiento"], motivo)
+            if t["fecha_prestacion"]:
+                fpres, motivo = self._fecha_valida(crudo["fecha_prestacion"])
+                if not motivo and fpres > hoy:
+                    fpres, motivo = None, "La fecha de prestación no puede ser posterior a hoy."
+                if motivo:
+                    err("fecha_prestacion", t["fecha_prestacion"], motivo)
+
+            # 5) Listas cerradas: mismas reglas y mensajes de la población susceptible
+            if t["genero"] and (motivo := self._motivo_genero(t["genero"])):
+                err("genero", t["genero"], motivo)
+            if t["zona"] and (motivo := self._motivo_zona(t["zona"])):
+                err("zona", t["zona"], motivo)
+            if t["regimen"] and (motivo := self._motivo_regimen(t["regimen"])):
+                err("regimen", t["regimen"], motivo)
+            if t["ModalidadPago"] and t["ModalidadPago"].lower() not in MODALIDAD_CANON:
+                err("ModalidadPago", t["ModalidadPago"], "Valor no permitido (solo Cápita o PGP).")
+
+            # (Prestador, departamento y municipio se cruzan con la base en el paso 3)
+            errores.extend(errores_fila)
+            if not errores_fila:
+                normalizadas.append(dict(t, _fila=nfila, _fnac=fnac, _fpres=fpres))
+        return errores, normalizadas
+
+    @staticmethod
+    def _clave_codigo(valor) -> str:
+        """CODIGO CUMS / ATC comparable: sin ningún espacio y en mayúsculas (« 19936296-11 » → '19936296-11')."""
+        return "".join(str(valor or "").split()).upper()
+
+    def _catalogos_medicamentos(self) -> tuple[set, set, set]:
+        """Claves de los catálogos para las advertencias del paso 3 (una consulta por catálogo):
+        (CUMS de cum_ium_catalogo, CUMS y ATC de nt_cv_catalogo_medicamentos), solo activos."""
+        cum_ium = {self._clave_codigo(r[0]) for r in
+                   self.db.execute(text("SELECT codigo FROM cum_ium_catalogo WHERE activo = TRUE"))}
+        cat = self.db.execute(text(
+            "SELECT codigo_cum, codigo_atc FROM nt_cv_catalogo_medicamentos WHERE activo = TRUE")).all()
+        return (cum_ium, {self._clave_codigo(c) for c, _ in cat if c},
+                {self._clave_codigo(a) for _, a in cat if a})
+
+    def _cruce_medicamentos(self, normalizadas: list):
+        """PASO 3 (base de medicamentos): cruza cada fila (ya validada en el paso 2) con la base de datos.
+          ERRORES (bloquean la carga):
+          · Prestador registrado: código de habilitación, NIT y razón social (regla compartida con la
+            población susceptible).
+          · Departamento y municipio según el catálogo ÚNICO.
+          ADVERTENCIAS (NO bloquean la carga; se informan en el resultado y en el reporte):
+          · CODIGO CUMS que no está en cum_ium_catalogo.
+          · Medicamento que no está en el catálogo de medicamentos de la NT (nt_cv_catalogo_medicamentos):
+            no coincide su CODIGO CUMS ni su CODIGO ATC.
+          Los códigos se comparan sin espacios y sin distinguir mayúsculas.
+        Generador: informa el avance y devuelve (errores, advertencias)."""
+        errores, advertencias = [], []
+        lk = self._prestadores_lookup()
+        cum_ium, cat_cums, cat_atcs = self._catalogos_medicamentos()
+        total, cada = len(normalizadas), _cada(len(normalizadas))
+
+        for pos, t in enumerate(normalizadas):
+            nfila = t["_fila"]
+            if pos % cada == 0:
+                yield _progreso("cruce", pos, total,
+                                f"Cruzando con la base de datos: fila {_fmt(pos + 1)} de {_fmt(total)}…")
+
+            def anotar(lista, col, valor, motivo):
+                lista.append({"fila": nfila, "columna": MED_ETIQUETA.get(col, col),
+                              "valor": "" if valor is None else str(valor), "motivo": motivo})
+
+            # Errores: prestador registrado y departamento / municipio
+            for problema in self._errores_prestador(lk, t["cod_habilitacion"], t["nit_prestador"],
+                                                    t["razon_social"]):
+                anotar(errores, *problema)
+            problema = self._error_geo(t["departamento"], t["municipio"])
+            if problema:
+                anotar(errores, *problema)
+
+            # Advertencias: CUMS / ATC fuera de los catálogos
+            cum, atc = self._clave_codigo(t["codigo_cum"]), self._clave_codigo(t["codigo_atc"])
+            if cum not in cum_ium:
+                anotar(advertencias, "codigo_cum", t["codigo_cum"], MSG_CUMS_FUERA_CUM_IUM)
+            if cum not in cat_cums and atc not in cat_atcs:
+                advertencias.append({"fila": nfila, "columna": "CODIGO CUMS / CODIGO ATC",
+                                     "valor": f"{t['codigo_cum']} / {t['codigo_atc']}",
+                                     "motivo": MSG_FUERA_CATALOGO_NT})
+        return errores, advertencias
+
+    def _duplicados_medicamentos(self, normalizadas: list) -> tuple[list, set]:
+        """Duplicados de la base de medicamentos: mismo usuario (tipo de documento + identificación) +
+        FECHA PRESTACION + CODIGO CUMS + código de habilitación, ya cargado o repetido en el mismo
+        archivo. No se cargan (se omiten) y se informan. Una sola consulta para todo el archivo.
+        Devuelve (duplicados, posiciones_a_omitir)."""
+        def clave(tipo_id, ident, fpres, cum, cod):
+            return (self._txt(tipo_id).upper(), self._txt(ident).upper(), fpres,
+                    self._clave_codigo(cum), self._txt(cod))
+
+        idents = sorted({t["identificacion"] for t in normalizadas})
+        existentes = set()
+        if idents:
+            sql = text("""
+                SELECT tipo_id, identificacion, fecha_prestacion, codigo_cum, cod_habilitacion
+                FROM base_medicamentos WHERE identificacion = ANY(:lst)
+            """)
+            existentes = {clave(*r) for r in self.db.execute(sql, {"lst": idents})}
+        duplicados, omitir, vistos = [], set(), set()
+        for pos, t in enumerate(normalizadas):
+            k = clave(t["tipo_id"], t["identificacion"], t["_fpres"], t["codigo_cum"], t["cod_habilitacion"])
+            if k in existentes or k in vistos:
+                omitir.add(pos)
+                duplicados.append({"fila": t["_fila"], "identificacion": t["identificacion"],
+                                   "departamento": t["departamento"], "municipio": t["municipio"],
+                                   "cod_habilitacion": t["cod_habilitacion"],
+                                   "fecha_prestacion": t["_fpres"].isoformat(), "codigo_cum": t["codigo_cum"]})
+                continue
+            vistos.add(k)
+        return duplicados, omitir
+
+    @staticmethod
+    def _registro_medicamento(t: dict) -> dict:
+        """Fila de la base de medicamentos ya validada → registro con los nombres REALES de
+        base_medicamentos. genero y zona en mayúscula, regimen S/C → Subsidiado/Contributivo y
+        ModalidadPago en su forma canónica (como la población susceptible); CODIGO ATC en mayúsculas."""
+        return {
+            "tipo_id": t["tipo_id"], "identificacion": t["identificacion"],
+            "nombre_completo": t["nombre_completo"], "fecha_nacimiento": t["_fnac"],
+            "genero": t["genero"].upper(), "departamento": t["departamento"], "municipio": t["municipio"],
+            "direccion": t["direccion"] or None, "zona": t["zona"].upper(), "telefono": t["telefono"] or None,
+            "regimen": OBJ_REGIMEN[t["regimen"]],
+            "fecha_prestacion": t["_fpres"], "codigo_cum": t["codigo_cum"], "codigo_atc": t["codigo_atc"],
+            "nombre_medicamento": t["nombre_medicamento"],
+            "nit_prestador": t["nit_prestador"], "cod_habilitacion": t["cod_habilitacion"],
+            "razon_social": t["razon_social"], "codigoSiris": t["codigoSiris"],
+            "ModalidadPago": MODALIDAD_CANON[t["ModalidadPago"].lower()],
         }
 
     # Filas por sentencia INSERT. SQLAlchemy las envía como un INSERT … VALUES (…), (…), …

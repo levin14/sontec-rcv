@@ -102,6 +102,7 @@ export default function AdminBases() {
                     disabled={subiendo}>
               <option value="susceptible">Población Susceptible</option>
               <option value="objeto">Población Objeto</option>
+              <option value="medicamentos">Medicamentos</option>
             </select></div>
           <div><label className="form-label-xs">Archivo Excel (.xlsx)</label>
             <input type="file" accept=".xlsx" className="form-control form-control-sm" style={{ width: 300 }}
@@ -138,6 +139,13 @@ export default function AdminBases() {
               IPS— debe estar registrado). En el paso 3 se cruza con la <strong>Población Susceptible</strong>: un
               usuario (tipo de documento + identificación) que ya esté allí no puede cargarse en Población Objeto.
               Si hay un solo error, no se carga ningún registro.</>)}
+          {/* Base de medicamentos: CUMS y ATC sin formato obligatorio; los cruces con los catálogos son advertencias */}
+          {tipo === 'medicamentos' && (
+            <> Medicamentos: hoja <strong>BASE MEDICAMENTOS</strong> con las 20 columnas en el orden de la plantilla
+              (una fila por medicamento entregado en cada <code>FECHA PRESTACION</code>). <code>CODIGO CUMS</code> y{' '}
+              <code>CODIGO ATC</code> son obligatorios, sin formato fijo (el ATC se guarda en mayúsculas). En el paso 3,
+              un CUMS o ATC que no esté en los catálogos es una <strong>advertencia</strong>: se informa, pero no
+              impide la carga.</>)}
         </div>
 
         {/* Barra de avance de «Cargar» (reemplaza el aviso «Validando y procesando el archivo…»).
@@ -274,6 +282,7 @@ function descargarCSV(nombre, encabezados, filas) {
  * Modal con el resultado de la carga: resumen (verde si exitosa), errores,
  * duplicados exactos omitidos y cambios de IPS. Organizado en pestañas.
  * Población objeto: además, el resumen del paso 3 y los usuarios que ya están en la Población Susceptible.
+ * Base de medicamentos: errores (bloquean la carga) separados de las advertencias (no la bloquean).
  */
 function ModalResultadoCarga({ resultado, onCerrar }) {
   const cargado = !!resultado.cargado;
@@ -284,6 +293,11 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
   // Solo población objeto (y solo si se ejecutó el paso 3): usuarios ya en la susceptible y resumen del cruce
   const enSus = resultado.en_susceptible || [];
   const resumenCruce = resultado.resumen_cruce;
+  // Solo base de medicamentos: advertencias del paso 3 (CUMS / ATC fuera de los catálogos), que NO bloquean
+  const esMed = Array.isArray(resultado.advertencias);
+  const advertencias = resultado.advertencias || [];
+  // Duplicados de medicamentos: se identifican también por fecha de prestación y CUMS
+  const dupMed = duplicados.some(d => d.codigo_cum);
 
   // Pestaña inicial: si no se cargó, mostrar errores; si se cargó, el resumen
   const [tab, setTab] = useState(cargado ? 'resumen' : 'errores');
@@ -305,6 +319,17 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
     } finally {
       setDescargando(false);
     }
+  }
+
+  // Reporte de validación (CSV): los errores y, en la base de medicamentos, también las advertencias,
+  // cada una con su tipo
+  function descargarReporte() {
+    const campos = [{ key: 'fila', label: 'Fila' }, { key: 'columna', label: 'Columna' },
+                    { key: 'valor', label: 'Valor' }, { key: 'motivo', label: 'Motivo' }];
+    if (!esMed) { descargarCSV('errores_validacion.csv', campos, errores); return; }
+    descargarCSV('errores_validacion.csv', [{ key: 'tipo', label: 'Tipo' }, ...campos],
+      [...errores.map(e => ({ ...e, tipo: 'Error (bloquea la carga)' })),
+       ...advertencias.map(a => ({ ...a, tipo: 'Advertencia (no bloquea)' }))]);
   }
 
   const Chip = ({ activa, onClick, children, n, color }) => (
@@ -355,6 +380,19 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
               </li>
             </ul>)}
 
+          {/* Base de medicamentos: errores (bloquean la carga) separados de las advertencias (no la bloquean) */}
+          {esMed && (
+            <div className="row g-2 mb-2">
+              {[['Errores (bloquean la carga)', errores.length, '#dc3545'],
+                ['Advertencias (no bloquean)', advertencias.length, '#fd7e14']].map(([lbl, val, col]) => (
+                <div className="col-6" key={lbl}>
+                  <div className="metric-card text-center">
+                    <div className="metric-val" style={{ color: col }}>{Number(val || 0).toLocaleString('es-CO')}</div>
+                    <div className="metric-lbl">{lbl}</div>
+                  </div>
+                </div>))}
+            </div>)}
+
           {/* Población objeto: resumen del paso 3 (cruce con la base de datos y con la Población Susceptible) */}
           {resumenCruce && (
             <>
@@ -377,9 +415,11 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
           <ul className="nav nav-tabs nt-tabs mb-2">
             {cargado && <li className="nav-item"><Chip activa={tab === 'resumen'} onClick={() => setTab('resumen')}>Resumen</Chip></li>}
             {errores.length > 0 && <li className="nav-item"><Chip activa={tab === 'errores'} onClick={() => setTab('errores')} n={errores.length} color="danger">Errores</Chip></li>}
+            {advertencias.length > 0 && <li className="nav-item"><Chip activa={tab === 'adv'} onClick={() => setTab('adv')} n={advertencias.length} color="warning">Advertencias</Chip></li>}
             {enSus.length > 0 && <li className="nav-item"><Chip activa={tab === 'sus'} onClick={() => setTab('sus')} n={enSus.length} color="danger">En Población Susceptible</Chip></li>}
             <li className="nav-item"><Chip activa={tab === 'dup'} onClick={() => setTab('dup')} n={duplicados.length} color="warning">Duplicados</Chip></li>
-            <li className="nav-item"><Chip activa={tab === 'ips'} onClick={() => setTab('ips')} n={cambios.length} color="info">Cambios de IPS</Chip></li>
+            {/* (Base de medicamentos: no aplica «cambio de IPS») */}
+            {!esMed && <li className="nav-item"><Chip activa={tab === 'ips'} onClick={() => setTab('ips')} n={cambios.length} color="info">Cambios de IPS</Chip></li>}
           </ul>
 
           {/* RESUMEN */}
@@ -388,7 +428,8 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
               {[['Total archivo', resumen.total, '#3d4a5c'],
                 ['Cargados', resumen.cargados, '#198754'],
                 ['Duplicados omitidos', resumen.omitidos_duplicado, '#fd7e14'],
-                ['Cambios de IPS', resumen.cambios_ips, '#0d6efd']].map(([lbl, val, col]) => (
+                esMed ? ['Advertencias', advertencias.length, '#fd7e14']
+                      : ['Cambios de IPS', resumen.cambios_ips, '#0d6efd']].map(([lbl, val, col]) => (
                 <div className="col-6 col-md-3" key={lbl}>
                   <div className="metric-card text-center">
                     <div className="metric-val" style={{ color: col }}>{Number(val || 0).toLocaleString('es-CO')}</div>
@@ -417,10 +458,7 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
                   {resultado.paso_fallido && <>Errores del <strong>paso {resultado.paso_fallido}</strong>. </>}
                   Corrige estos errores; con uno o más, no se carga nada.</span>
                 {errores.length > 0 && (
-                  <button className="btn btn-xs btn-outline-danger ms-auto"
-                          onClick={() => descargarCSV('errores_validacion.csv',
-                            [{ key: 'fila', label: 'Fila' }, { key: 'columna', label: 'Columna' },
-                             { key: 'valor', label: 'Valor' }, { key: 'motivo', label: 'Motivo' }], errores)}>
+                  <button className="btn btn-xs btn-outline-danger ms-auto" onClick={descargarReporte}>
                     <i className="fas fa-file-csv me-1"></i>Descargar CSV
                   </button>)}
               </div>
@@ -442,6 +480,36 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
                 </table>
               </div>
               <AvisoRecorte total={errores.length} />
+            </>
+          )}
+
+          {/* ADVERTENCIAS (base de medicamentos): se informan, pero NO bloquean la carga */}
+          {tab === 'adv' && (
+            <>
+              <div className="d-flex mb-1">
+                <span className="small text-muted">
+                  Advertencias del <strong>paso 3</strong>: el CUMS o el ATC no está en los catálogos. No impiden la
+                  carga; revíselas.</span>
+                <button className="btn btn-xs btn-outline-warning ms-auto" onClick={descargarReporte}>
+                  <i className="fas fa-file-csv me-1"></i>Descargar CSV
+                </button>
+              </div>
+              <div className="tbl-scroll" style={{ maxHeight: 360 }}>
+                <table className="table table-bordered s-tbl mb-0" style={{ minWidth: 620 }}>
+                  <thead><tr><th style={{ width: 60 }}>Fila</th><th style={{ width: 150 }}>Columna</th>
+                    <th style={{ width: 170 }}>Valor</th><th>Motivo</th></tr></thead>
+                  <tbody>
+                    {advertencias.slice(0, MAX_FILAS_TABLA).map((a, i) => (
+                      <tr key={i}>
+                        <td className="text-center">{a.fila}</td>
+                        <td><span className="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">{a.columna}</span></td>
+                        <td title={a.valor} style={{ maxWidth: 170, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}><code>{a.valor || '—'}</code></td>
+                        <td>{a.motivo}</td>
+                      </tr>))}
+                  </tbody>
+                </table>
+              </div>
+              <AvisoRecorte total={advertencias.length} />
             </>
           )}
 
@@ -482,25 +550,32 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
           {tab === 'dup' && (
             <>
               <div className="d-flex mb-1">
-                <span className="small text-muted">Coinciden en identificación + departamento + municipio + cod. habilitación: no se cargaron.</span>
+                <span className="small text-muted">
+                  {dupMed
+                    ? 'Coinciden en usuario + fecha de prestación + CUMS + cod. habilitación: no se cargaron.'
+                    : 'Coinciden en identificación + departamento + municipio + cod. habilitación: no se cargaron.'}</span>
                 {duplicados.length > 0 && (
                   <button className="btn btn-xs btn-outline-warning ms-auto"
                           onClick={() => descargarCSV('duplicados.csv',
                             [{ key: 'fila', label: 'Fila' }, { key: 'identificacion', label: 'Identificación' },
                              { key: 'departamento', label: 'Departamento' }, { key: 'municipio', label: 'Municipio' },
-                             { key: 'cod_habilitacion', label: 'CODHABILITA' }], duplicados)}>
+                             { key: 'cod_habilitacion', label: 'CODHABILITA' },
+                             ...(dupMed ? [{ key: 'fecha_prestacion', label: 'Fecha prestación' },
+                                           { key: 'codigo_cum', label: 'CODIGO CUMS' }] : [])], duplicados)}>
                     <i className="fas fa-file-csv me-1"></i>Descargar CSV
                   </button>)}
               </div>
               <div className="tbl-scroll" style={{ maxHeight: 360 }}>
                 <table className="table table-bordered s-tbl mb-0" style={{ minWidth: 620 }}>
-                  <thead><tr><th>Fila</th><th>Identificación</th><th>Departamento</th><th>Municipio</th><th>CODHABILITA</th></tr></thead>
+                  <thead><tr><th>Fila</th><th>Identificación</th><th>Departamento</th><th>Municipio</th><th>CODHABILITA</th>
+                    {dupMed && <><th>Fecha prestación</th><th>CUMS</th></>}</tr></thead>
                   <tbody>
                     {duplicados.length === 0
                       ? <tr><td colSpan={5} className="text-center py-3 text-muted">Sin duplicados exactos.</td></tr>
                       : duplicados.slice(0, MAX_FILAS_TABLA).map((d, i) => (
                         <tr key={i}><td className="text-center">{d.fila}</td><td><code>{d.identificacion}</code></td>
-                          <td>{d.departamento}</td><td>{d.municipio}</td><td>{d.cod_habilitacion}</td></tr>))}
+                          <td>{d.departamento}</td><td>{d.municipio}</td><td>{d.cod_habilitacion}</td>
+                          {dupMed && <><td>{d.fecha_prestacion}</td><td><code>{d.codigo_cum}</code></td></>}</tr>))}
                   </tbody>
                 </table>
               </div>
