@@ -8,6 +8,10 @@ La carga se valida en 3 PASOS, en orden, y NO se inserta nada hasta que los 3 pa
   Paso 3 · Cruce con la base de datos: prestador (NIT, código, razón social), departamento y
            municipio contra el catálogo, duplicados y cambios de IPS. Si pasa, se acepta el cargue
            y se insertan los registros con un nuevo id_carga, en una sola transacción.
+           Población objeto, además: ningún usuario (tipo de documento + identificación) puede estar
+           ya en la Población Susceptible.
+Las dos cargas validan las columnas que comparten con las MISMAS reglas y mensajes («Reglas por
+columna COMPARTIDAS» en CargaService).
 Si un paso falla, los siguientes no se ejecutan. El proceso es un GENERADOR que produce eventos de
 avance reales (filas leídas/validadas, lotes insertados) para la barra de avance del frontend.
 No recrea tablas.
@@ -67,10 +71,11 @@ REGIMEN_CANON = {"subsidiado": "Subsidiado", "contributivo": "Contributivo"}
 # «Indígena» reemplaza al anterior «Comunidades indígenas» y «No indígena» a «Otro grupo poblacional».
 TIPO_POB_INDIGENA = "Indígena"
 TIPO_POB_NO_INDIGENA = "No indígena"
-# Población OBJETO (columna TIPO DE POBLACION): coincidencia exacta (con trim), como sus demás listas
-MSG_TIPO_POBLACION = f'Valor no permitido (solo "{TIPO_POB_INDIGENA}" o "{TIPO_POB_NO_INDIGENA}").'
-# Población SUSCEPTIBLE (desc_tipo_poblacion, plantilla oficial de 25 columnas): se compara con trim,
-# sin distinguir mayúsculas ni tildes, y se guarda EXACTAMENTE la forma canónica (con su tilde).
+# (Población OBJETO —columna TIPO DE POBLACION— ya no usa coincidencia exacta: aplica la misma regla
+#  de la población susceptible, ver CargaService._motivo_tipo_poblacion.)
+# Población SUSCEPTIBLE (desc_tipo_poblacion, plantilla oficial de 25 columnas) y OBJETO (TIPO DE
+# POBLACION): se compara con trim, sin distinguir mayúsculas ni tildes, y se guarda EXACTAMENTE la
+# forma canónica (con su tilde).
 SUS_DESC_INDIGENA = TIPO_POB_INDIGENA
 SUS_DESC_NO_INDIGENA = TIPO_POB_NO_INDIGENA
 
@@ -262,18 +267,25 @@ OBJ_COLUMNAS = [
 ]
 OBJ_ENCABEZADOS = [e for e, _ in OBJ_COLUMNAS]
 OBJ_ETIQUETA = {c: e for e, c in OBJ_COLUMNAS}          # columna real → encabezado (para el reporte)
-OBJ_OPCIONALES = {"telefono", "direccion"}             # las demás 16 son obligatorias
+OBJ_OPCIONALES = {"telefono", "direccion"}             # las demás 16 son obligatorias (EDAD incluida)
 # Longitud máxima de cada columna de texto en base_pob_objeto (evita errores al insertar)
 OBJ_MAXLEN = {"codigoSiris": 15, "tipo_id": 5, "identificacion": 25, "nombre_completo": 250,
               "zona": 5, "tipo_poblacion": 120, "telefono": 30, "nit_prestador": 20,
               "cod_habilitacion": 25, "razon_social": 250, "departamento": 100, "municipio": 100,
               "direccion": 250, "estado": 30}
-# Listas cerradas: coincidencia EXACTA (con trim; respeta mayúsculas y tildes)
-OBJ_SEXO = {"F", "M"}
-OBJ_AREA = {"R1", "R2", "U1", "U2"}
-OBJ_TIPO_POBLACION = {TIPO_POB_INDIGENA, TIPO_POB_NO_INDIGENA}
+# (Las listas cerradas de objeto —SEXO, AREA, TIPO DE POBLACION— y su fecha solo dd/mm/aaaa se
+#  reemplazaron por las reglas compartidas con la población susceptible: ver «Reglas por columna
+#  COMPARTIDAS» en CargaService.)
 OBJ_REGIMEN = {"S": "Subsidiado", "C": "Contributivo"}   # el archivo trae S/C; se guarda el nombre completo
-OBJ_FECHA_RE = re.compile(r"(\d{2})/(\d{2})/(\d{4})")    # dd/mm/aaaa
+# Paso 3 (población objeto): usuario que ya está en la Población Susceptible
+MSG_EN_SUSCEPTIBLE = ("El usuario {tipo_id} {identificacion} (fila {fila}) ya se encuentra en la base de "
+                      "Población Susceptible; no debe cargarse en Población Objeto.")
+# Columnas del Excel «Descargar listado» de esos usuarios: (clave, encabezado)
+LISTADO_EN_SUSCEPTIBLE = [
+    ("fila", "Fila"), ("tipo_id", "Tipo documento"), ("identificacion", "Identificación"),
+    ("nombre", "Nombre"), ("razon_social", "Prestador en Población Susceptible"),
+    ("cod_habilitacion", "Código habilitación"),
+]
 
 
 class CargaService:
@@ -324,6 +336,30 @@ class CargaService:
                 ws[f"{col_edad}{fila}"] = SUS_FORMULA_EDAD.format(fnac=f"{col_fnac}{fila}")
                 ws[f"{col_cv}{fila}"] = SUS_FORMULA_CURSO_VIDA.format(edad=f"{col_edad}{fila}")
             ws.column_dimensions[col_cv].width = 28
+        ws.freeze_panes = "A2"
+        buf = io.BytesIO()
+        wb.save(buf)
+        return buf.getvalue()
+
+    @staticmethod
+    def listado_en_susceptible_bytes(usuarios: list[dict]) -> bytes:
+        """Excel (.xlsx) con los usuarios del archivo de población objeto que ya están en la Población
+        Susceptible (los que lista el modal de resultado), para que el usuario depure su archivo.
+        Mismo estilo de encabezado que la plantilla de cargue."""
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "EN POBLACION SUSCEPTIBLE"
+        ws.append([titulo for _, titulo in LISTADO_EN_SUSCEPTIBLE])
+        relleno = PatternFill("solid", fgColor="E6E6E6")
+        for i, (clave, _) in enumerate(LISTADO_EN_SUSCEPTIBLE, start=1):
+            celda = ws.cell(row=1, column=i)
+            celda.font = Font(bold=True)
+            celda.fill = relleno
+            ws.column_dimensions[celda.column_letter].width = 45 if clave in ("nombre", "razon_social") else 18
+        for u in usuarios:
+            ws.append([u.get(clave) for clave, _ in LISTADO_EN_SUSCEPTIBLE])
         ws.freeze_panes = "A2"
         buf = io.BytesIO()
         wb.save(buf)
@@ -411,6 +447,74 @@ class CargaService:
             return "municipio", mun, (f"El municipio no existe en el catálogo o no pertenece al departamento «{dep}».")
         return None
 
+    # ─────────── Reglas por columna COMPARTIDAS por población susceptible y objeto ───────────
+    # Cada regla recibe el valor de la celda y devuelve el motivo del error (None si es válido), con el
+    # MISMO mensaje en las dos cargas. La población objeto conserva, además, sus controles propios
+    # (identificación alfanumérica, CODIGO SIRIS numérico, EDAD obligatoria, fecha no futura).
+    @staticmethod
+    def _motivo_genero(valor) -> str | None:
+        """GENERO / SEXO ∈ {F, M} (sin espacios en los extremos y sin distinguir mayúsculas)."""
+        return None if CargaService._txt(valor).upper() in GENERO_VALIDOS else "Valor no permitido (solo F o M)."
+
+    @staticmethod
+    def _motivo_zona(valor) -> str | None:
+        """ZONA / AREA DE RESIDENCIA ∈ {R1, R2, U1, U2} (sin espacios en los extremos ni mayúsculas)."""
+        return (None if CargaService._txt(valor).upper() in ZONA_VALIDOS
+                else "Valor no permitido (solo R1, R2, U1, U2).")
+
+    @staticmethod
+    def _motivo_regimen(valor) -> str | None:
+        """REGIMEN: únicamente S o C (exacto, en mayúscula; se quitan los espacios de los extremos)."""
+        return None if CargaService._txt(valor) in OBJ_REGIMEN else "Valor no permitido (solo S o C)."
+
+    @staticmethod
+    def _motivo_tipo_poblacion(valor, columna: str, nfila: int) -> str | None:
+        """Tipo de población: solo «Indígena» o «No indígena» (sin espacios en los extremos y sin distinguir
+        mayúsculas ni tildes). Otro texto o una variante mal escrita → error con la columna, la fila y el
+        valor hallado."""
+        if _clave_tipo_pob(CargaService._txt(valor)) in DESC_TIPO_POB_CANON:
+            return None
+        txt = "" if valor is None else str(valor)
+        return (f"Valor no permitido en {columna} (fila {nfila}): '{txt}'. "
+                f"Solo se permite '{SUS_DESC_INDIGENA}' o '{SUS_DESC_NO_INDIGENA}'.")
+
+    @staticmethod
+    def _fecha_valida(valor):
+        """Fecha de nacimiento → (date | None, motivo | None). Acepta fecha real de Excel o texto
+        AAAA-MM-DD, DD/MM/AAAA, DD-MM-AAAA o AAAA/MM/DD."""
+        fecha, valida, _ = CargaService._parse_fecha(valor)
+        return (fecha, None) if valida else (None, "Fecha inválida (use AAAA-MM-DD o DD/MM/AAAA).")
+
+    @staticmethod
+    def _edad_valida(valor):
+        """EDAD → (int | None, motivo | None): entero de 0 a 120 (admite 45, 45.0, '45' o '45,0')."""
+        ed = CargaService._a_numero(CargaService._txt(valor))
+        if ed is None or not float(ed).is_integer():
+            return None, "Debe ser un número entero."
+        if not 0 <= ed <= 120:
+            return None, "Edad fuera de rango (0 a 120)."
+        return int(ed), None
+
+    def _errores_prestador(self, lk: dict, cod: str, nit: str, razon: str,
+                           tolerante: bool = False) -> list[tuple]:
+        """PASO 3 · Prestador registrado: el código de habilitación debe existir en 'prestadores' (activos)
+        y su NIT y su razón social deben coincidir con los del archivo. Devuelve [(columna, valor, motivo)].
+        tolerante (población objeto, como hasta ahora): el NIT se compara sin el dígito de verificación
+        ('814006607-1' = '814006607') y la razón social sin espacios repetidos."""
+        p = lk.get(cod)
+        if not p:
+            return [("cod_habilitacion", cod, "El prestador no está registrado en la tabla prestadores.")]
+        errores = []
+        nit_ok = (self._nit_base(nit) == self._nit_base(p["nit"])) if tolerante else nit == p["nit"]
+        if not nit_ok:
+            errores.append(("nit_prestador", nit,
+                            f"El NIT no coincide con el prestador registrado (esperado: {p['nit']})."))
+        razon_ok = (self._razon_comparable(razon) == self._razon_comparable(p["razon"]) if tolerante
+                    else razon.casefold() == p["razon"].casefold())
+        if not razon_ok:
+            errores.append(("razon_social", razon, "La razón social no coincide con el prestador registrado."))
+        return errores
+
     @staticmethod
     def _raw_sus(canon: str, fila):
         """Valor crudo de la columna `canon` en una fila de población susceptible (estructura fija)."""
@@ -446,39 +550,33 @@ class CargaService:
 
             # 2) Fechas: nacimiento (obligatoria) y creatinina (opcional) con formato válido
             if "fecha_nacimiento" not in vacios:
-                fn, fn_ok, _ = self._parse_fecha(raw("fecha_nacimiento", fila))
-                if not fn_ok:
-                    err(nfila, "fecha_nacimiento", raw("fecha_nacimiento", fila), "Fecha inválida (use AAAA-MM-DD o DD/MM/AAAA).")
+                _, motivo = self._fecha_valida(raw("fecha_nacimiento", fila))
+                if motivo:
+                    err(nfila, "fecha_nacimiento", raw("fecha_nacimiento", fila), motivo)
             fc, fc_ok, fc_vacia = self._parse_fecha(raw("fecha_creatinina", fila))
             if not fc_vacia and not fc_ok and not self._vacio(raw("fecha_creatinina", fila)):
                 err(nfila, "fecha_creatinina", raw("fecha_creatinina", fila), "Fecha inválida (use AAAA-MM-DD o DD/MM/AAAA).")
 
-            # GENERO ∈ {F, M}
-            g = self._txt(raw("genero", fila)).upper()
-            if "genero" not in vacios and g not in GENERO_VALIDOS:
-                err(nfila, "genero", raw("genero", fila), "Valor no permitido (solo F o M).")
+            # GENERO ∈ {F, M} (regla compartida con población objeto)
+            if "genero" not in vacios and (motivo := self._motivo_genero(raw("genero", fila))):
+                err(nfila, "genero", raw("genero", fila), motivo)
 
-            # desc_tipo_poblacion: solo «Indígena» o «No indígena» (trim, sin distinguir mayúsculas ni
-            # tildes). Vacío, otro texto o una variante mal escrita → error con la fila y el valor hallado.
+            # desc_tipo_poblacion: solo «Indígena» o «No indígena» (regla compartida). Vacío, otro texto o
+            # una variante mal escrita → error con la fila y el valor hallado.
             dp_raw = raw("desc_tipo_poblacion", fila)
-            if _clave_tipo_pob(self._txt(dp_raw)) not in DESC_TIPO_POB_CANON:
-                dp_txt = "" if dp_raw is None else str(dp_raw)
-                err(nfila, "desc_tipo_poblacion", dp_raw,
-                    f"Valor no permitido en desc_tipo_poblacion (fila {nfila}): '{dp_txt}'. "
-                    f"Solo se permite '{SUS_DESC_INDIGENA}' o '{SUS_DESC_NO_INDIGENA}'.")
+            if motivo := self._motivo_tipo_poblacion(dp_raw, "desc_tipo_poblacion", nfila):
+                err(nfila, "desc_tipo_poblacion", dp_raw, motivo)
 
-            # ZONA ∈ {R1,R2,U1,U2}
-            z = self._txt(raw("zona", fila)).upper()
-            if "zona" not in vacios and z not in ZONA_VALIDOS:
-                err(nfila, "zona", raw("zona", fila), "Valor no permitido (solo R1, R2, U1, U2).")
+            # ZONA ∈ {R1,R2,U1,U2} (regla compartida)
+            if "zona" not in vacios and (motivo := self._motivo_zona(raw("zona", fila))):
+                err(nfila, "zona", raw("zona", fila), motivo)
 
             # (DEPARTAMENTO y MUNICIPIO contra el catálogo se validan en el paso 3)
 
-            # REGIMEN: únicamente S o C (exacto, en mayúscula; se quitan los espacios de los extremos).
-            # Se guarda el nombre completo (Subsidiado / Contributivo), igual que en población objeto.
-            rg = self._txt(raw("regimen", fila))
-            if "regimen" not in vacios and rg not in OBJ_REGIMEN:
-                err(nfila, "regimen", raw("regimen", fila), "Valor no permitido (solo S o C).")
+            # REGIMEN: únicamente S o C (regla compartida). Se guarda el nombre completo
+            # (Subsidiado / Contributivo), igual que en población objeto.
+            if "regimen" not in vacios and (motivo := self._motivo_regimen(raw("regimen", fila))):
+                err(nfila, "regimen", raw("regimen", fila), motivo)
 
             # PATOLOGIA ∈ {HTA, DM, MIXTO}
             pa = self._txt(raw("patologia", fila)).upper()
@@ -499,11 +597,9 @@ class CargaService:
             # Numéricos (opcionales): EDAD entero de 0 a 120; creatinina y TFG números (admite
             # coma decimal) que quepan en la columna NUMERIC(8,3)
             if not self._vacio(raw("edad", fila)):
-                ed = self._a_numero(self._txt(raw("edad", fila)))
-                if ed is None or not float(ed).is_integer():
-                    err(nfila, "edad", raw("edad", fila), "Debe ser un número entero.")
-                elif not 0 <= ed <= 120:
-                    err(nfila, "edad", raw("edad", fila), "Edad fuera de rango (0 a 120).")
+                _, motivo = self._edad_valida(raw("edad", fila))     # regla compartida
+                if motivo:
+                    err(nfila, "edad", raw("edad", fila), motivo)
             for canon in ("creatinina", "tfg"):
                 if self._vacio(raw(canon, fila)):
                     continue
@@ -550,20 +646,11 @@ class CargaService:
             if problema:
                 err(nfila, *problema)
 
-            # Prestador registrado: código de habilitación + NIT + razón social
-            cod = self._txt(raw("cod_habilitacion", fila))
-            if cod not in lk:
-                err(nfila, "cod_habilitacion", cod, "El prestador no está registrado en la tabla prestadores.")
-            else:
-                p = lk[cod]
-                nit = self._txt(raw("nit_prestador", fila))
-                if nit != p["nit"]:
-                    err(nfila, "nit_prestador", nit,
-                        f"El NIT no coincide con el prestador registrado (esperado: {p['nit']}).")
-                rz = self._txt(raw("razon_social", fila))
-                if rz.casefold() != p["razon"].casefold():
-                    err(nfila, "razon_social", rz,
-                        "La razón social no coincide con el prestador registrado.")
+            # Prestador registrado: código de habilitación + NIT + razón social (regla compartida)
+            for problema in self._errores_prestador(lk, self._txt(raw("cod_habilitacion", fila)),
+                                                    self._txt(raw("nit_prestador", fila)),
+                                                    self._txt(raw("razon_social", fila))):
+                err(nfila, *problema)
         return errores
 
     def _clasificar_existentes(self, datos: list, src_idx: dict, tabla: str = "base_pob_suceptible"):
@@ -665,18 +752,30 @@ class CargaService:
         if not data.get("cargado"):
             paso = data.get("paso_fallido")
             nombre = NOMBRES_PASOS.get(paso, "")
-            return (f"Paso {paso} ({nombre.lower()}): {data.get('total_errores', 0)} error(es). "
+            # Población objeto: cuántos usuarios ya están en la Población Susceptible
+            en_sus = (data.get("resumen_cruce") or {}).get("en_susceptible", 0)
+            aviso = f"{_fmt(en_sus)} usuario(s) ya están en la Población Susceptible. " if en_sus else ""
+            return (f"Paso {paso} ({nombre.lower()}): {data.get('total_errores', 0)} error(es). {aviso}"
                     "No se cargó ningún registro.")
         return (f"Carga aceptada: {_fmt(data['filas_ok'])} registro(s) cargado(s), "
                 f"{_fmt(data.get('omitidos_duplicado', 0))} duplicado(s) omitido(s), "
                 f"{_fmt(data.get('total_cambios_ips', 0))} cambio(s) de IPS (id_carga {data['id_carga']}).")
 
     @staticmethod
-    def _rechazo(paso: int, errores: list, total: int = 0) -> dict:
-        """Resultado de un proceso detenido en el paso indicado: no se cargó ningún registro."""
+    def _rechazo(paso: int, errores: list, total: int = 0, **extra) -> dict:
+        """Resultado de un proceso detenido en el paso indicado: no se cargó ningún registro.
+        extra: datos adicionales del paso (población objeto: en_susceptible y resumen_cruce)."""
         return {"cargado": False, "paso_fallido": paso, "pasos": _estado_pasos(paso, len(errores)),
                 "total_filas": total, "total_errores": len(errores), "errores": errores,
-                "duplicados": [], "cambios_ips": []}
+                "duplicados": [], "cambios_ips": [], **extra}
+
+    @staticmethod
+    def _resumen_cruce(total: int, errores: list, en_susceptible: list) -> dict:
+        """Resumen del paso 3 de población objeto: total de filas, filas válidas (sin ningún error de
+        cruce), usuarios encontrados en la Población Susceptible y otros errores de cruce."""
+        filas_con_error = {e["fila"] for e in errores}
+        return {"total_filas": total, "filas_validas": total - len(filas_con_error),
+                "en_susceptible": len(en_susceptible), "otros_errores": len(errores) - len(en_susceptible)}
 
     def _ejecutar_pasos(self, tipo: str, nombre_archivo: str, contenido: bytes, actor: int):
         """Ejecuta los 3 pasos en orden. Generador: informa el avance y devuelve el resultado."""
@@ -705,12 +804,16 @@ class CargaService:
         yield _progreso("datos", 1, 1, f"Paso 2 · Datos válidos en las {_fmt(total)} fila(s).")
 
         # ── PASO 3 · CRUCE CON LA BASE: prestador, departamento/municipio, duplicados, cambios de IPS ──
+        #    (población objeto, además: usuarios que ya están en la Población Susceptible)
+        extra = {}
         if tipo == "susceptible":
             errores = yield from self._cruce_susceptible(datos)
         else:
-            errores = yield from self._cruce_objeto(normalizadas)
+            errores, en_susceptible = yield from self._cruce_objeto(normalizadas)
+            extra = {"en_susceptible": en_susceptible,
+                     "resumen_cruce": self._resumen_cruce(total, errores, en_susceptible)}
         if errores:
-            return self._rechazo(3, errores, total)
+            return self._rechazo(3, errores, total, **extra)
         yield _progreso("duplicados", 0, 1, "Paso 3 · Buscando duplicados y cambios de IPS…")
         if tipo == "susceptible":
             tabla, modelo, tipo_base = "base_pob_suceptible", BasePobSusceptible, "POB_SUCEPTIBLE"
@@ -750,6 +853,7 @@ class CargaService:
             "error_insercion_ejemplo": None,
             "resumen": {"total": total, "cargados": cargados, "omitidos_duplicado": len(duplicados),
                         "cambios_ips": len(cambios_ips), "con_error_insercion": 0},
+            **extra,
         }
 
     def _registro_susceptible(self, fila) -> dict:
@@ -861,37 +965,8 @@ class CargaService:
                                        f"{len(esperados)} columnas.")
         return errores
 
-    @staticmethod
-    def _fecha_objeto(val):
-        """FECHA NACIMIENTO → (date | None, motivo_error | None).
-        Formato dd/mm/aaaa (texto). Si Excel la entrega como fecha real, también se acepta."""
-        if isinstance(val, datetime):
-            return val.date(), None
-        if isinstance(val, date):
-            return val, None
-        s = str(val).strip()
-        m = OBJ_FECHA_RE.fullmatch(s)
-        if not m:
-            return None, "Formato de fecha inválido (use dd/mm/aaaa, ej. 05/09/1980)."
-        try:
-            f = date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
-        except ValueError:
-            return None, "La fecha no existe en el calendario (revise día y mes)."
-        if f > date.today():
-            return None, "La fecha de nacimiento no puede ser posterior a hoy."
-        return f, None
-
-    @staticmethod
-    def _entero(val):
-        """EDAD / números enteros: acepta 45, 45.0 o '45'. Devuelve int o None si no es entero."""
-        if isinstance(val, bool):
-            return None
-        if isinstance(val, int):
-            return val
-        if isinstance(val, float):
-            return int(val) if val.is_integer() else None
-        s = str(val).strip()
-        return int(s) if re.fullmatch(r"\d+", s) else None
+    # (_fecha_objeto —solo dd/mm/aaaa— y _entero se reemplazaron por las reglas compartidas con la
+    #  población susceptible: _fecha_valida y _edad_valida.)
 
     @staticmethod
     def _nit_base(nit: str) -> str:
@@ -906,6 +981,10 @@ class CargaService:
     def _datos_objeto(self, datos: list):
         """PASO 2 (población objeto): valida los DATOS de TODAS las filas, sin consultar la base
         (no se detiene en el primer error). Las filas de datos empiezan en la fila 2 del Excel.
+        Las columnas que también tiene la población susceptible se validan con sus MISMAS reglas y
+        mensajes (_motivo_genero, _motivo_zona, _motivo_regimen, _motivo_tipo_poblacion, _fecha_valida,
+        _edad_valida); se conservan los controles propios de objeto: identificación alfanumérica,
+        CODIGO SIRIS numérico, EDAD obligatoria y fecha de nacimiento no posterior a hoy.
         Generador: informa el avance y devuelve (errores, filas_normalizadas); cada fila normalizada
         es el texto limpio de sus columnas + '_fila', '_fnac' y '_edad' (ya convertidos)."""
         errores, normalizadas = [], []
@@ -938,40 +1017,42 @@ class CargaService:
                 if t[col] and len(t[col]) > mx:
                     err(col, t[col], f"Supera la longitud máxima de la columna ({mx} caracteres).")
 
-            # 3) Numéricos: CODIGO SIRIS (solo dígitos) y EDAD (entero 0–120)
+            # 3) Numéricos: CODIGO SIRIS (solo dígitos; control propio de objeto) y EDAD (regla compartida:
+            #    entero de 0 a 120)
             if t["codigoSiris"] and not t["codigoSiris"].isdigit():
                 err("codigoSiris", t["codigoSiris"], "Debe ser numérico (solo dígitos).")
             edad = None
             if t["edad"]:
-                edad = self._entero(crudo["edad"])
-                if edad is None:
-                    err("edad", t["edad"], "Debe ser un número entero.")
-                elif not 0 <= edad <= 120:
-                    err("edad", t["edad"], "Edad fuera de rango (0 a 120).")
-                    edad = None
+                edad, motivo = self._edad_valida(crudo["edad"])
+                if motivo:
+                    err("edad", t["edad"], motivo)
 
-            # IDENTIFICACION: texto alfanumérico (letras y números, sin espacios ni símbolos)
+            # IDENTIFICACION: texto alfanumérico (letras y números, sin espacios ni símbolos; control propio)
             if t["identificacion"] and not t["identificacion"].isalnum():
                 err("identificacion", t["identificacion"],
                     "Solo se permiten letras y números (sin espacios, puntos ni guiones).")
 
-            # 4) Fecha de nacimiento dd/mm/aaaa, fecha real
+            # 4) Fecha de nacimiento: mismos formatos que la susceptible (regla compartida) y, además,
+            #    no puede ser posterior a hoy (control propio de objeto)
             fnac = None
             if t["fecha_nacimiento"]:
-                fnac, motivo = self._fecha_objeto(crudo["fecha_nacimiento"])
+                fnac, motivo = self._fecha_valida(crudo["fecha_nacimiento"])
+                if not motivo and fnac > date.today():
+                    fnac, motivo = None, "La fecha de nacimiento no puede ser posterior a hoy."
                 if motivo:
                     err("fecha_nacimiento", t["fecha_nacimiento"], motivo)
 
-            # 5) Listas cerradas (coincidencia exacta con trim; respeta mayúsculas y tildes)
-            if t["genero"] and t["genero"] not in OBJ_SEXO:
-                err("genero", t["genero"], "Valor no permitido (solo F o M).")
-            if t["zona"] and t["zona"] not in OBJ_AREA:
-                err("zona", t["zona"], "Valor no permitido (solo R1, R2, U1 o U2).")
-            if t["tipo_poblacion"] and t["tipo_poblacion"] not in OBJ_TIPO_POBLACION:
-                err("tipo_poblacion", t["tipo_poblacion"],
-                    MSG_TIPO_POBLACION)
-            if t["regimen"] and t["regimen"] not in OBJ_REGIMEN:
-                err("regimen", t["regimen"], "Valor no permitido (solo S o C).")
+            # 5) Listas cerradas: mismas reglas y mensajes de la población susceptible
+            #    (sin espacios en los extremos; SEXO, AREA y TIPO DE POBLACION sin distinguir mayúsculas)
+            if t["genero"] and (motivo := self._motivo_genero(t["genero"])):
+                err("genero", t["genero"], motivo)
+            if t["zona"] and (motivo := self._motivo_zona(t["zona"])):
+                err("zona", t["zona"], motivo)
+            if t["tipo_poblacion"] and (motivo := self._motivo_tipo_poblacion(
+                    t["tipo_poblacion"], OBJ_ETIQUETA["tipo_poblacion"], nfila)):
+                err("tipo_poblacion", t["tipo_poblacion"], motivo)
+            if t["regimen"] and (motivo := self._motivo_regimen(t["regimen"])):
+                err("regimen", t["regimen"], motivo)
 
             # (Prestador, departamento y municipio se cruzan con la base en el paso 3)
             errores.extend(errores_fila)
@@ -982,9 +1063,12 @@ class CargaService:
     def _cruce_objeto(self, normalizadas: list):
         """PASO 3 (población objeto): cruza cada fila (ya validada en el paso 2) con la base de datos.
           · Prestador registrado: el CODIGO HABILITACION debe existir en 'prestadores' (activos) y
-            su NIT y su razón social deben coincidir con los del archivo.
+            su NIT y su razón social deben coincidir con los del archivo (regla compartida con la
+            susceptible; aquí el NIT se compara sin dígito de verificación, como hasta ahora).
           · Departamento y municipio según el catálogo ÚNICO (el mismo de los selectores).
-        Generador: informa el avance y devuelve la lista de errores."""
+          · Población Susceptible: el usuario (tipo de documento + identificación) NO puede estar ya en
+            base_pob_suceptible (una sola consulta para todo el archivo; ver _en_susceptible).
+        Generador: informa el avance y devuelve (errores, usuarios_en_susceptible)."""
         errores = []
         lk = self._prestadores_lookup()
         total, cada = len(normalizadas), _cada(len(normalizadas))
@@ -999,34 +1083,72 @@ class CargaService:
                 errores.append({"fila": nfila, "columna": OBJ_ETIQUETA.get(col, col),
                                 "valor": "" if valor is None else str(valor), "motivo": motivo})
 
-            # Prestador registrado: código de habilitación + NIT + razón social
-            cod = t["cod_habilitacion"]
-            p = lk.get(cod)
-            if not p:
-                err("cod_habilitacion", cod,
-                    "Prestador no registrado: el código de habilitación no existe en la tabla de prestadores.")
-            else:
-                if self._nit_base(t["nit_prestador"]) != self._nit_base(p["nit"]):
-                    err("nit_prestador", t["nit_prestador"],
-                        f"Prestador no registrado: el NIT no corresponde al código {cod} (registrado: {p['nit']}).")
-                if self._razon_comparable(t["razon_social"]) != self._razon_comparable(p["razon"]):
-                    err("razon_social", t["razon_social"],
-                        f"Prestador no registrado: la IPS no corresponde al código {cod} (registrada: {p['razon']}).")
+            # Prestador registrado: código de habilitación + NIT + razón social (regla compartida)
+            for problema in self._errores_prestador(lk, t["cod_habilitacion"], t["nit_prestador"],
+                                                    t["razon_social"], tolerante=True):
+                err(*problema)
 
             # Departamento y municipio: existen en el catálogo y el municipio es del departamento
             problema = self._error_geo(t["departamento"], t["municipio"])
             if problema:
                 err(*problema)
-        return errores
+
+        # Usuarios que ya están en la Población Susceptible: bloquean la carga como cualquier otro error
+        yield _progreso("cruce", total, total, "Paso 3 · Comparando con la base de Población Susceptible…")
+        en_susceptible = self._en_susceptible(normalizadas)
+        for u in en_susceptible:
+            errores.append({"fila": u["fila"], "columna": OBJ_ETIQUETA["identificacion"],
+                            "valor": u["identificacion"], "motivo": MSG_EN_SUSCEPTIBLE.format(**u)})
+        errores.sort(key=lambda e: e["fila"])        # los errores de cada fila quedan juntos
+        return errores, en_susceptible
+
+    @staticmethod
+    def _clave_documento(tipo_id, identificacion) -> tuple[str, str]:
+        """Clave de un usuario para cruzar las bases: tipo de documento + identificación, sin espacios
+        en los extremos y en mayúsculas (« cc », « qa1 » → ('CC', 'QA1'))."""
+        return CargaService._txt(tipo_id).upper(), CargaService._txt(identificacion).upper()
+
+    def _en_susceptible(self, normalizadas: list) -> list[dict]:
+        """Usuarios del archivo de población objeto que YA están en base_pob_suceptible: mismo tipo de
+        documento + identificación, comparados sin espacios en los extremos y en mayúsculas.
+        UNA sola consulta para todo el archivo (no una por fila): los pares del archivo van en dos
+        arreglos (unnest) y se cruzan contra el índice ix_pobsus_documento (script 39).
+        Devuelve, en el orden del archivo, [{fila, tipo_id, identificacion, nombre, razon_social,
+        cod_habilitacion}]: tipo, identificación y nombre tal como vienen en el archivo; razón social y
+        código, los del prestador con que figura en la Población Susceptible (el registro más reciente
+        si figura varias veces)."""
+        claves = sorted({self._clave_documento(t["tipo_id"], t["identificacion"]) for t in normalizadas})
+        if not claves:
+            return []
+        sql = text("""
+            SELECT DISTINCT ON (a.tipo, a.ident) a.tipo, a.ident, s.razon_social, s.cod_habilitacion
+            FROM unnest(CAST(:tipos AS text[]), CAST(:idents AS text[])) AS a(tipo, ident)
+            JOIN base_pob_suceptible s
+              ON UPPER(TRIM(s.identificacion)) = a.ident AND UPPER(TRIM(s.tipo_id)) = a.tipo
+            ORDER BY a.tipo, a.ident, s.id DESC
+        """)
+        filas = self.db.execute(sql, {"tipos": [c[0] for c in claves], "idents": [c[1] for c in claves]})
+        hallados = {(r.tipo, r.ident): r for r in filas}
+        usuarios = []
+        for t in normalizadas:
+            h = hallados.get(self._clave_documento(t["tipo_id"], t["identificacion"]))
+            if h:
+                usuarios.append({"fila": t["_fila"], "tipo_id": t["tipo_id"], "identificacion": t["identificacion"],
+                                 "nombre": t["nombre_completo"], "razon_social": (h.razon_social or "").strip(),
+                                 "cod_habilitacion": (h.cod_habilitacion or "").strip()})
+        return usuarios
 
     @staticmethod
     def _registro_objeto(t: dict) -> dict:
-        """Fila de población objeto ya validada → registro con los nombres REALES de base_pob_objeto."""
+        """Fila de población objeto ya validada → registro con los nombres REALES de base_pob_objeto.
+        SEXO y AREA se guardan en mayúscula y TIPO DE POBLACION en su forma canónica («Indígena» /
+        «No indígena»), porque la validación (compartida con la susceptible) no distingue mayúsculas."""
         return {
             "codigoSiris": t["codigoSiris"], "tipo_id": t["tipo_id"],
             "identificacion": t["identificacion"], "nombre_completo": t["nombre_completo"],
-            "genero": t["genero"], "fecha_nacimiento": t["_fnac"], "edad": t["_edad"],
-            "zona": t["zona"], "tipo_poblacion": t["tipo_poblacion"],
+            "genero": t["genero"].upper(), "fecha_nacimiento": t["_fnac"], "edad": t["_edad"],
+            "zona": t["zona"].upper(),
+            "tipo_poblacion": DESC_TIPO_POB_CANON.get(_clave_tipo_pob(t["tipo_poblacion"]), t["tipo_poblacion"]),
             "telefono": t["telefono"] or None,
             "nit_prestador": t["nit_prestador"], "cod_habilitacion": t["cod_habilitacion"],
             "razon_social": t["razon_social"], "departamento": t["departamento"], "municipio": t["municipio"],

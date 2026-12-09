@@ -271,6 +271,124 @@ def test_objeto_estructura_incorrecta(client, h_admin, pss):
     assert r.status_code in (200, 422) and (j["data"] is None or j["data"].get("cargado") is False), j
 
 
+# ──────────── Objeto: mismas reglas de la susceptible + controles propios ────────────
+def test_objeto_aplica_las_reglas_de_la_susceptible(client, db, h_admin, pss):
+    """SEXO, AREA y TIPO DE POBLACION sin distinguir mayúsculas y fecha AAAA-MM-DD (reglas de la
+    susceptible): se aceptan y se guardan en su forma canónica."""
+    data, err = _errores(subir_carga(client, h_admin, "objeto", _obj([_fila_obj(
+        pss, identificacion="QAREGLAS", genero=" f ", zona="u1", tipo_poblacion="no INDIGENA",
+        fecha_nacimiento="1960-05-01", edad="66")])))
+    assert data["cargado"] is True, err
+    fila = db.execute(text("SELECT genero, zona, tipo_poblacion, fecha_nacimiento, edad FROM base_pob_objeto "
+                           "WHERE id_carga = :c"), {"c": data["id_carga"]}).first()
+    assert tuple(fila) == ("F", "U1", "No indígena", date(1960, 5, 1), 66)
+
+
+@pytest.mark.parametrize("cambios, columna, motivo", [
+    # Reglas compartidas: mismos mensajes que la población susceptible
+    ({"fecha_nacimiento": "31/02/1990"}, "FECHA NACIMIENTO", "Fecha inválida (use AAAA-MM-DD o DD/MM/AAAA)."),
+    ({"zona": "U9"}, "AREA DE RESIDENCIA", "Valor no permitido (solo R1, R2, U1, U2)."),
+    ({"edad": "abc"}, "EDAD", "Debe ser un número entero."),
+    # Controles propios de población objeto (se conservan)
+    ({"fecha_nacimiento": "01/01/2999"}, "FECHA NACIMIENTO", "La fecha de nacimiento no puede ser posterior a hoy."),
+    ({"codigoSiris": "12A"}, "CODIGO SIRIS", "Debe ser numérico (solo dígitos)."),
+    ({"edad": None}, "EDAD", "Campo obligatorio vacío."),
+])
+def test_objeto_reglas_compartidas_y_controles_propios(client, h_admin, pss, cambios, columna, motivo):
+    data, err = _errores(subir_carga(client, h_admin, "objeto", _obj([_fila_obj(pss, **cambios)])))
+    assert data["cargado"] is False and data["paso_fallido"] == 2 and (columna, motivo) in err, err
+
+
+def test_objeto_prestador_con_los_mensajes_de_la_susceptible(client, h_admin, pss):
+    data, err = _errores(subir_carga(client, h_admin, "objeto", _obj([_fila_obj(pss, cod_habilitacion="000000000000")])))
+    assert data["paso_fallido"] == 3
+    assert ("CODIGO HABILITACION", "El prestador no está registrado en la tabla prestadores.") in err, err
+
+
+# ──────────── Objeto: cruce contra la Población Susceptible (paso 3) ────────────
+MSG_EN_SUS = ("El usuario {} {} (fila {}) ya se encuentra en la base de Población Susceptible; "
+              "no debe cargarse en Población Objeto.")
+
+
+def _cargar_susceptible(client, h_admin, pss, **cambios):
+    """Deja un usuario en base_pob_suceptible (carga real) para cruzarlo con la población objeto."""
+    data, err = _errores(subir_carga(client, h_admin, "susceptible", _sus([fila_susceptible(pss, **cambios)])))
+    assert data["cargado"] is True, err
+
+
+def test_objeto_valido_no_esta_en_susceptible_y_trae_resumen_del_cruce(client, db, h_admin, pss):
+    # Misma identificación pero OTRO tipo de documento: no es el mismo usuario
+    _cargar_susceptible(client, h_admin, pss, identificacion="QAOBJV1", tipo_id="TI")
+    data, err = _errores(subir_carga(client, h_admin, "objeto", _obj([
+        _fila_obj(pss, identificacion="QAOBJV1", tipo_id="CC"), _fila_obj(pss, identificacion="QAOBJV2")])))
+    assert data["cargado"] is True and data["filas_ok"] == 2, err
+    assert data["en_susceptible"] == []
+    assert data["resumen_cruce"] == {"total_filas": 2, "filas_validas": 2, "en_susceptible": 0, "otros_errores": 0}
+
+
+def test_objeto_usuario_en_susceptible_bloquea_la_carga_y_se_lista(client, db, h_admin, pss):
+    _cargar_susceptible(client, h_admin, pss, identificacion="QAENSUS1", tipo_id="CC")
+    antes = db.execute(text("SELECT COUNT(*) FROM base_pob_objeto")).scalar()
+    filas = [_fila_obj(pss, identificacion="QAOBJOK"),                                         # fila 2: válida
+             _fila_obj(pss, identificacion="QAENSUS1", nombre_completo="USUARIO REPETIDO"),     # fila 3: en susceptible
+             _fila_obj(pss, identificacion="QAOBJMAL", cod_habilitacion="000000000000")]        # fila 4: otro error
+    data, err = _errores(subir_carga(client, h_admin, "objeto", _obj(filas)))
+    assert data["cargado"] is False and data["paso_fallido"] == 3, data
+    assert ("IDENTIFICACION", MSG_EN_SUS.format("CC", "QAENSUS1", 3)) in err, err
+    assert data["en_susceptible"] == [{
+        "fila": 3, "tipo_id": "CC", "identificacion": "QAENSUS1", "nombre": "USUARIO REPETIDO",
+        "razon_social": pss["razon_social"].strip(), "cod_habilitacion": pss["codigo_habilitacion"].strip()}]
+    assert data["resumen_cruce"] == {"total_filas": 3, "filas_validas": 1, "en_susceptible": 1, "otros_errores": 1}
+    assert "1 usuario(s) ya están en la Población Susceptible" in subir_carga(
+        client, h_admin, "objeto", _obj(filas)).json()["message"]
+    assert db.execute(text("SELECT COUNT(*) FROM base_pob_objeto")).scalar() == antes     # no se cargó nada
+
+
+def test_objeto_en_susceptible_con_espacios_y_minusculas(client, h_admin, pss):
+    """Tipo de documento e identificación se comparan sin espacios en los extremos y en mayúsculas."""
+    _cargar_susceptible(client, h_admin, pss, identificacion="QAENSUS2", tipo_id="CC")
+    data, err = _errores(subir_carga(client, h_admin, "objeto", _obj([
+        _fila_obj(pss, identificacion="  qaensus2 ", tipo_id=" cc ")])))
+    assert data["cargado"] is False and data["paso_fallido"] == 3, data
+    assert [(u["fila"], u["tipo_id"], u["identificacion"]) for u in data["en_susceptible"]] == [(2, "cc", "qaensus2")]
+    assert ("IDENTIFICACION", MSG_EN_SUS.format("cc", "qaensus2", 2)) in err, err
+
+
+def test_procesar_objeto_en_susceptible_informa_avance_y_resumen(client, h_admin, pss):
+    _cargar_susceptible(client, h_admin, pss, identificacion="QAENSUS3")
+    _, lineas = _procesar(client, h_admin, "objeto", _obj([_fila_obj(pss, identificacion="QAENSUS3")]))
+    final = lineas[-1]["data"]
+    assert final["cargado"] is False and final["paso_fallido"] == 3
+    assert [p["estado"] for p in final["pasos"]] == ["validado", "validado", "con_errores"]
+    assert final["resumen_cruce"]["en_susceptible"] == 1 and len(final["en_susceptible"]) == 1
+    assert any("Población Susceptible" in j["data"]["mensaje"] for j in lineas[:-1])
+
+
+def test_susceptible_no_cambia_ni_se_cruza_con_objeto(client, db, h_admin, pss):
+    """La población susceptible conserva su comportamiento: no se compara contra la población objeto
+    ni trae el resumen del cruce de objeto."""
+    data_obj, err = _errores(subir_carga(client, h_admin, "objeto", _obj([_fila_obj(pss, identificacion="QACRUCE1")])))
+    assert data_obj["cargado"] is True, err
+    data, err = _errores(subir_carga(client, h_admin, "susceptible",
+                                     _sus([fila_susceptible(pss, identificacion="QACRUCE1")])))
+    assert data["cargado"] is True and data["filas_ok"] == 1, err
+    assert "en_susceptible" not in data and "resumen_cruce" not in data
+
+
+def test_descargar_listado_en_susceptible_excel(client, h_admin):
+    from openpyxl import load_workbook
+    import io
+    usuarios = [{"fila": 3, "tipo_id": "CC", "identificacion": "QAENSUS1", "nombre": "USUARIO REPETIDO",
+                 "razon_social": "IPS DE PRUEBA", "cod_habilitacion": "522240091401"}]
+    r = client.post("/api/admin/cargas/listado-susceptible", json=usuarios, headers=h_admin)
+    assert r.status_code == 200 and r.headers["content-type"].startswith(
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    filas = list(load_workbook(io.BytesIO(r.content)).active.iter_rows(values_only=True))
+    assert filas[0] == ("Fila", "Tipo documento", "Identificación", "Nombre",
+                        "Prestador en Población Susceptible", "Código habilitación")
+    assert filas[1] == (3, "CC", "QAENSUS1", "USUARIO REPETIDO", "IPS DE PRUEBA", "522240091401")
+
+
 # ───────────────────── Plantillas de cargue (Descargar plantilla) ─────────────────────
 def _plantilla(client, h_admin, tipo):
     from openpyxl import load_workbook
@@ -370,13 +488,13 @@ def test_susceptible_direccion_mas_larga_que_la_columna(client, h_admin, pss):
 
 # ───────────────────── Tipo de población ─────────────────────
 # Las dos bases: solo «Indígena» / «No indígena» (antes «Comunidades indígenas» / «Otro grupo poblacional»)
-MSG_TIPO = 'Valor no permitido (solo "Indígena" o "No indígena").'
 NO_INDIGENA_NFD = "No indígena"          # tilde combinada (NFD)
 
 
-def _msg_desc(fila, valor):
-    """Mensaje de la validación de desc_tipo_poblacion (población susceptible)."""
-    return (f"Valor no permitido en desc_tipo_poblacion (fila {fila}): '{valor}'. "
+def _msg_desc(fila, valor, columna="desc_tipo_poblacion"):
+    """Mensaje de la validación del tipo de población: el mismo en las dos bases (en población objeto,
+    con la columna TIPO DE POBLACION)."""
+    return (f"Valor no permitido en {columna} (fila {fila}): '{valor}'. "
             "Solo se permite 'Indígena' o 'No indígena'.")
 
 
@@ -412,7 +530,8 @@ def test_susceptible_desc_tipo_poblacion_no_permitido(client, db, h_admin, pss, 
 @pytest.mark.parametrize("valor", ["Otro grupo poblacional", "Comunidades indígenas"])
 def test_objeto_rechaza_valores_anteriores(client, h_admin, pss, valor):
     data, err = _errores(subir_carga(client, h_admin, "objeto", _obj([_fila_obj(pss, tipo_poblacion=valor)])))
-    assert data["cargado"] is False and ("TIPO DE POBLACION", MSG_TIPO) in err, err
+    assert data["cargado"] is False
+    assert ("TIPO DE POBLACION", _msg_desc(2, valor, "TIPO DE POBLACION")) in err, err
 
 
 @pytest.mark.parametrize("valor", ["Indígena", " No indígena "])

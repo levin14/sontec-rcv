@@ -155,6 +155,28 @@ def plantilla_columnas(tipo: str = "susceptible", db: Session = Depends(get_db))
 # (Se quitó POST /cargas/validar: «Cargar» valida la estructura en su paso 1)
 
 
+class UsuarioEnSusceptibleIn(BaseModel):
+    """Usuario del archivo de población objeto que ya está en la Población Susceptible (modal de carga)."""
+    fila: int | None = None
+    tipo_id: str | None = None
+    identificacion: str | None = None
+    nombre: str | None = None
+    razon_social: str | None = None
+    cod_habilitacion: str | None = None
+
+
+@router.post("/cargas/listado-susceptible", dependencies=[Depends(require_permiso(MOD_B, "ver"))])
+def listado_en_susceptible(usuarios: list[UsuarioEnSusceptibleIn]):
+    """«Descargar listado (Excel)»: los usuarios del archivo de población objeto que ya están en la
+    Población Susceptible (los que muestra el modal de resultado), para depurar el archivo."""
+    data = CargaService.listado_en_susceptible_bytes([u.model_dump() for u in usuarios])
+    return StreamingResponse(
+        io.BytesIO(data),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="usuarios_en_poblacion_susceptible.xlsx"'},
+    )
+
+
 @router.post("/cargas", dependencies=[Depends(require_permiso(MOD_B, "crear"))])
 async def subir_carga(tipo: str = Form(...), archivo: UploadFile = File(...),
                       claims: dict = Depends(get_current_claims), db: Session = Depends(get_db)):

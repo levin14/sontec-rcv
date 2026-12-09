@@ -2,7 +2,8 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 // (plantillaColumnas ya no se usa aquí: la lista de columnas se reemplazó por un texto informativo)
 // procesarCarga: «Cargar» en 3 pasos informando el avance (reemplaza a subirCarga en esta pantalla)
 // (Se quitó «Validar estructura»: la validación completa se hace al pulsar «Cargar»)
-import { listarCargas, procesarCarga, descargarPlantilla } from '../../api/admin';
+// descargarListadoSusceptible: Excel de los usuarios de población objeto que ya están en la susceptible
+import { listarCargas, procesarCarga, descargarPlantilla, descargarListadoSusceptible } from '../../api/admin';
 
 export default function AdminBases() {
   const [cargas, setCargas] = useState([]);
@@ -127,12 +128,16 @@ export default function AdminBases() {
             <> Población susceptible: hoja <strong>POB_SUSCEPTIBLE</strong> con las 25 columnas en el orden de la
               plantilla; en <code>desc_tipo_poblacion</code> solo se permite <strong>Indígena</strong> o{' '}
               <strong>No indígena</strong>.</>)}
-          {/* Reglas propias de la población objeto (validación estricta en el backend) */}
+          {/* Reglas de la población objeto: las mismas de la susceptible en las columnas que comparten,
+              más el cruce contra la Población Susceptible en el paso 3 */}
           {tipo === 'objeto' && (
             <> Población objeto: hoja <strong>BASE POBLACÓN OBJETO</strong> con las 18 columnas en el orden de la
-              plantilla; fecha de nacimiento en formato <code>dd/mm/aaaa</code>; sexo F/M; área R1, R2, U1 o U2;
-              tipo de población <strong>Indígena</strong> o <strong>No indígena</strong>; régimen S o C; el prestador (código, NIT e IPS) debe estar registrado. Si hay un solo error, no se
-              carga ningún registro.</>)}
+              plantilla; se validan con las mismas reglas de la población susceptible (fecha de nacimiento{' '}
+              <code>DD/MM/AAAA</code> o <code>AAAA-MM-DD</code>; sexo F/M; área R1, R2, U1 o U2; tipo de población{' '}
+              <strong>Indígena</strong> o <strong>No indígena</strong>; régimen S o C; el prestador —código, NIT e
+              IPS— debe estar registrado). En el paso 3 se cruza con la <strong>Población Susceptible</strong>: un
+              usuario (tipo de documento + identificación) que ya esté allí no puede cargarse en Población Objeto.
+              Si hay un solo error, no se carga ningún registro.</>)}
         </div>
 
         {/* Barra de avance de «Cargar» (reemplaza el aviso «Validando y procesando el archivo…»).
@@ -241,14 +246,14 @@ const ESTADO_PASO = {
 // 100.000 filas, todas duplicadas) pintarlas todas congela el navegador. El CSV trae TODAS.
 const MAX_FILAS_TABLA = 1000;
 
-// Aviso bajo la tabla cuando hay más filas de las que se muestran
-function AvisoRecorte({ total }) {
+// Aviso bajo la tabla cuando hay más filas de las que se muestran (`boton`: el botón de descarga de esa tabla)
+function AvisoRecorte({ total, boton = 'Descargar CSV' }) {
   if (total <= MAX_FILAS_TABLA) return null;
   return (
     <div className="small text-muted mt-1">
       <i className="fas fa-circle-info me-1"></i>
       Se muestran las primeras {MAX_FILAS_TABLA.toLocaleString('es-CO')} de {total.toLocaleString('es-CO')}.
-      Use <strong>Descargar CSV</strong> para verlas todas.
+      Use <strong>{boton}</strong> para verlas todas.
     </div>
   );
 }
@@ -268,6 +273,7 @@ function descargarCSV(nombre, encabezados, filas) {
 /**
  * Modal con el resultado de la carga: resumen (verde si exitosa), errores,
  * duplicados exactos omitidos y cambios de IPS. Organizado en pestañas.
+ * Población objeto: además, el resumen del paso 3 y los usuarios que ya están en la Población Susceptible.
  */
 function ModalResultadoCarga({ resultado, onCerrar }) {
   const cargado = !!resultado.cargado;
@@ -275,9 +281,31 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
   const duplicados = resultado.duplicados || [];
   const cambios = resultado.cambios_ips || [];
   const resumen = resultado.resumen;
+  // Solo población objeto (y solo si se ejecutó el paso 3): usuarios ya en la susceptible y resumen del cruce
+  const enSus = resultado.en_susceptible || [];
+  const resumenCruce = resultado.resumen_cruce;
 
   // Pestaña inicial: si no se cargó, mostrar errores; si se cargó, el resumen
   const [tab, setTab] = useState(cargado ? 'resumen' : 'errores');
+  const [descargando, setDescargando] = useState(false);
+  const [msgDescarga, setMsgDescarga] = useState('');
+
+  // «Descargar listado (Excel)»: los usuarios que ya están en la Población Susceptible, para depurar el archivo
+  async function descargarListado() {
+    setDescargando(true); setMsgDescarga('');
+    try {
+      const resp = await descargarListadoSusceptible(enSus);
+      const url = window.URL.createObjectURL(new Blob([resp.data]));
+      const a = document.createElement('a');
+      a.href = url; a.download = 'usuarios_en_poblacion_susceptible.xlsx';
+      document.body.appendChild(a); a.click(); a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (e) {
+      setMsgDescarga('No se pudo descargar el listado: ' + (e.message || ''));
+    } finally {
+      setDescargando(false);
+    }
+  }
 
   const Chip = ({ activa, onClick, children, n, color }) => (
     <button className={`nav-link${activa ? ' active' : ''}`} onClick={onClick} type="button">
@@ -327,10 +355,29 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
               </li>
             </ul>)}
 
+          {/* Población objeto: resumen del paso 3 (cruce con la base de datos y con la Población Susceptible) */}
+          {resumenCruce && (
+            <>
+              <div className="small text-muted mb-1">Paso 3 · Cruce con la base de datos</div>
+              <div className="row g-2 mb-2">
+                {[['Total de filas', resumenCruce.total_filas, '#3d4a5c'],
+                  ['Filas válidas', resumenCruce.filas_validas, '#198754'],
+                  ['En Población Susceptible', resumenCruce.en_susceptible, '#dc3545'],
+                  ['Otros errores', resumenCruce.otros_errores, '#fd7e14']].map(([lbl, val, col]) => (
+                  <div className="col-6 col-md-3" key={lbl}>
+                    <div className="metric-card text-center">
+                      <div className="metric-val" style={{ color: col }}>{Number(val || 0).toLocaleString('es-CO')}</div>
+                      <div className="metric-lbl">{lbl}</div>
+                    </div>
+                  </div>))}
+              </div>
+            </>)}
+
           {/* Pestañas */}
           <ul className="nav nav-tabs nt-tabs mb-2">
             {cargado && <li className="nav-item"><Chip activa={tab === 'resumen'} onClick={() => setTab('resumen')}>Resumen</Chip></li>}
             {errores.length > 0 && <li className="nav-item"><Chip activa={tab === 'errores'} onClick={() => setTab('errores')} n={errores.length} color="danger">Errores</Chip></li>}
+            {enSus.length > 0 && <li className="nav-item"><Chip activa={tab === 'sus'} onClick={() => setTab('sus')} n={enSus.length} color="danger">En Población Susceptible</Chip></li>}
             <li className="nav-item"><Chip activa={tab === 'dup'} onClick={() => setTab('dup')} n={duplicados.length} color="warning">Duplicados</Chip></li>
             <li className="nav-item"><Chip activa={tab === 'ips'} onClick={() => setTab('ips')} n={cambios.length} color="info">Cambios de IPS</Chip></li>
           </ul>
@@ -395,6 +442,39 @@ function ModalResultadoCarga({ resultado, onCerrar }) {
                 </table>
               </div>
               <AvisoRecorte total={errores.length} />
+            </>
+          )}
+
+          {/* USUARIOS QUE YA ESTÁN EN LA POBLACIÓN SUSCEPTIBLE (población objeto) */}
+          {tab === 'sus' && (
+            <>
+              <div className="d-flex mb-1 align-items-center">
+                <span className="small text-muted">
+                  Estos usuarios ya están en la base de <strong>Población Susceptible</strong> y no deben cargarse en
+                  Población Objeto. Quítelos del archivo y vuelva a cargarlo.</span>
+                <button className="btn btn-xs btn-outline-danger ms-auto" onClick={descargarListado} disabled={descargando}>
+                  {descargando ? <span className="spinner-border spinner-border-sm me-1"></span> : <i className="fas fa-file-excel me-1"></i>}
+                  Descargar listado (Excel)
+                </button>
+              </div>
+              {msgDescarga && <div className="alert alert-warning py-1 px-2 mb-1" style={{ fontSize: '.75rem' }}>{msgDescarga}</div>}
+              <div className="tbl-scroll" style={{ maxHeight: 360 }}>
+                <table className="table table-bordered s-tbl mb-0" style={{ minWidth: 720 }}>
+                  <thead><tr><th style={{ width: 60 }}>Fila</th><th style={{ width: 90 }}>Tipo doc.</th><th>Identificación</th>
+                    <th>Nombre</th><th>Prestador en Población Susceptible</th></tr></thead>
+                  <tbody>
+                    {enSus.slice(0, MAX_FILAS_TABLA).map((u, i) => (
+                      <tr key={i}>
+                        <td className="text-center">{u.fila}</td>
+                        <td>{u.tipo_id}</td>
+                        <td><code>{u.identificacion}</code></td>
+                        <td>{u.nombre}</td>
+                        <td><span className="d-block">{u.razon_social || '—'}</span><small className="text-muted">{u.cod_habilitacion}</small></td>
+                      </tr>))}
+                  </tbody>
+                </table>
+              </div>
+              <AvisoRecorte total={enSus.length} boton="Descargar listado (Excel)" />
             </>
           )}
 

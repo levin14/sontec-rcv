@@ -37,6 +37,9 @@ export const geoMunicipios    = (d) => api.get('/admin/geo/municipios', { params
 export const listarCargas = ()          => api.get('/admin/cargas').then(r => r.data);
 export const descargarPlantilla = (tipo) =>
   api.get('/admin/cargas/plantilla', { params: { tipo }, responseType: 'blob' });
+// Excel con los usuarios del archivo de población objeto que ya están en la Población Susceptible
+export const descargarListadoSusceptible = (usuarios) =>
+  api.post('/admin/cargas/listado-susceptible', usuarios, { responseType: 'blob' });
 // Encabezados de la plantilla (sincronizados con el backend, sin id/id_carga)
 export const plantillaColumnas = (tipo) =>
   api.get('/admin/cargas/plantilla-columnas', { params: { tipo } }).then(r => r.data);
