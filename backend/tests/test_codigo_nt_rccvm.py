@@ -156,15 +156,19 @@ def test_script_45_migra_la_nt_y_conserva_poblacion_contrato_y_evaluacion(client
     _ejecutar_script_45(db)
     assert db.execute(text("SELECT codigo_nt FROM notas_tecnicas WHERE id = :i"), {"i": id_nt}).scalar() == codigo
 
-    # Excel descargados con el código nuevo (nombre del archivo y celda «Id»)
+    # Excel descargados con el código nuevo (nombre del archivo y celda «Id»). El nombre lleva además el
+    # código DANE del municipio del prestador (script 47), si lo tiene
+    dane = db.execute(text("SELECT p.codigo_dane FROM notas_tecnicas nt JOIN prestadores p ON p.id = nt.id_prestador "
+                           "WHERE nt.id = :i"), {"i": id_nt}).scalar()
+    sufijo = f"-{dane}" if dane else ""
     r = client.get(f"/api/notas/{id_nt}/poblacion-excel", headers=h_admin)
     assert r.status_code == 200, r.text
-    assert f'filename="{codigo}.xlsx"' in r.headers["content-disposition"]
+    assert f'filename="{codigo}{sufijo}.xlsx"' in r.headers["content-disposition"]
     libro = load_workbook(io.BytesIO(r.content))
     ws = libro["NT_RCV OK"] if "NT_RCV OK" in libro.sheetnames else libro["NT_RCV"]
     assert ws["C4"].value == codigo
     x = client.get(f"/api/evaluacion-nt/{id_ev}/excel", headers=h_admin)
-    assert x.status_code == 200 and f'filename="evaluacion_{codigo}_2027_T1.xlsx"' in x.headers["content-disposition"]
+    assert x.status_code == 200 and f'filename="evaluacion-{codigo}{sufijo}-2027-T1.xlsx"' in x.headers["content-disposition"]
 
 
 def test_script_45_se_detiene_si_quedaria_un_codigo_repetido(db):

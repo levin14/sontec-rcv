@@ -547,3 +547,6 @@ def test_direccion_de_la_poblacion_llega_a_la_foto_y_al_excel_de_la_nt(client, d
     ws = load_workbook(io.BytesIO(r.content), read_only=True)["BASE POBLACION SUCEPTIBLE"]
     filas = {f[2]: f[16] for f in ws.iter_rows(min_row=2, max_row=4, values_only=True)}   # C → Q
     assert filas == {"QANT1": "CALLE QA 1", "QANT2": None, "QANT3": None}
+    # PATOLOGIA (T) como en la BD: «MIXTO», no «MIXTOS» (la hoja de la NT cuenta «MIXTO» en H4 y C24)
+    pats = {f[2]: f[19] for f in ws.iter_rows(min_row=2, max_row=4, values_only=True)}   # C → T
+    assert pats == {"QANT1": "HTA", "QANT2": "DM", "QANT3": "MIXTO"}

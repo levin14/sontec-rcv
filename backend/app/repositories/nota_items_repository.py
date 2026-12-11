@@ -2,12 +2,12 @@
 servicios/tecnologías, medicamentos y las bases de población (susceptible/objeto).
 
 Toda consulta/operación va acotada por el id de la NT (no afecta otras NT).
-Servicios: frec_anual_cache (K FRECUENCIA DE USO), frec_mensual_cache (K / P) y costo_total
-(O VALOR TOTAL = valor unitario × intervenciones anuales) los calcula recalcular_servicios() con la
-función ÚNICA app.services.calculo_servicio (fórmulas de la Plantilla Nota Técnica 2027 V2) para el
-PERIODO de la NT. Medicamentos: el COSTO DEL PERÍODO (N = frec. mensual × población × P × costo
-unitario) lo calcula calcular_medicamento y el total, total_medicamentos; costo_anual sigue siendo una
-columna GENERADA en la BD (referencia a 12 meses, solo informativa: nunca se escribe).
+Servicios: frec_anual_cache (K FRECUENCIA DE USO) y frec_mensual_cache (K / P) los calcula
+recalcular_servicios() con la función ÚNICA app.services.calculo_servicio (fórmulas de la Plantilla Nota
+Técnica 2027 V2) para el PERIODO de la NT; costo_total (O VALOR TOTAL = tarifa × K × población) lo
+mantiene la base (trigger del script 46). Medicamentos: el COSTO DEL PERÍODO (N = frec. mensual ×
+población × P × costo unitario) lo calcula calcular_medicamento y el total, total_medicamentos;
+costo_anual sigue siendo una columna GENERADA en la BD (referencia a 12 meses, solo informativa: nunca se escribe).
 """
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -87,6 +87,18 @@ class NotaItemsRepository:
                AND s.id_nota_tecnica = :id
                AND TRIM(c.codigo_cups) = TRIM(:cups)
         """), {"tar": tarifa, "id": id_nt, "cups": codigo_cups}).rowcount or 0
+
+    def tomar_tarifas_catalogo(self, id_nt: int) -> int:
+        """VALOR UNITARIO de cada servicio de ESTA NT = tarifa actual del catálogo (tarifa_referencia).
+        Solo cambia las filas cuya tarifa es distinta; no toca tarifa_enviada (versión enviada).
+        Devuelve cuántas filas cambió (los totales los recalcula recalcular_totales y el trigger)."""
+        return self.db.execute(text("""
+            UPDATE nt_cv_servicios_nt s SET tarifa = COALESCE(c.tarifa_referencia, 0)
+              FROM nt_cv_catalogo_servicios c
+             WHERE c.id = s.id_catalogo
+               AND s.id_nota_tecnica = :id
+               AND s.tarifa IS DISTINCT FROM COALESCE(c.tarifa_referencia, 0)
+        """), {"id": id_nt}).rowcount or 0
 
     def eliminar_servicio(self, id_nt: int, id_item: int) -> int:
         return self.db.execute(text(
@@ -206,9 +218,9 @@ class NotaItemsRepository:
     def recalcular_servicios(self, id_nt: int) -> int:
         """Recalcula TODAS las filas de servicios de la NT con la función única calcular_servicio
         para el PERIODO de la NT: guarda K (frec_anual_cache) y K / P (frec_mensual_cache).
-        costo_total es una columna GENERADA por la base (ROUND(poblacion_esperada × frec_anual_cache ×
-        tarifa) = N × L = O, el mismo VALOR TOTAL de calcular_servicio): no se escribe, PostgreSQL la
-        recalcula al cambiar la frecuencia, la tarifa o la población.
+        costo_total (= tarifa × frec_anual_cache × poblacion_esperada = N × L = O, el mismo VALOR TOTAL
+        de calcular_servicio) no se escribe aquí: lo mantiene el trigger del script 46 (o la base, si en
+        esa instalación sigue siendo columna generada), también ante un UPDATE directo por SQL.
         Devuelve el total de servicios: Σ O (como el =SUM(O…) de la V2)."""
         p = self.periodo_nt(id_nt)
         filas = self.db.execute(text("""
@@ -225,14 +237,16 @@ class NotaItemsRepository:
         if cambios:
             self.db.execute(text("""
                 UPDATE nt_cv_servicios_nt SET frec_anual_cache = :fa, frec_mensual_cache = :fm
-                WHERE id = :it"""), cambios)          # costo_total: generada (la calcula la base)
+                WHERE id = :it"""), cambios)          # costo_total: la mantiene la base (script 46)
         return total
 
     def recalcular_totales(self, id_nt: int) -> dict:
         """Recalcula servicios y totales de la NT como la hoja NT_RCV de la Plantilla 2027 V2:
           · servicios     = Σ VALOR TOTAL (O = N × L) de las filas vigentes          (O592 =SUM(O…))
           · medicamentos  = Σ COSTO DEL PERÍODO (N = J × P × L) de las vigentes      (N687 =SUM(N…))
-          · valor de la NT = servicios + medicamentos                                (C15 VALOR CONTRATADO)"""
+          · valor de la NT = servicios + medicamentos                                (C15 VALOR CONTRATADO)
+        El trigger del script 46 hace el mismo cálculo en la base cada vez que cambia una fila (tarifa,
+        costo unitario, población…), así los totales quedan al día también tras un UPDATE por SQL."""
         p = self.periodo_nt(id_nt)
         svc = self.recalcular_servicios(id_nt)
         meds = self.db.execute(text(

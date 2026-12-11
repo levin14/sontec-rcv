@@ -39,7 +39,7 @@ export default function ControlPlantillas() {
   }, []);
   useEffect(() => { cargar(); }, [cargar]);
 
-  // «Cargar»: validaciones rápidas aquí; la validación completa (hojas y fila 27) la hace el backend
+  // «Cargar»: validaciones rápidas aquí; la validación completa (hojas del archivo) la hace el backend
   async function subir() {
     setMsg(null);
     if (!form.nombre.trim()) { setMsg({ tipo: 'warning', texto: 'Escriba el nombre de la plantilla.' }); return; }
@@ -114,11 +114,10 @@ export default function ControlPlantillas() {
         </div>
         <div className="mt-2 small text-muted">
           <i className="fas fa-circle-info me-1"></i>
-          Archivo <strong>.xlsx</strong> de máximo {MAX_MB} MB con las hojas <strong>NT_RCV</strong>,{' '}
-          <strong>BASE POBLACION SUCEPTIBLE</strong>, <strong>BASE POBLACÓN OBJETO</strong>, <strong>FILTROS</strong>,{' '}
-          DEFINICION DE VARIABLES, GUIAS DE PRACTICAS CLINCIAS, ANEXO 1 INDICADORES DE RESULTAD y FICHA TECNICA DE
-          INDICADORES, y en la fila 27 de NT_RCV los encabezados de servicios (PATOLOGIA … VALOR TOTAL). Si algo
-          falta, no se guarda nada. Los prestadores sin plantilla asignada usan la <strong>predeterminada</strong>.
+          Archivo <strong>.xlsx</strong> de máximo {MAX_MB} MB con las hojas <strong>NT_RCCVM</strong>,{' '}
+          <strong>POBLACION SUCEPTIBLE</strong>, <strong>POBLACION OBJETO</strong>, DEFINICION DE VARIABLES,
+          GUIAS DE PRACTICAS CLINICA, ANEXO 1 IND. PYR y FICHA TECNICA IPR (también se aceptan los nombres
+          anteriores; FILTROS ya no es obligatoria). Si falta alguna hoja, no se guarda nada. Los prestadores sin plantilla asignada usan la <strong>predeterminada</strong>.
         </div>
       </div>
 

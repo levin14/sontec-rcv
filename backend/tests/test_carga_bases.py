@@ -42,7 +42,7 @@ def test_susceptible_valida_carga_y_guarda_regimen_completo(client, db, h_admin,
     ("regimen", "Subsidiado", "Valor no permitido (solo S o C)."),
     ("genero", "X", "Valor no permitido (solo F o M)."),
     ("zona", "U9", "Valor no permitido (solo R1, R2, U1, U2)."),
-    ("patologia", "ASMA", "Valor no permitido (solo HTA, DM o MIXTO)."),
+    ("patologia", "ASMA", "Valor no permitido (solo HTA, DM, MIXTO o ERC)."),
     ("estadio_erc", "7", "Valor no permitido (solo 1, 2, 3A, 3B, 4, 5 o SIN ESTADIO)."),
     ("ModalidadPago", "Evento", "Valor no permitido (solo Cápita o PGP)."),
     ("fecha_nacimiento", "31/02/1990", "Fecha inválida (use AAAA-MM-DD o DD/MM/AAAA)."),
@@ -482,7 +482,8 @@ def test_plantilla_susceptible_direccion_junto_a_municipio_y_formulas_en_5_filas
     for f in range(2, 7):
         assert ws[f"E{f}"].value == f'=DATEDIF(D{f},TODAY(),"y")'
         cv = ws[f"F{f}"].value
-        assert cv.startswith(f'=IF(E{f}<>"",IF(E{f}<=5,"Primera infancia: 0–5 años"') and cv.endswith('"VEJEZ : 60 años y más"))))),"")')
+        assert cv.startswith(f'=IF(E{f}<>"",IF(E{f}<=5,"Primera infancia: 0–5 años"') and cv.endswith('"Vejez: 60 años y más"))))),"")')
+        assert f'IF(E{f}<=28,"Juventud: 18–28 años",IF(E{f}<=59,"Adultez: 29–59 años"' in cv
     assert ws.max_row == 6 and ws["E7"].value is None and ws["F7"].value is None
     # Ninguna otra columna trae fórmula
     assert {c.column_letter for fila in ws.iter_rows(min_row=2) for c in fila if c.value is not None} == {"E", "F"}
@@ -597,3 +598,15 @@ def test_susceptible_municipio_agregado_en_otro_departamento(client, h_admin, ps
                                      _sus([fila_susceptible(pss, departamento="VAUPES", municipio="CALI")])))
     assert data["cargado"] is False
     assert any(c == "Municipio" and "no pertenece al departamento" in m for c, m in err), err
+
+
+def test_susceptible_acepta_patologia_erc(client, db, h_admin, pss):
+    """PATOLOGIA admite ERC (además de HTA, DM y MIXTO), sin importar mayúsculas; se guarda «ERC»."""
+    filas = [[f.get(h) for h in H_SUS] for f in (
+        fila_susceptible(pss, identificacion="QAERC1", patologia="ERC"),
+        fila_susceptible(pss, identificacion="QAERC2", patologia=" erc "))]
+    data, err = _errores(subir_carga(client, h_admin, "susceptible", excel(H_SUS, filas)))
+    assert data["cargado"] is True and data["filas_ok"] == 2, (data, err)
+    pats = {r[0] for r in db.execute(text("SELECT patologia FROM base_pob_suceptible WHERE id_carga = :c"),
+                                     {"c": data["id_carga"]})}
+    assert pats == {"ERC"}

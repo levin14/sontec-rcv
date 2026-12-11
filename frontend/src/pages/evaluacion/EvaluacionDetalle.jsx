@@ -4,6 +4,8 @@ import { useAuth } from '../../context/AuthContext';
 import { obtenerEvaluacion, guardarEvaluacion, cerrarEvaluacion, diagnosticarActividad,
          descargarExcelEvaluacion, listarNotasEvaluar } from '../../api/evaluacion';
 import Kpi from '../../components/Kpi';
+// Descarga con el nombre del backend (Código NT + código DANE del prestador) y aviso si falta el DANE
+import { AVISO_SIN_DANE, guardarExcel } from '../../utils/descargaExcel';
 import TotalFilas from '../../components/TotalFilas';
 import Semaforo, { fmtPct } from '../../components/evaluacion/Semaforo';
 import ModalCalcularEvaluacion from '../../components/evaluacion/ModalCalcularEvaluacion';
@@ -44,6 +46,7 @@ export default function EvaluacionDetalle({ consulta = false }) {
   const [ev, setEv] = useState(null);
   const [error, setError] = useState('');
   const [aviso, setAviso] = useState('');
+  const [avisoDane, setAvisoDane] = useState('');   // prestador sin código DANE (nombre del Excel)
   const [tab, setTab] = useState('res');
   const [f, setF] = useState(FILTRO_VACIO);
   const [obsGeneral, setObsGeneral] = useState('');
@@ -117,10 +120,9 @@ export default function EvaluacionDetalle({ consulta = false }) {
   async function descargarExcel() {
     try {
       const resp = await API.excel(ev.id);
-      const url = window.URL.createObjectURL(new Blob([resp.data]));
-      const a = document.createElement('a');
-      a.href = url; a.download = `evaluacion_${ev.codigo_nt}_${ev.anio}_T${ev.trimestre}.xlsx`;
-      document.body.appendChild(a); a.click(); a.remove(); window.URL.revokeObjectURL(url);
+      // Nombre del backend: "evaluacion-NT-RCCVM-20270001-52356-2027-T1.xlsx"
+      const { sinDane } = guardarExcel(resp, `evaluacion-${ev.codigo_nt}-${ev.anio}-T${ev.trimestre}.xlsx`);
+      setAvisoDane(sinDane ? AVISO_SIN_DANE : '');
     } catch (e) { setError('No se pudo descargar el Excel: ' + (e.message || '')); }
   }
 
@@ -170,6 +172,11 @@ export default function EvaluacionDetalle({ consulta = false }) {
       {ev.estado_nt === 'EVALUADA' && (
         <div className="alert alert-secondary py-2 small"><i className="fas fa-lock me-1"></i>
           La NT está <strong>Evaluada</strong>: su ciclo de vida está completo y sus evaluaciones son de solo lectura.</div>)}
+      {avisoDane && (
+        <div className="alert alert-warning py-2 d-flex align-items-center">
+          <i className="fas fa-triangle-exclamation me-2"></i>{avisoDane}
+          <button className="btn-close ms-auto" style={{ fontSize: '.6rem' }} onClick={() => setAvisoDane('')} aria-label="Cerrar"></button>
+        </div>)}
       {aviso && (
         <div className="alert alert-success py-2 d-flex align-items-center">
           <i className="fas fa-circle-check me-2"></i>{aviso}

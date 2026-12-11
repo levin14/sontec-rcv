@@ -19,7 +19,7 @@ from app.core import ciclo_nt
 from app.core.responses import ErrorNegocio
 from app.repositories.evaluacion_repository import EvaluacionRepository
 from app.repositories.nota_tecnica_repository import NotaTecnicaRepository
-from app.services import auditoria_service
+from app.services import auditoria_service, nombre_archivo
 from app.services import evaluacion_motor as motor
 
 # Umbrales del semáforo de cumplimiento (%): verde ≥ 90, amarillo 70–89, rojo < 70
@@ -227,7 +227,7 @@ class EvaluacionService:
         return res
 
     # ── Exportar a Excel ──
-    def exportar_excel(self, id_eval: int) -> tuple[bytes, str]:
+    def exportar_excel(self, id_eval: int) -> tuple[bytes, str, bool]:
         from openpyxl import Workbook
         from openpyxl.styles import Font, PatternFill, Alignment
         ev = self.obtener(id_eval)
@@ -275,4 +275,9 @@ class EvaluacionService:
             ws2.append([s["mes"], s["patologia"], s["estadio"], s["codigo"], s["registros"]])
         buf = io.BytesIO()
         wb.save(buf)
-        return buf.getvalue(), f"evaluacion_{ev['codigo_nt']}_{ev['anio']}_T{ev['trimestre']}.xlsx"
+        # Nombre (función ÚNICA): "evaluacion-NT-RCCVM-20270001-52356-2027-T1.xlsx"; sin código DANE del
+        # prestador, sin ese sufijo y sin_dane = True (el frontend avisa)
+        nombre, sin_dane = nombre_archivo.nombre_excel_nt(
+            ev["codigo_nt"], nombre_archivo.codigo_dane_de_nt(self.db, ev["id_nota_tecnica"]),
+            prefijo="evaluacion", sufijos=(ev["anio"], f"T{ev['trimestre']}"))
+        return buf.getvalue(), nombre, sin_dane

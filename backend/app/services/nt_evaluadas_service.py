@@ -54,6 +54,6 @@ class NtEvaluadasService:
         self.evaluacion.exigir_submodulo(id_eval, "evaluadas")
         return self.evaluacion.diagnosticar(id_eval, id_detalle, mes)
 
-    def excel(self, id_eval: int) -> tuple[bytes, str]:
+    def excel(self, id_eval: int) -> tuple[bytes, str, bool]:
         self.evaluacion.exigir_submodulo(id_eval, "evaluadas")
         return self.evaluacion.exportar_excel(id_eval)

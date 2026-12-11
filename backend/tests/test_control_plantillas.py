@@ -69,11 +69,37 @@ def test_archivo_sin_hojas_obligatorias_no_se_guarda(client, db, h_admin):
     assert set(settings.plantillas_dir.iterdir()) == antes   # no quedó ningún archivo
 
 
-def test_hoja_nt_sin_encabezados_en_la_fila_27(client, h_admin):
-    from app.services.plantilla_nt_excel import HOJAS_PLANTILLA_CARGADA
-    j = assert_estandar(_cargar(client, h_admin, nombre="QA Sin encabezados",
-                                contenido=_libro(["NT_RCV", *HOJAS_PLANTILLA_CARGADA])), 422)
-    assert "fila 27" in j["message"] and "A27 (PATOLOGIA)" in j["message"] and "O27 (VALOR TOTAL)" in j["message"]
+@pytest.mark.parametrize("hojas", [
+    # Nombres nuevos (con los espacios y el punto que traen en la plantilla) y sin FILTROS
+    ["DEFINICION DE VARIABLES", "NT_RCCVM", "POBLACION SUCEPTIBLE", "POBLACION OBJETO",
+     "GUIAS DE PRACTICAS CLINCIAS ", "ANEXO 1 IND. PYR ", "FICHA TECNICA IPR"],
+    ["DEFINICION DE VARIABLES", "NT_RCCVM", "POBLACIÓN SUCEPTIBLE", "POBLACION  OBJETO",
+     "GUIAS DE PRACTICAS CLINICA", "ANEXO 1 IND. PYR.", "ficha tecnica ipr"],
+    # Nombres anteriores (Plantilla 2027 V2)
+    ["DEFINICION DE VARIABLES", "NT_RCV", "BASE POBLACION SUCEPTIBLE", "BASE POBLACÓN OBJETO", "FILTROS",
+     "GUIAS DE PRACTICAS CLINCIAS", "ANEXO 1 INDICADORES DE RESULTAD", "FICHA TECNICA DE INDICADORES"],
+])
+def test_hojas_con_nombre_nuevo_o_anterior_se_aceptan(hojas):
+    from app.services.plantilla_nt_excel import validar_plantilla
+    assert validar_plantilla(_libro(hojas)) == []
+
+
+def test_mensaje_muestra_el_nombre_nuevo_y_el_anterior():
+    from app.services.plantilla_nt_excel import validar_plantilla
+    problemas = validar_plantilla(_libro(["DEFINICION DE VARIABLES", "NT_RCCVM", "POBLACION OBJETO",
+                                          "GUIAS DE PRACTICAS CLINICA", "ANEXO 1 IND. PYR", "FICHA TECNICA IPR"]))
+    assert problemas == ["falta la hoja «POBLACION SUCEPTIBLE» (o «BASE POBLACION SUCEPTIBLE»)"]
+    problemas = validar_plantilla(_libro(["DEFINICION DE VARIABLES", "POBLACION SUCEPTIBLE", "POBLACION OBJETO",
+                                          "GUIAS DE PRACTICAS CLINICA", "ANEXO 1 IND. PYR", "FICHA TECNICA IPR"]))
+    assert problemas == ["falta la hoja «NT_RCCVM» (o «NT_RCV OK» o «NT_RCV»)"]
+
+
+def test_hoja_nt_sin_encabezados_en_la_fila_27_se_acepta(client, h_admin):
+    """Solo se validan las hojas: la fila 27 de la hoja de la NT ya no se revisa (1.7.1)."""
+    from app.services.plantilla_nt_excel import HOJAS_PLANTILLA_CARGADA, validar_plantilla
+    contenido = _libro(["NT_RCV", *HOJAS_PLANTILLA_CARGADA])
+    assert validar_plantilla(contenido) == []
+    assert_estandar(_cargar(client, h_admin, nombre="QA Sin encabezados", contenido=contenido), 200)
 
 
 @pytest.mark.parametrize("archivo, contenido, texto", [
@@ -151,7 +177,7 @@ def test_solo_el_administrador_usa_control_plantillas(client, db):
 # ───────────────────────────── Prestadores ─────────────────────────────
 def _pss(**c):
     base = {"codigo_habilitacion": "999900000077", "razon_social": "IPS QA PLANTILLAS", "departamento": "NARIÑO",
-            "municipio": "PASTO", "zona": "TODAS", "activo": True}
+            "municipio": "PASTO", "codigo_dane": "52001", "zona": "TODAS", "activo": True}
     base.update(c)
     return base
 

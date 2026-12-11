@@ -47,7 +47,8 @@ def test_crear_rol_duplicado_409(client, h_admin):
 # ───────────────────────────── Prestadores ─────────────────────────────
 def _pss(**c):
     base = {"codigo_habilitacion": "999900000001", "razon_social": "IPS DE PRUEBA QA", "nit": "900000001",
-            "departamento": "NARIÑO", "municipio": "PASTO", "zona": "Rural", "id_plantilla": None, "activo": True}
+            "departamento": "NARIÑO", "municipio": "PASTO", "codigo_dane": "52001", "zona": "Rural",
+            "id_plantilla": None, "activo": True}
     base.update(c)
     return base
 

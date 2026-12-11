@@ -182,3 +182,21 @@ def test_script_limpiar_plantilla_quita_los_pacientes_y_conserva_la_estructura(t
     assert main([str(origen), str(tmp_path / "limpia.xlsx")]) == 0
     assert filas_con_datos((tmp_path / "limpia.xlsx").read_bytes())[pe.HOJA_SUSCEPTIBLE] == 0
     assert main([str(origen), str(origen)]) == 2 and origen.read_bytes() == sucia
+
+
+# ───────── CURSO DE VIDA del Excel de la NT: fórmula sobre la EDAD (columna G) ─────────
+@pytest.mark.parametrize("edad, esperado", [
+    (0, "Primera infancia: 0–5 años"), (5, "Primera infancia: 0–5 años"), (6, "Infancia: 6–11 años"),
+    (17, "Adolescencia: 12–17 años"), (28, "Juventud: 18–28 años"), (59, "Adultez: 29–59 años"),
+    (60, "Vejez: 60 años y más"), (None, ""),
+])
+def test_formula_curso_vida(edad, esperado):
+    f = pe.formula_curso_vida(2, edad)
+    assert f.texto == ('IF(G2<>"",IF(G2<=5,"Primera infancia: 0–5 años",IF(G2<=11,"Infancia: 6–11 años",'
+                       'IF(G2<=17,"Adolescencia: 12–17 años",IF(G2<=28,"Juventud: 18–28 años",'
+                       'IF(G2<=59,"Adultez: 29–59 años","Vejez: 60 años y más"))))),"")')
+    assert f.valor == esperado
+    # En el archivo: fórmula con su resultado de texto guardado (se ve aunque Excel no recalcule)
+    celda = pe._celda("H2", f, "7")
+    assert celda.startswith('<c r="H2" s="7"') and "<f>IF(G2&lt;&gt;" in celda
+    assert (f't="str"' in celda and f"<v>{esperado}</v>" in celda) if esperado else "<v>" not in celda

@@ -29,6 +29,7 @@ class PrestadorIn(BaseModel):
     codigo_habilitacion: str; razon_social: str
     nit: str | None = None; nivel_atencion: str | None = None; tipo: str | None = None
     departamento: str | None = None; municipio: str | None = None; direccion: str | None = None
+    codigo_dane: str | None = None    # código DANE del municipio (5 dígitos, texto); obligatorio al crear
     telefono: str | None = None; email: str | None = None; zona: str | None = None; activo: bool = True
     id_plantilla: int | None = None   # plantillas_nt.id (Control plantillas); None → la predeterminada
 

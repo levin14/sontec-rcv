@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.deps import require_permiso
 from app.core.responses import ok
 from app.db.session import get_db
+from app.services.nombre_archivo import MEDIA_XLSX, cabeceras_descarga
 from app.services.nt_evaluadas_service import NtEvaluadasService
 
 router = APIRouter(prefix="/api/nt-evaluadas", tags=["NT Evaluadas"])
@@ -41,7 +42,5 @@ def diagnostico(id_eval: int, id_detalle: int, mes: str, db: Session = Depends(g
 
 @router.get("/evaluaciones/{id_eval}/excel", dependencies=[Depends(require_permiso(MOD, "ver"))])
 def excel(id_eval: int, db: Session = Depends(get_db)):
-    data, nombre = NtEvaluadasService(db).excel(id_eval)
-    return StreamingResponse(io.BytesIO(data),
-                             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                             headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
+    data, nombre, sin_dane = NtEvaluadasService(db).excel(id_eval)
+    return StreamingResponse(io.BytesIO(data), media_type=MEDIA_XLSX, headers=cabeceras_descarga(nombre, sin_dane))

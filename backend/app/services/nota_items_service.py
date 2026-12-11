@@ -11,7 +11,7 @@ from app.core import ciclo_nt
 from app.core.responses import ErrorNegocio
 from app.repositories.nota_items_repository import NotaItemsRepository
 from app.repositories.nota_tecnica_repository import NotaTecnicaRepository
-from app.services import auditoria_service, filtro_prestador, geo_catalogo, poblacion_medicamentos
+from app.services import auditoria_service, filtro_prestador, geo_catalogo, nombre_archivo, poblacion_medicamentos
 from app.services.calculo_servicio import a_numero, calcular_medicamento, calcular_servicio
 # Regla única de Pob.Esp. por servicio (patología + estadio), la misma de Nueva NT
 from app.services.nota_tecnica_service import poblacion_por_servicio
@@ -217,7 +217,7 @@ class NotaItemsService:
         return {**despues, "servicios_eliminados": len(svc_ids), "medicamentos_eliminados": len(med_ids)}
 
     # ─────────────── EXCEL de población: PLANTILLA OFICIAL de Nota Técnica ───────────────
-    def excel_poblacion(self, id_nt: int) -> tuple[bytes, str]:
+    def excel_poblacion(self, id_nt: int) -> tuple[bytes, str, bool]:
         """Genera el Excel de la NT con la PLANTILLA ASIGNADA AL PRESTADOR de la NT
         (prestadores.id_plantilla → plantillas_nt, Control plantillas) o, si no tiene, con la
         PREDETERMINADA. El archivo se lee de la carpeta PLANTILLAS_DIR. Conserva las hojas fijas:
@@ -243,9 +243,10 @@ class NotaItemsService:
             return None if v is None else str(v).strip()
 
         def _patologia(v):
-            # La hoja NT_RCV OK cuenta "MIXTOS" (en la BD se guarda "MIXTO")
+            # Se escribe «MIXTO», como en la BD y en la hoja de la NT de la plantilla (H4 y C24 cuentan
+            # «MIXTO»); el valor antiguo «MIXTOS» también sale como «MIXTO»
             v = _texto(v)
-            return "MIXTOS" if v and v.upper() == "MIXTO" else v
+            return "MIXTO" if v and v.upper() in ("MIXTO", "MIXTOS") else v
 
         def _estadio(v):
             # NT_RCV OK cuenta los estadios 1, 2, 4 y 5 como NÚMERO y 3A, 3B y
@@ -253,8 +254,8 @@ class NotaItemsService:
             v = _texto(v)
             return int(v) if v and v.isdigit() else v
 
-        # ── BASE POBLACION SUCEPTIBLE (A..X). EDAD y CURSO DE VIDA = valores de la BD
-        # (los mismos con que SONTEC calculó la NT).
+        # ── BASE POBLACION SUCEPTIBLE (A..X), desde la fila 2. EDAD = valor de la BD (el mismo con que
+        # SONTEC calculó la NT); CURSO DE VIDA = fórmula sobre la EDAD de la fila (columna G).
         susceptible = [[
             _texto(r["codigoSiris"]),      # A  CODIGO SIRIS
             _texto(r["tipo_id"]),          # B  TIPO DOCUMENTO
@@ -263,7 +264,7 @@ class NotaItemsService:
             _texto(r["genero"]),           # E  SEXO
             r["fecha_nacimiento"],         # F  FECHA NACIMIENTO (fecha)
             r["edad"],                     # G  EDAD
-            r["curso_vida"],               # H  CURSO DE VIDA
+            plantilla.formula_curso_vida(i, r["edad"]),   # H  CURSO DE VIDA (fórmula sobre G)
             _texto(r["zona"]),             # I  AREA DE RESIDENCIA
             r["desc_tipo_poblacion"],      # J  TIPO DE POBLACION
             _texto(r["telefono"]),         # K  TELEFONO
@@ -280,9 +281,9 @@ class NotaItemsService:
             r["fecha_creatinina"],         # V  FECHA TOMA CREATININA (fecha)
             r["tfg"],                      # W  TASA DE FILTRACION
             _estadio(r["estadio_erc"]),    # X  ESTADIO
-        ] for r in self.db.execute(text(
+        ] for i, r in enumerate(self.db.execute(text(
             "SELECT * FROM base_pob_suceptible WHERE user_asignado = :c ORDER BY id"),
-            {"c": codigo}).mappings()]
+            {"c": codigo}).mappings(), start=2)]
 
         # ── BASE POBLACÓN OBJETO (A..R). El nombre se arma con sus partes si el
         # registro no trae nombre_completo (cargas anteriores).
@@ -367,9 +368,12 @@ class NotaItemsService:
             # El archivo se borró entre la verificación y la lectura
             raise ErrorNegocio(f"La plantilla «{nombre_plantilla}» no se encuentra; vuelva a cargarla en "
                                "Control plantillas.", 409)
-        # Nombre del archivo = código de la NT, ej. "NT-RCCVM-20260001.xlsx"
-        nombre = f"{codigo or f'NT-{id_nt}'}.xlsx"
-        return contenido, nombre
+        # Nombre del archivo (función ÚNICA nombre_archivo): Código NT + código DANE del municipio del
+        # prestador, ej. "NT-RCCVM-20270001-52356.xlsx"; sin código DANE, "NT-RCCVM-20270001.xlsx" y
+        # sin_dane = True (el frontend avisa). El Código NT de dentro del Excel no cambia.
+        nombre, sin_dane = nombre_archivo.nombre_excel_nt(codigo or f"NT-{id_nt}",
+                                                          nombre_archivo.codigo_dane_de_nt(self.db, id_nt))
+        return contenido, nombre, sin_dane
 
     # ─────────────── POBLACIÓN SUSCEPTIBLE ───────────────
     def poblacion_susceptible(self, id_nt: int, f: dict, pagina: int, por_pagina: int) -> dict:

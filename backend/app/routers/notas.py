@@ -115,3 +115,12 @@ def recalcular_poblacion_medicamentos(id_nt: int, claims: dict = Depends(get_cur
     costos y totales."""
     data = NotaTecnicaService(db).recalcular_poblacion_medicamentos(id_nt, int(claims["sub"]))
     return ok(data, "Población y costo de medicamentos recalculados.")
+
+
+@router.post("/{id_nt}/servicios/actualizar-tarifas", dependencies=[Depends(require_permiso("nt_cv", "editar"))])
+def actualizar_tarifas_catalogo(id_nt: int, claims: dict = Depends(get_current_claims),
+                                db: Session = Depends(get_db)):
+    """Botón «Actualizar valores unitarios del catálogo» (Editar NT, solo ① Proyección): el VALOR
+    UNITARIO de cada servicio pasa a ser la tarifa actual del catálogo y se recalculan los totales."""
+    data = NotaTecnicaService(db).actualizar_tarifas_catalogo(id_nt, int(claims["sub"]))
+    return ok(data, f"Valores unitarios actualizados desde el catálogo ({data['filas_actualizadas']} fila(s)).")

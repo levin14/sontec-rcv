@@ -139,6 +139,19 @@ class AdminService:
         if mun and not geo_catalogo.municipio_valido(dep, mun):
             raise ErrorNegocio(f"El municipio '{mun}' no pertenece al departamento '{dep}'.", 422)
 
+        # Código DANE del municipio (va en el nombre de los Excel de la NT): exactamente 5 dígitos, como
+        # texto (conserva el cero). Obligatorio para prestadores NUEVOS; los ya registrados pueden seguir
+        # sin código hasta que se les registre. Si no empieza por el código del departamento: advertencia.
+        dane = (d.get("codigo_dane") or "").strip() or None
+        if dane is None and not id_:
+            raise ErrorNegocio("El código DANE del municipio es obligatorio (5 dígitos, p. ej. 52356).", 422)
+        if dane is not None and not geo_catalogo.codigo_dane_valido(dane):
+            raise ErrorNegocio("El código DANE debe tener exactamente 5 dígitos (p. ej. 52356 o 05001).", 422)
+        advertencias = []
+        if geo_catalogo.dane_coincide_departamento(dane, dep) is False:
+            advertencias.append(f"Los 2 primeros dígitos del código DANE ({dane[:2]}) no corresponden al "
+                                f"departamento {dep} ({geo_catalogo.codigo_dane_departamento(dep)}).")
+
         # Plantilla Excel de NT asignada (Control plantillas): una ACTIVA o ninguna (→ la predeterminada).
         # Si el prestador ya la tenía asignada se conserva aunque hoy esté inactiva.
         id_plantilla = d.get("id_plantilla") or None
@@ -156,21 +169,25 @@ class AdminService:
             "codigo_habilitacion": cod, "nit": (d.get("nit") or None),
             "razon_social": d["razon_social"].strip(), "nivel_atencion": (d.get("nivel_atencion") or None),
             "tipo": (d.get("tipo") or None), "departamento": (dep or None),
-            "municipio": (mun or None), "direccion": (d.get("direccion") or None),
+            "municipio": (mun or None), "codigo_dane": dane, "direccion": (d.get("direccion") or None),
             "telefono": (d.get("telefono") or None), "email": (d.get("email") or None),
             # 'TODAS' | 'RURAL' | 'URBANA' (vacío → TODAS; los anteriores 'Rural'/'Urbano'/'AMBAS' se normalizan; otro → 422)
             "zona": normalizar_zona_prestador(d.get("zona")),
             "id_plantilla": int(id_plantilla) if id_plantilla else None,   # None → la predeterminada
             "activo": bool(d.get("activo", True)),
         }
+        antes = None
         if id_:
+            previo = self.repo.prestador(id_) or {}
+            antes = {"codigo_habilitacion": previo.get("codigo_habilitacion"),
+                     "codigo_dane": previo.get("codigo_dane")}
             self.repo.actualizar_prestador(id_, payload); accion = "UPDATE"
         else:
             id_ = self.repo.crear_prestador(payload); accion = "CREATE"
-        auditoria_service.registrar(self.db, actor, "prestadores", id_, accion,
-                                    despues={"codigo_habilitacion": cod})
+        auditoria_service.registrar(self.db, actor, "prestadores", id_, accion, antes=antes,
+                                    despues={"codigo_habilitacion": cod, "codigo_dane": dane})
         self.db.commit()
-        return {"id": id_}
+        return {"id": id_, "codigo_dane": dane, "advertencias": advertencias}
 
     # Geo: usan el catálogo oficial DANE (datos de apoyo), no datos derivados
     def geo_departamentos(self): return geo_catalogo.departamentos()

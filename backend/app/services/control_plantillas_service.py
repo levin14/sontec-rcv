@@ -81,7 +81,7 @@ class ControlPlantillasService:
         if len(contenido) > TAMANO_MAXIMO:
             raise ErrorNegocio("El archivo supera el tamaño máximo de 20 MB.", 422)
 
-        # Estructura que necesita el generador del Excel de la NT (hojas y encabezados de la fila 27)
+        # Estructura que necesita el generador del Excel de la NT (solo las hojas del archivo)
         faltantes = plantilla_nt_excel.validar_plantilla(contenido)
         if faltantes:
             raise ErrorNegocio("La plantilla no tiene la estructura requerida y no se cargó: "

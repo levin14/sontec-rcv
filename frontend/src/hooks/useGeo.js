@@ -9,6 +9,7 @@ import { getGeo } from '../api/geo';
  *   const { departamentos, municipiosDe } = useGeo();
  *   departamentos          → ['AMAZONAS', 'CALDAS', …, 'NARIÑO', …]
  *   municipiosDe('Nariño') → ['ALDANA', …] (comparación normalizada; [] si no existe)
+ *   codigoDaneDe('Nariño') → '52' (2 dígitos DANE del departamento; '' si no lo tiene)
  */
 
 // Normalización para COMPARAR (la misma regla del backend, geo_catalogo.norm):
@@ -36,5 +37,7 @@ export default function useGeo() {
   const departamentos = useMemo(() => deps.map(d => d.nombre), [deps]);
   const municipiosDe = useCallback(
     (dep) => (dep ? deps.find(d => normGeo(d.nombre) === normGeo(dep))?.municipios || [] : []), [deps]);
-  return { departamentos, municipiosDe, cargado: deps.length > 0 };
+  const codigoDaneDe = useCallback(
+    (dep) => (dep ? deps.find(d => normGeo(d.nombre) === normGeo(dep))?.codigo_dane || '' : ''), [deps]);
+  return { departamentos, municipiosDe, codigoDaneDe, cargado: deps.length > 0 };
 }

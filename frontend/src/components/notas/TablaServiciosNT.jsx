@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
-  listarServiciosNT, agregarServicioNT, catalogoServicios, poblacionServicioNT,
+  listarServiciosNT, agregarServicioNT, catalogoServicios, poblacionServicioNT, actualizarTarifasCatalogoNT,
 } from '../../api/notas';
 // Formulario ÚNICO de servicio (el mismo de «Nuevo servicio» de Modificar Tecnologías)
 import FormServicio, { AvisosForm } from '../FormServicio';
@@ -188,6 +188,7 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
   const [tarifaCups, setTarifaCups] = useState(null);   // null | '' (elegir CUPS) | código CUPS preseleccionado
   const [aviso, setAviso] = useState('');
   const [periodoNt, setPeriodoNt] = useState(12);     // período guardado de la NT (lo envía el backend)
+  const [actualizando, setActualizando] = useState(false);   // «Actualizar valores unitarios del catálogo»
 
   const cargar = useCallback(() => {
     setCargando(true); setError('');
@@ -229,6 +230,27 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
     if (items.length) onTotalServicios?.(totalServicios, { vigentes: items.length - idsFuera.length, fuera: idsFuera.length, sinTarifa });
   }, [totalServicios, items.length, idsFuera.length, sinTarifa, onTotalServicios]);
 
+  // «Actualizar valores unitarios del catálogo» (solo ① Proyección: en proyección o devuelta): el VALOR
+  // UNITARIO de cada servicio pasa a ser la tarifa actual del catálogo y se recalculan los totales.
+  // Enviada, concertada o evaluada la NT conserva sus valores (el catálogo no la cambia).
+  async function actualizarTarifas() {
+    if (!window.confirm('El VALOR UNITARIO de todos los servicios de la NT se reemplazará por la tarifa '
+      + 'actual del catálogo (Modificar Tecnologías) y se recalcularán los totales.\n\n¿Desea continuar?')) return;
+    setActualizando(true); setError('');
+    try {
+      const r = await actualizarTarifasCatalogoNT(idNt);
+      if (!r.success) { setError(r.message); return; }
+      const d = r.data;
+      onResumen?.({ valor_total_servicios: d.valor_total_servicios,
+                    valor_total_medicamentos: d.valor_total_medicamentos, valor_total: d.valor_total });
+      cargar();
+      setAviso(d.filas_actualizadas
+        ? `Valores unitarios actualizados desde el catálogo: ${d.filas_actualizadas} fila(s).`
+        : 'Los valores unitarios ya son los del catálogo: no hubo cambios.');
+    } catch (e) { setError(e.response?.data?.message || e.message); }
+    finally { setActualizando(false); }
+  }
+
   // Sin edición en línea (igual que Nueva NT RCV y Concertación): Tarifa y Pob.Esp. son texto.
   // Pob.Esp. es calculada (población según patología/estadio); la tarifa solo se cambia en
   // Concertación con "Asignar tarifa".
@@ -256,6 +278,12 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
           {editable && !enConcertacion && (
             <button className="btn btn-xs btn-outline-info" onClick={() => setModal(true)}>
               <i className="fas fa-plus me-1"></i>Agregar tecnología
+            </button>)}
+          {editable && !enConcertacion && (
+            <button className="btn btn-xs btn-outline-primary" onClick={actualizarTarifas} disabled={actualizando}
+                    title="VALOR UNITARIO de los servicios = tarifa actual del catálogo (solo en proyección o devuelta)">
+              <i className={`fas fa-${actualizando ? 'spinner fa-spin' : 'rotate'} me-1`}></i>
+              Actualizar valores unitarios del catálogo
             </button>)}
         </>}
         acciones={editable ? (s) => (<>

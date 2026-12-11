@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.core.deps import require_permiso, get_current_claims
 from app.core.responses import ok
+from app.services.nombre_archivo import MEDIA_XLSX, cabeceras_descarga
 from app.services.nota_items_service import NotaItemsService
 
 router = APIRouter(prefix="/api/notas", tags=["Ítems de la NT"])
@@ -112,12 +113,10 @@ def poblacion_excel(id_nt: int, db: Session = Depends(get_db)):
     """Descarga la PLANTILLA OFICIAL de Nota Técnica (Plantilla Nota Tecnica 2027 V1)
     con las hojas BASE POBLACION SUCEPTIBLE / BASE POBLACÓN OBJETO llenas con la
     población de la NT y la hoja NT_RCV OK intacta."""
-    contenido, nombre = NotaItemsService(db).excel_poblacion(id_nt)
-    return StreamingResponse(
-        io.BytesIO(contenido),
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{nombre}"'},
-    )
+    contenido, nombre, sin_dane = NotaItemsService(db).excel_poblacion(id_nt)
+    # Nombre: NT-RCCVM-20270001-52356.xlsx (sin código DANE: sin sufijo + cabecera X-Sin-Codigo-Dane)
+    return StreamingResponse(io.BytesIO(contenido), media_type=MEDIA_XLSX,
+                             headers=cabeceras_descarga(nombre, sin_dane))
 
 
 # ═══════════════ BASE POBLACIÓN SUSCEPTIBLE ═══════════════

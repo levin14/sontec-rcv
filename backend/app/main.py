@@ -13,7 +13,7 @@ from app.routers import (auth, health, poblacion, notas, nota_items,
 app = FastAPI(
     title="SONTEC API",
     description="API REST para la Nota Técnica NT-RCCVM (Riesgo Cerebro Cardiovascular).",
-    version="1.7.0",
+    version="1.10.0",
 )
 
 # ── CORS: permite que el frontend React consuma la API ──
@@ -24,7 +24,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
     # El frontend lee el nombre del archivo descargado (p. ej. la plantilla oficial de NT)
-    expose_headers=["Content-Disposition"],
+    expose_headers=["Content-Disposition", "X-Sin-Codigo-Dane"],   # nombre y aviso de las descargas Excel
 )
 
 # ── Middleware que garantiza cabeceras CORS incluso en errores 500 ──

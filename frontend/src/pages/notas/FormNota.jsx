@@ -10,6 +10,8 @@ import Regimen from '../../components/Regimen';
 import { EDITABLE_EN, etiquetaEstado } from '../../utils/cicloNT';
 import { useAuth } from '../../context/AuthContext';
 import TotalFilas from '../../components/TotalFilas';
+// Descarga con el nombre del backend (Código NT + código DANE del prestador) y aviso si falta el DANE
+import { AVISO_SIN_DANE, guardarExcel } from '../../utils/descargaExcel';
 // Campo de solo lectura (etiqueta + valor como texto) para los datos que no se editan
 import CampoLectura from '../../components/CampoLectura';
 // Cálculo ÚNICO de servicios (fórmulas de la plantilla NT_RCV)
@@ -223,16 +225,10 @@ export default function FormNota() {
     setDescargando(true);
     try {
       const resp = await descargarPoblacionExcel(id);
-      const url = window.URL.createObjectURL(new Blob([resp.data]));
-      const a = document.createElement('a');
-      // Nombre que envía el backend = código de la NT, ej. "NT-RCCVM-20260001.xlsx";
-      // si no llega, el mismo formato.
-      const cd = resp.headers?.['content-disposition'] || '';
-      const delServidor = cd.match(/filename="?([^";]+)"?/)?.[1];
-      a.href = url;
-      a.download = delServidor || `${nt?.codigo_nt || `NT-${id}`}.xlsx`;
-      document.body.appendChild(a); a.click(); a.remove();
-      window.URL.revokeObjectURL(url);
+      // Nombre que envía el backend, ej. "NT-RCCVM-20270001-52356.xlsx" (Código NT + código DANE del
+      // municipio del prestador); sin código DANE llega sin el sufijo y se avisa
+      const { sinDane } = guardarExcel(resp, `${nt?.codigo_nt || `NT-${id}`}.xlsx`);
+      setMsg(sinDane ? AVISO_SIN_DANE : '');
     } catch (e) {
       // Con responseType 'blob' el error del backend ({success, message…}) llega como Blob:
       // se lee su JSON para mostrar el motivo real (p. ej. «plantilla no disponible»)

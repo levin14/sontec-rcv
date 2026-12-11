@@ -44,7 +44,9 @@ def _datos() -> list[dict]:
             deps = json.load(fh).get("departamentos", [])
     except Exception:
         deps = []
-    return sorted(({"nombre": d["nombre"].strip(), "municipios": sorted(m.strip() for m in d.get("municipios", []))}
+    # codigo_dane: 2 dígitos DANE del departamento, como TEXTO (conserva el cero: «05»); None si falta
+    return sorted(({"nombre": d["nombre"].strip(), "codigo_dane": (str(d.get("codigo_dane") or "").strip() or None),
+                    "municipios": sorted(m.strip() for m in d.get("municipios", []))}
                    for d in deps if d.get("nombre")), key=lambda d: norm(d["nombre"]))
 
 
@@ -90,6 +92,39 @@ def municipio_valido(departamento: str, municipio: str) -> bool:
     """True si el municipio existe en el catálogo y PERTENECE al departamento indicado."""
     entry = _indice().get(norm(departamento))
     return bool(entry) and norm(municipio) in entry[1]
+
+
+# ─────────── Código DANE ───────────
+# Código DANE del MUNICIPIO de un prestador: 5 dígitos como texto (conserva el cero: «05001»).
+# Los 2 primeros son el código DANE del departamento.
+PATRON_CODIGO_DANE = re.compile(r"^[0-9]{5}$")
+
+
+def codigo_dane_departamento(departamento: str | None) -> str | None:
+    """2 dígitos DANE del departamento del catálogo ('Nariño' → '52'); None si no está o no lo tiene."""
+    nombre = nombre_departamento(departamento)
+    return next((d["codigo_dane"] for d in _datos() if d["nombre"] == nombre), None) if nombre else None
+
+
+def codigo_dane_valido(codigo: str | None) -> bool:
+    """Exactamente 5 dígitos (texto)."""
+    return bool(PATRON_CODIGO_DANE.match(codigo or ""))
+
+
+def dane_sugerido(codigo_habilitacion: str | None) -> str | None:
+    """Código DANE sugerido = 5 primeros dígitos del código de habilitación (en el REPS son el código
+    DANE del municipio). None si el código de habilitación no empieza con 5 dígitos."""
+    cod = (codigo_habilitacion or "").strip()
+    return cod[:5] if re.match(r"^[0-9]{5}", cod) else None
+
+
+def dane_coincide_departamento(codigo_dane: str | None, departamento: str | None) -> bool | None:
+    """¿Los 2 primeros dígitos del código DANE son los del departamento? None si no se puede saber
+    (sin código, sin departamento o departamento sin código DANE en el catálogo)."""
+    dep = codigo_dane_departamento(departamento)
+    if not codigo_dane or not dep:
+        return None
+    return codigo_dane[:2] == dep
 
 
 # Alias conservado (antes se usaba con este nombre)

@@ -16,6 +16,8 @@ class Prestador(Base):
     tipo = Column(String(40))
     departamento = Column(String(100))
     municipio = Column(String(100))
+    # Código DANE del municipio: 5 dígitos como texto (conserva el cero). Nombre de los Excel de la NT (script 47)
+    codigo_dane = Column(String(5))
     direccion = Column(String(200))
     telefono = Column(String(40))
     email = Column(String(120))

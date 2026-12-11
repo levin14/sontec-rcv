@@ -433,6 +433,28 @@ class NotaTecnicaService:
                 "fuera_catalogo": pob_med["fuera_catalogo"], "repetidos": pob_med["repetidos"],
                 "advertencias": pob_med["advertencias"]}
 
+    # ─────────── VALORES UNITARIOS DEL CATÁLOGO (Editar NT, ① Proyección) ───────────
+    def actualizar_tarifas_catalogo(self, id_nt: int, id_usuario: int) -> dict:
+        """Botón «Actualizar valores unitarios del catálogo»: el VALOR UNITARIO de cada servicio de la NT
+        pasa a ser la tarifa ACTUAL del catálogo (tarifa_referencia) y se recalculan costos y totales.
+        Solo en ① Proyección (en proyección o devuelta): enviada, concertada o evaluada la NT conserva
+        sus valores (un cambio del catálogo nunca la afecta). Es la contraparte de «Recalcular población
+        y costo de medicamentos», que hace lo mismo con el costo unitario de los medicamentos."""
+        nt = self.nts.por_id_detalle(id_nt)
+        if not nt:
+            raise ErrorNegocio(f"Nota técnica #{id_nt} no encontrada.", 404)
+        ciclo_nt.exigir_etapa(nt, ciclo_nt.PROYECCION, "actualizar los valores unitarios del catálogo")
+        repo = NotaItemsRepository(self.db)
+        antes = {"valor_total_servicios": int(nt.get("valor_total_servicios") or 0)}
+        cambiadas = repo.tomar_tarifas_catalogo(id_nt)
+        totales = repo.recalcular_totales(id_nt)
+        auditoria_service.registrar(self.db, id_usuario, "notas_tecnicas", id_nt, "ACTUALIZAR_TARIFAS_CATALOGO",
+                                    antes=antes,
+                                    despues={"codigo_nt": nt["codigo_nt"], "filas_actualizadas": cambiadas,
+                                             **totales})
+        self.db.commit()
+        return {"filas_actualizadas": cambiadas, **totales}
+
     # ───────────────────────── Helpers de persistencia ─────────────────────────
     def _contar_objeto(self, f: dict) -> int:
         """Población Objeto de la NT con el filtro ÚNICO (filtro_prestador): código, razón social,

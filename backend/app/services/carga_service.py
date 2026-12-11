@@ -94,8 +94,8 @@ DESC_TIPO_POB_CANON = {
     _clave_tipo_pob(SUS_DESC_INDIGENA): SUS_DESC_INDIGENA,
     _clave_tipo_pob(SUS_DESC_NO_INDIGENA): SUS_DESC_NO_INDIGENA,
 }
-# PATOLOGIA: valores permitidos HTA, DM, MIXTO (se guarda 'MIXTO').
-PATOLOGIA_CANON = {"HTA": "HTA", "DM": "DM", "MIXTO": "MIXTO"}
+# PATOLOGIA: valores permitidos HTA, DM, MIXTO y ERC (se guarda 'MIXTO' / 'ERC').
+PATOLOGIA_CANON = {"HTA": "HTA", "DM": "DM", "MIXTO": "MIXTO", "ERC": "ERC"}
 # EstadiodeERC: 'NA' se acepta como heredado y se guarda como 'SIN ESTADIO'
 ESTADIO_CANON = {"1": "1", "2": "2", "3A": "3A", "3B": "3B", "4": "4", "5": "5",
                  "SIN ESTADIO": "SIN ESTADIO", "NA": "SIN ESTADIO"}
@@ -234,10 +234,10 @@ SUS_FILAS_FORMULA = 5
 SUS_FORMULA_EDAD = '=DATEDIF({fnac},TODAY(),"y")'
 SUS_FORMULA_CURSO_VIDA = (
     '=IF({edad}<>"",IF({edad}<=5,"Primera infancia: 0–5 años",IF({edad}<=11,"Infancia: 6–11 años",'
-    'IF({edad}<=17,"Adolescencia: 12–17 años",IF({edad}<=26,"Juventud: 18–26 años",'
-    'IF({edad}<=59,"Adultez: 27–59 años","VEJEZ : 60 años y más"))))),"")')
+    'IF({edad}<=17,"Adolescencia: 12–17 años",IF({edad}<=28,"Juventud: 18–28 años",'
+    'IF({edad}<=59,"Adultez: 29–59 años","Vejez: 60 años y más"))))),"")')
 # Columnas que en la plantilla traen fórmula: una fila con valor SOLO en ellas (las fórmulas de
-# una fila sin diligenciar: SIFECHA de una fecha vacía da 126 y «VEJEZ…») se trata como vacía.
+# una fila sin diligenciar: SIFECHA de una fecha vacía da 126 y «Vejez…») se trata como vacía.
 SUS_CALCULADAS = {"edad", "curso_vida"}
 # Caracteres invisibles que Excel puede dejar en una celda «vacía» (espacio de ancho cero, BOM…)
 _INVISIBLES = dict.fromkeys(map(ord, "​‌‍⁠﻿"), None)
@@ -634,10 +634,10 @@ class CargaService:
             if "regimen" not in vacios and (motivo := self._motivo_regimen(raw("regimen", fila))):
                 err(nfila, "regimen", raw("regimen", fila), motivo)
 
-            # PATOLOGIA ∈ {HTA, DM, MIXTO}
+            # PATOLOGIA ∈ {HTA, DM, MIXTO, ERC}
             pa = self._txt(raw("patologia", fila)).upper()
             if "patologia" not in vacios and pa not in PATOLOGIA_CANON:
-                err(nfila, "patologia", raw("patologia", fila), "Valor no permitido (solo HTA, DM o MIXTO).")
+                err(nfila, "patologia", raw("patologia", fila), "Valor no permitido (solo HTA, DM, MIXTO o ERC).")
 
             # EstadiodeERC ∈ {1,2,3A,3B,4,5,SIN ESTADIO}
             es = self._txt(raw("estadio_erc", fila)).upper()

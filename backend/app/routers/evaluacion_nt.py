@@ -19,6 +19,7 @@ from app.core.deps import get_current_claims, require_permiso
 from app.core.responses import ErrorNegocio, ok
 from app.db.session import get_db
 from app.services.evaluacion_service import EvaluacionService
+from app.services.nombre_archivo import MEDIA_XLSX, cabeceras_descarga
 
 router = APIRouter(prefix="/api/evaluacion-nt", tags=["Evaluación de Nota Técnica"])
 MOD = "evaluacion_nt"
@@ -99,7 +100,5 @@ def diagnostico(id_eval: int, id_detalle: int, mes: str, db: Session = Depends(g
 @router.get("/{id_eval}/excel", dependencies=[Depends(require_permiso(MOD, "ver"))])
 def excel(id_eval: int, db: Session = Depends(get_db)):
     svc = EvaluacionService(db); svc.exigir_submodulo(id_eval, "evaluar")
-    data, nombre = svc.exportar_excel(id_eval)
-    return StreamingResponse(io.BytesIO(data),
-                             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                             headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
+    data, nombre, sin_dane = svc.exportar_excel(id_eval)
+    return StreamingResponse(io.BytesIO(data), media_type=MEDIA_XLSX, headers=cabeceras_descarga(nombre, sin_dane))

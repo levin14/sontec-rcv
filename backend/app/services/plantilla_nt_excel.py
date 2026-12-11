@@ -3,19 +3,20 @@
 Genera el .xlsx de descarga "Descargar NT-RCCVM (Excel)" a partir del archivo de la
 plantilla guardado en app/data/plantillas_nt/ (PLANTILLA N = archivo que empieza por «N.»):
 
-  · BASE POBLACION SUCEPTIBLE  → se llena desde la fila 2 con la población de la NT
-  · BASE POBLACÓN OBJETO       → se llena desde la fila 2 con la población de la NT
-  · NT_RCV / NT_RCV OK         → datos básicos de la NT en la columna C (por etiqueta: sirve la
+  (Nombres de hojas: se aceptan los NUEVOS y los ANTERIORES, ver NOMBRES_HOJAS.)
+  · POBLACION SUCEPTIBLE (antes BASE POBLACION SUCEPTIBLE) → se llena desde la fila 2 con la población
+  · POBLACION OBJETO (antes BASE POBLACÓN OBJETO)          → se llena desde la fila 2 con la población
+  · NT_RCCVM / NT_RCV / NT_RCV OK → datos básicos de la NT en la columna C (por etiqueta: sirve la
                                  disposición V1 y la de la Plantilla 2027 V2) y, desde la fila
                                  «PATOLOGIA», los servicios y medicamentos VIGENTES de la NT con las
                                  columnas A–O y las fórmulas de la V2 (K = MIN(P; ROUNDUP(P/divisor)),
                                  L = K×I, M = L/P, O = N×L, totales y VALOR = Σ O + Σ N). Los
                                  resúmenes de población (COUNTIFS) leen las dos hojas BASE; Excel
                                  recalcula todo al abrir
-  · DEFINICION DE VARIABLES, GUIAS DE PRACTICAS CLINCIAS, ANEXO 1 INDICADORES DE
-    RESULTAD y FICHA TECNICA DE INDICADORES → se conservan intactas
-  · FILTROS → se conserva con su tabla dinámica y segmentaciones (sin registros; se actualiza al
-    abrir). La Plantilla 2027 V2 vigente ya no trae las hojas TARI ni ANEXO 2
+  · DEFINICION DE VARIABLES, GUIAS DE PRACTICAS CLINICA, ANEXO 1 IND. PYR y FICHA TECNICA IPR
+    (o sus nombres anteriores) → se conservan intactas
+  · FILTROS (opcional: la plantilla nueva ya no la trae) → si existe, se conserva con su tabla dinámica
+    y segmentaciones (sin registros; se actualiza al abrir)
 
 ¿Por qué no openpyxl? Al guardar, openpyxl reconstruye el libro completo y pierde
 o daña partes que la plantilla sí tiene (comentarios encadenados, imágenes,
@@ -51,7 +52,7 @@ from xml.sax.saxutils import escape
 # Sin plantilla asignada o sin archivo → «plantilla no disponible» (ya no hay plantilla por defecto).
 from app.services.plantilla_nt_service import PLANTILLAS_NT as PLANTILLAS, archivo_de_plantilla
 # Medicamentos: la función ÚNICA de la plantilla V2 (la misma de la pantalla y de los totales de la NT)
-from app.services.calculo_servicio import calcular_medicamento
+from app.services.calculo_servicio import calcular_medicamento, redondear
 
 
 class PlantillaNoDisponible(Exception):
@@ -158,6 +159,30 @@ def formula_frecuencia_uso(fila: int, celda_periodo: str) -> str:
     return f"MIN({celda_periodo},ROUNDUP({celda_periodo}/{divisor},0))"
 
 
+# ── CURSO DE VIDA de la hoja de población susceptible (columna H) = fórmula sobre la EDAD (columna G):
+#   =SI(G2<>"";SI(G2<=5;"Primera infancia: 0–5 años";…;"Vejez: 60 años y más");"")
+# Las etiquetas son las mismas de la tabla «Cursos de vida» de la hoja de la NT (COUNTIFS sobre H).
+TRAMOS_CURSO_VIDA = ((5, "Primera infancia: 0–5 años"), (11, "Infancia: 6–11 años"),
+                     (17, "Adolescencia: 12–17 años"), (28, "Juventud: 18–28 años"),
+                     (59, "Adultez: 29–59 años"))
+CURSO_VIDA_MAYOR = "Vejez: 60 años y más"
+
+
+def formula_curso_vida(fila: int, edad, col_edad: str = "G") -> "Formula":
+    """Fórmula del CURSO DE VIDA de la fila (IF anidados, separador «,» del formato del archivo) y su
+    resultado ya calculado con la misma regla, para que se vea aunque Excel no recalcule."""
+    e = f"{col_edad}{fila}"
+    cuerpo = f'"{CURSO_VIDA_MAYOR}"'
+    for tope, etiqueta in reversed(TRAMOS_CURSO_VIDA):
+        cuerpo = f'IF({e}<={tope},"{etiqueta}",{cuerpo})'
+    try:
+        n = float(edad) if edad not in (None, "") else None
+    except (TypeError, ValueError):
+        n = None
+    valor = "" if n is None else next((et for tope, et in TRAMOS_CURSO_VIDA if n <= tope), CURSO_VIDA_MAYOR)
+    return Formula(f'IF({e}<>"",{cuerpo},"")', valor)
+
+
 def _etiqueta_norm(texto: str | None) -> str:
     """«N° DE CONTRATO» → «NDECONTRATO»: mayúsculas, sin tildes ni símbolos ni espacios."""
     import unicodedata
@@ -169,7 +194,7 @@ HOJA_OBJETO = "BASE POBLACÓN OBJETO"          # así está escrito en la planti
 HOJA_RESUMEN = "NT_RCV OK"                     # clave interna de la hoja de la NT (servicios, datos básicos)
 # Nombres aceptados para esa hoja: las plantillas 2–4 la traen como «NT_RCV OK» y la PLANTILLA 1
 # (actualizada) como «NT_RCV». Se usa la primera que exista en el archivo.
-NOMBRES_RESUMEN = ("NT_RCV OK", "NT_RCV")
+NOMBRES_RESUMEN = ("NT_RCCVM", "NT_RCV OK", "NT_RCV")
 # Hojas que la plantilla DEBE traer (si falta alguna → «plantilla no disponible»), además de la hoja
 # de la NT. El archivo descargado CONSERVA TODAS las hojas de la plantilla, en su orden y con su
 # visibilidad: también las auxiliares de la V2 (FILTROS con su tabla dinámica y segmentaciones).
@@ -178,6 +203,55 @@ NOMBRES_RESUMEN = ("NT_RCV OK", "NT_RCV")
 HOJAS_REQUERIDAS = ("DEFINICION DE VARIABLES", HOJA_SUSCEPTIBLE, HOJA_OBJETO, HOJA_RESUMEN,
                     "GUIAS DE PRACTICAS CLINCIAS", "ANEXO 1 INDICADORES DE RESULTAD",
                     "FICHA TECNICA DE INDICADORES")
+
+# ── Nombres de las hojas: el NUEVO primero y luego el ANTERIOR (Plantilla 2027 V2) ──
+# Clave interna (nombre en la V2) → nombres aceptados. Se comparan con _nombre_hoja_norm (sin
+# mayúsculas, tildes, espacios de más ni punto final: «ANEXO 1 IND. PYR » = «ANEXO 1 IND. PYR.»).
+# Al generar el Excel se usa el nombre REAL que tenga la hoja en la plantilla elegida.
+# FILTROS ya no es obligatoria (la plantilla nueva no la trae); si existe, se conserva.
+NOMBRES_HOJAS = {
+    "DEFINICION DE VARIABLES": ("DEFINICION DE VARIABLES",),
+    HOJA_SUSCEPTIBLE: ("POBLACION SUCEPTIBLE", HOJA_SUSCEPTIBLE),
+    HOJA_OBJETO: ("POBLACION OBJETO", HOJA_OBJETO),
+    "GUIAS DE PRACTICAS CLINCIAS": ("GUIAS DE PRACTICAS CLINICA", "GUIAS DE PRACTICAS CLINICAS",
+                                    "GUIAS DE PRACTICAS CLINCIAS"),
+    "ANEXO 1 INDICADORES DE RESULTAD": ("ANEXO 1 IND. PYR", "ANEXO 1 INDICADORES DE RESULTAD"),
+    "FICHA TECNICA DE INDICADORES": ("FICHA TECNICA IPR", "FICHA TECNICA DE INDICADORES"),
+}
+
+
+def _nombre_hoja_norm(nombre: str | None) -> str:
+    """«ANEXO 1 IND. PYR » → «ANEXO 1 IND. PYR»; «BASE POBLACÓN OBJETO» → «BASE POBLACON OBJETO»."""
+    import unicodedata
+    t = unicodedata.normalize("NFD", (nombre or "").upper())
+    t = "".join(c for c in t if unicodedata.category(c) != "Mn")
+    return re.sub(r"\s+", " ", t).strip().rstrip(".").strip()
+
+
+def _resolver_hojas(nombres: list[str]) -> dict[str, str]:
+    """{clave interna: nombre REAL en la plantilla} de las hojas de NOMBRES_HOJAS que existen."""
+    reales = {}
+    por_norma = {}
+    for n in nombres:
+        por_norma.setdefault(_nombre_hoja_norm(n), n)
+    for clave, aceptados in NOMBRES_HOJAS.items():
+        real = next((por_norma[_nombre_hoja_norm(a)] for a in aceptados if _nombre_hoja_norm(a) in por_norma), None)
+        if real is not None:
+            reales[clave] = real
+    return reales
+
+
+def _hoja_nt(nombres: list[str]) -> str | None:
+    """Nombre REAL de la hoja de la NT (NT_RCCVM, NT_RCV OK o NT_RCV) o None."""
+    por_norma = {_nombre_hoja_norm(n): n for n in nombres}
+    return next((por_norma[_nombre_hoja_norm(a)] for a in NOMBRES_RESUMEN if _nombre_hoja_norm(a) in por_norma), None)
+
+
+def _hoja_esperada(aceptados: tuple) -> str:
+    """«POBLACION SUCEPTIBLE» (o «BASE POBLACION SUCEPTIBLE»): el nombre nuevo y los anteriores."""
+    texto = f"«{aceptados[0]}»"
+    return texto + (f" (o «{'» o «'.join(aceptados[1:])}»)" if len(aceptados) > 1 else "")
+
 
 # Número de columnas de cada hoja BASE (A..X y A..R)
 COLUMNAS = {HOJA_SUSCEPTIBLE: 24, HOJA_OBJETO: 18}
@@ -409,15 +483,17 @@ def _preparar(ruta: str, mtime: float) -> dict:
 
     hojas = _hojas_del_libro(partes)
     nombres = [h["nombre"] for h in hojas]
-    # Hoja de la NT: «NT_RCV OK» o «NT_RCV» (la primera que exista)
-    nombre_resumen = next((n for n in NOMBRES_RESUMEN if n in nombres), None)
+    # Hoja de la NT: «NT_RCCVM», «NT_RCV OK» o «NT_RCV» (la primera que exista)
+    nombre_resumen = _hoja_nt(nombres)
     if nombre_resumen is None:
         raise PlantillaNoDisponible(f"La plantilla «{Path(ruta).name}» no tiene la hoja de la NT "
-                                    f"(«{' » o «'.join(NOMBRES_RESUMEN)}»).")
-    requeridas = [n for n in HOJAS_REQUERIDAS if n != HOJA_RESUMEN] + [nombre_resumen]
-    for n in requeridas:
-        if n not in nombres:
-            raise PlantillaNoDisponible(f"La plantilla «{Path(ruta).name}» no tiene la hoja «{n}».")
+                                    f"({_hoja_esperada(NOMBRES_RESUMEN)}).")
+    # Demás hojas obligatorias, con su nombre nuevo o el anterior (clave interna → nombre real)
+    reales = _resolver_hojas(nombres)
+    for clave, aceptados in NOMBRES_HOJAS.items():
+        if clave not in reales:
+            raise PlantillaNoDisponible(f"La plantilla «{Path(ruta).name}» no tiene la hoja {_hoja_esperada(aceptados)}.")
+    clave_de = {real: clave for clave, real in reales.items()}
     # Se conservan TODAS las hojas de la plantilla (FILTROS…): no se quita ninguna
     conservar = list(hojas)
     quitar: list[dict] = []
@@ -467,20 +543,21 @@ def _preparar(ruta: str, mtime: float) -> dict:
     #    se borran); se guardan sus estilos por columna para llenar después.
     estilos, rutas = {}, {}
     for h in conservar:
-        if h["nombre"] in COLUMNAS:
+        clave = clave_de.get(h["nombre"])
+        if clave in COLUMNAS:
             xml = partes[h["ruta"]].decode("utf-8")
-            estilos[h["nombre"]] = _estilos_fila2(xml, h["nombre"])
+            estilos[clave] = _estilos_fila2(xml, clave)
             def _solo_encabezado(m):
                 fila1 = re.search(r'<row r="1"[^>]*>.*?</row>', m.group(2), re.S)
                 return m.group(1) + (fila1.group(0) if fila1 else "") + "<!--FILAS-->" + m.group(3)
             xml = re.sub(r"(<sheetData>)(.*?)(</sheetData>)", _solo_encabezado, xml, count=1, flags=re.S)
             partes[h["ruta"]] = xml.encode("utf-8")
-            rutas[h["nombre"]] = h["ruta"]
+            rutas[clave] = h["ruta"]
     # Tablas de Excel de las hojas BASE (p. ej. «filtroEstadi» en BASE POBLACION SUCEPTIBLE, ORIGEN de
     # la tabla dinámica de FILTROS): su rango se ajusta al llenar la hoja con la población de la NT
-    tablas = {h["nombre"]: [d for _, t, d, e in _relaciones(partes, h["ruta"])
-                            if not e and t.endswith("/table") and d in partes]
-              for h in conservar if h["nombre"] in COLUMNAS}
+    tablas = {clave_de[h["nombre"]]: [d for _, t, d, e in _relaciones(partes, h["ruta"])
+                                      if not e and t.endswith("/table") and d in partes]
+              for h in conservar if clave_de.get(h["nombre"]) in COLUMNAS}
 
     # 8b) Tablas dinámicas (FILTROS): se conservan, sin los registros de ejemplo de la plantilla
     _vaciar_tablas_dinamicas(partes, conservar)
@@ -545,6 +622,8 @@ def _preparar(ruta: str, mtime: float) -> dict:
         app = re.sub(r"<TitlesOfParts>.*?</TitlesOfParts>", titulos, app, flags=re.S)
         partes["docProps/app.xml"] = app.encode("utf-8")
 
+    # Índice de cada hoja por su nombre real y por su clave interna (generar usa la clave)
+    idx_nuevo = {**idx_nuevo, **{clave: idx_nuevo[real] for clave, real in reales.items()}}
     return {"orden": [n for n in orden if n in partes], "partes": partes,
             "estilos": estilos, "rutas": rutas, "tablas": tablas, "idx_nuevo": idx_nuevo,
             "etiquetas": etiquetas_basicos,
@@ -828,7 +907,10 @@ def _escribir_bloque(info: dict, servicios: list[dict], medicamentos: list[dict]
                                      ("N", Formula(f"SUM(N{mh + 1}:N{ult_med})", total_n) if medicamentos else 0,
                                       et.get("valor"))]))
     return "".join(filas), {"total_servicios": t, "total_medicamentos": mt2, "ultima_servicio": ult_svc,
-                            "ultima": mt2, "valor": round(total_o + total_n)}
+                            "ultima": mt2,
+                            # = valor de la pantalla: servicios + medicamentos redondeados a pesos
+                            # una sola vez (redondear, no el round() «al par» de Python)
+                            "valor": int(total_o) + redondear(total_n)}
 
 
 # ───────────────────────────── escritura de filas ─────────────────────────────
@@ -838,6 +920,9 @@ def _celda(ref: str, valor, estilo: str | None) -> str:
     s = f' s="{estilo}"' if estilo else ""
     if isinstance(valor, Formula):
         cache = ""
+        if isinstance(valor.valor, str) and valor.valor:
+            # Resultado de texto (p. ej. CURSO DE VIDA): t="str" con el texto calculado
+            return f'<c r="{ref}"{s} t="str"><f>{escape(valor.texto)}</f><v>{escape(_CTRL.sub("", valor.valor))}</v></c>'
         if isinstance(valor.valor, (int, float, Decimal)) and not isinstance(valor.valor, bool):
             num = float(valor.valor)
             cache = f"<v>{int(num) if num.is_integer() else num}</v>"
@@ -952,19 +1037,19 @@ def generar(filas_susceptible: list[list], filas_objeto: list[list], plantilla: 
 
 
 # ───────────────── validación de una plantilla CARGADA en «Control plantillas» ─────────────────
-# Hojas que debe traer: las que exige el generador (HOJAS_REQUERIDAS, con la hoja de la NT «NT_RCV»
-# o «NT_RCV OK») y FILTROS (tabla dinámica de la V2 sobre la población susceptible).
-HOJAS_PLANTILLA_CARGADA = tuple(n for n in HOJAS_REQUERIDAS if n != HOJA_RESUMEN) + ("FILTROS",)
-FILA_ENCABEZADOS_SERVICIOS = 27      # encabezados de servicios (los datos empiezan en la 28)
+# Hojas que debe traer (además de la hoja de la NT): las de NOMBRES_HOJAS, con el nombre nuevo o el
+# anterior. FILTROS ya no es obligatoria. Aquí, los nombres nuevos.
+HOJAS_PLANTILLA_CARGADA = tuple(aceptados[0] for aceptados in NOMBRES_HOJAS.values())
 
 
 def validar_plantilla(contenido: bytes) -> list[str]:
     """Revisa que un archivo .xlsx sirva como plantilla del Excel de la NT y devuelve los problemas
     encontrados (lista vacía = válida):
-      · las hojas de HOJAS_PLANTILLA_CARGADA y la hoja de la NT (NT_RCV o NT_RCV OK);
-      · en la hoja de la NT, la fila 27 con los encabezados de servicios A–O que usa el generador
-        (PATOLOGIA, ESTADIO … VALOR UNITARIO, VALOR TOTAL);
-      · y, si lo anterior está bien, que el generador pueda preparar la plantilla."""
+      · las hojas de NOMBRES_HOJAS (nombre nuevo o anterior) y la hoja de la NT (NT_RCCVM, NT_RCV
+        o NT_RCV OK); FILTROS es opcional;
+      · y, si están todas, que el generador pueda preparar la plantilla.
+    Ya NO se revisan los encabezados de servicios de la fila 27 de la hoja de la NT (se validan
+    solo las hojas del archivo)."""
     try:
         with zipfile.ZipFile(io.BytesIO(contenido)) as z:
             partes = {n: z.read(n) for n in z.namelist()}
@@ -973,21 +1058,13 @@ def validar_plantilla(contenido: bytes) -> list[str]:
         return ["el archivo no es un libro de Excel .xlsx válido"]
     nombres = [h["nombre"] for h in hojas]
     problemas = []
-    nombre_nt = next((n for n in NOMBRES_RESUMEN if n in nombres), None)
-    faltan = ([] if nombre_nt else ["NT_RCV"]) + [n for n in HOJAS_PLANTILLA_CARGADA if n not in nombres]
-    if faltan:
-        problemas.append("faltan las hojas " + ", ".join(f"«{n}»" for n in faltan))
-    if nombre_nt:
-        ruta = next(h["ruta"] for h in hojas if h["nombre"] == nombre_nt)
-        xml = partes.get(ruta, b"").decode("utf-8")
-        cadenas = re.findall(r"<si>.*?</si>|<si/>", partes.get("xl/sharedStrings.xml", b"").decode("utf-8"), re.S)
-        fila = FILA_ENCABEZADOS_SERVICIOS
-        mal = [f"{letra}{fila} ({titulo})" for letra, titulo, candidatas in COLUMNAS_SERVICIOS
-               if not any(_etiqueta_norm(_texto_celda(xml, f"{letra}{fila}", cadenas)).startswith(c)
-                          for c in candidatas)]
-        if mal:
-            problemas.append(f"la hoja «{nombre_nt}» no tiene en la fila {fila} los encabezados de servicios "
-                             "esperados; revise " + ", ".join(mal))
+    reales = _resolver_hojas(nombres)
+    faltan = ([] if _hoja_nt(nombres) else [_hoja_esperada(NOMBRES_RESUMEN)]) + \
+             [_hoja_esperada(aceptados) for clave, aceptados in NOMBRES_HOJAS.items() if clave not in reales]
+    if len(faltan) == 1:
+        problemas.append(f"falta la hoja {faltan[0]}")
+    elif faltan:
+        problemas.append("faltan las hojas " + ", ".join(faltan))
     if problemas:
         return problemas
     # Prueba final: el generador prepara la plantilla igual que al descargar una NT (sin caché)
