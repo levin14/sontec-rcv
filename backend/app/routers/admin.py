@@ -1,15 +1,13 @@
 """Endpoints de Administración: usuarios, roles/permisos, prestadores y cargas."""
 import io
-import json
 from fastapi import APIRouter, Depends, UploadFile, File, Form
-from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.core.deps import require_permiso, get_current_claims
-from app.core.responses import ok
+from app.core.responses import ok, linea_ndjson
 from app.services.admin_service import AdminService
 from app.services.carga_service import CargaService
 
@@ -189,10 +187,8 @@ async def subir_carga(tipo: str = Form(...), archivo: UploadFile = File(...),
     return ok(data, CargaService.mensaje_resultado(data))
 
 
-def _linea(data: dict, message: str = "", success: bool = True, code: int = 200) -> str:
-    """Una línea NDJSON con la respuesta estándar { success, data, message, code }."""
-    return json.dumps({"success": success, "data": jsonable_encoder(data), "message": message, "code": code},
-                      ensure_ascii=False) + "\n"
+# Una línea NDJSON con la respuesta estándar { success, data, message, code } (compartida con Actualizar tarifas)
+_linea = linea_ndjson
 
 
 @router.post("/cargas/procesar", dependencies=[Depends(require_permiso(MOD_B, "crear"))])

@@ -135,7 +135,8 @@ export default function TablaMedicamentosNT({ idNt, editable = true, onResumen, 
   async function recalcularPoblacion() {
     if (!window.confirm('Se volverán a calcular la población (Base de Medicamentos cargada: prestador, '
       + 'departamento, municipio y modalidad de la NT) y el costo unitario (catálogo de medicamentos) '
-      + 'de los medicamentos.\n\n¿Desea continuar?')) return;
+      + 'de los medicamentos.\n\nSi la NT tiene costos cargados con «Actualizar tarifas» (Modificar Tecnologías), '
+      + 'se reemplazarán por los del catálogo.\n\n¿Desea continuar?')) return;
     setRecalculando(true); setError('');
     try {
       const r = await recalcularPoblacionMedicamentosNT(idNt);

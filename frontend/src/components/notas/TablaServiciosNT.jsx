@@ -235,7 +235,9 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
   // Enviada, concertada o evaluada la NT conserva sus valores (el catálogo no la cambia).
   async function actualizarTarifas() {
     if (!window.confirm('El VALOR UNITARIO de todos los servicios de la NT se reemplazará por la tarifa '
-      + 'actual del catálogo (Modificar Tecnologías) y se recalcularán los totales.\n\n¿Desea continuar?')) return;
+      + 'actual del catálogo (Modificar Tecnologías) y se recalcularán los totales.\n\nSi la NT tiene tarifas '
+      + 'cargadas con «Actualizar tarifas» (Modificar Tecnologías), se reemplazarán por las del catálogo.'
+      + '\n\n¿Desea continuar?')) return;
     setActualizando(true); setError('');
     try {
       const r = await actualizarTarifasCatalogoNT(idNt);

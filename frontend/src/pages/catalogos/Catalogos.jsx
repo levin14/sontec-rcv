@@ -5,6 +5,8 @@ import {
 } from '../../api/catalogos';
 import { useAuth } from '../../context/AuthContext';
 import TotalFilas from '../../components/TotalFilas';
+// Pestaña «Actualizar tarifas»: VALOR UNITARIO (CUPS) / COSTO UNITARIO (CUMS) de las NT desde un Excel
+import ActualizarTarifas from '../../components/catalogos/ActualizarTarifas';
 // Formulario ÚNICO de servicio (también lo usa «Agregar Servicio / Tecnología» de Editar NT) y
 // sus constantes compartidas (formatos, patologías, estadios, agrupadores)
 import FormServicio, {
@@ -76,6 +78,7 @@ export default function Catalogos() {
   const [sim, setSim] = useState(SIM_INICIAL);               // simulación del cálculo (servicios)
 
   const svc = tab === 'svc';
+  const tarifas = tab === 'tar';     // «Actualizar tarifas»: sin filtros, tabla ni paginación del catálogo
   const setFiltro = (k, v) => { setF(x => ({ ...x, [k]: v })); setPagina(1); };
 
   useEffect(() => {
@@ -84,6 +87,7 @@ export default function Catalogos() {
   }, [f.q, f.cups]);
 
   const cargar = useCallback(() => {
+    if (tarifas) return;
     const params = { pagina, por_pagina: POR_PAGINA };
     if (deb.q) params.q = deb.q;
     if (f.activo) params.activo = f.activo;
@@ -97,7 +101,7 @@ export default function Catalogos() {
       .then(r => r.success && setData(r.data))
       .catch(e => setAviso({ tipo: 'danger', texto: e.response?.data?.message || e.message }))
       .finally(() => setCargando(false));
-  }, [svc, deb, f.activo, f.pat, f.est, pagina]);
+  }, [svc, tarifas, deb, f.activo, f.pat, f.est, pagina]);
   useEffect(() => { cargar(); }, [cargar]);
 
   function cambiarTab(t) { setTab(t); setPagina(1); setF(FILTROS_VACIOS); setData({ data: [], total: 0, pagina: 1, paginas: 1 }); }
@@ -228,7 +232,7 @@ export default function Catalogos() {
     <div className="card p-3 card-tabla">
       <div className="d-flex align-items-center mb-2">
         <h5 className="fw-bold mb-0"><i className="fas fa-screwdriver-wrench me-2 text-secondary"></i>Modificar Tecnologías</h5>
-        {PERM.crear && (
+        {PERM.crear && !tarifas && (
           <button className="btn btn-sm btn-success ms-auto" onClick={() => abrir(null)}>
             <i className="fas fa-plus me-1"></i>{svc ? 'Nuevo servicio' : 'Nuevo medicamento'}
           </button>)}
@@ -244,9 +248,16 @@ export default function Catalogos() {
       <ul className="nav nav-tabs mb-2">
         <li className="nav-item"><button className={`nav-link${svc ? ' active' : ''}`} onClick={() => cambiarTab('svc')}>
           <i className="fas fa-stethoscope me-1"></i>Servicios y Tecnologías</button></li>
-        <li className="nav-item"><button className={`nav-link${!svc ? ' active' : ''}`} onClick={() => cambiarTab('med')}>
+        <li className="nav-item"><button className={`nav-link${tab === 'med' ? ' active' : ''}`} onClick={() => cambiarTab('med')}>
           <i className="fas fa-pills me-1"></i>Medicamentos</button></li>
+        {/* Solo con permiso de edición: cambia valores de las NT ya generadas */}
+        {PERM.editar && (
+          <li className="nav-item"><button className={`nav-link${tarifas ? ' active' : ''}`} onClick={() => cambiarTab('tar')}>
+            <i className="fas fa-file-invoice-dollar me-1"></i>Actualizar tarifas</button></li>)}
       </ul>
+
+      {tarifas && <ActualizarTarifas />}
+      {!tarifas && (<>
 
       {/* Filtros en una fila */}
       <div className="d-flex gap-2 mb-2 flex-wrap align-items-center">
@@ -356,6 +367,7 @@ export default function Catalogos() {
           <button className="btn btn-xs btn-outline-secondary" disabled={pagina >= data.paginas} onClick={() => setPagina(p => p + 1)} title="Siguiente">›</button>
           <button className="btn btn-xs btn-outline-secondary" disabled={pagina >= data.paginas} onClick={() => setPagina(data.paginas)} title="Última">»</button>
         </div>)}
+      </>)}
 
       {/* ─────────── Modal crear / editar ─────────── */}
       {modal && (

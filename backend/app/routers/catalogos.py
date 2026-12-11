@@ -1,14 +1,20 @@
-"""Endpoints de gestión de catálogos de tecnologías (servicios/medicamentos)."""
-from fastapi import APIRouter, Depends
+"""Endpoints de gestión de catálogos de tecnologías (servicios/medicamentos) y «Actualizar tarifas»."""
+import io
+
+from fastapi import APIRouter, Body, Depends, File, Form, UploadFile
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.core.deps import require_permiso, get_current_claims
-from app.core.responses import ok
+from app.core.responses import ok, linea_ndjson
 from app.services import geo_catalogo
 from app.services.catalogo_service import CatalogoService
+from app.services.tarifas_service import TarifasService, TIPOS as TIPOS_TARIFA
 from app.repositories.catalogo_repository import CatalogoRepository
+
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 router = APIRouter(prefix="/api/catalogos", tags=["Catálogos de tecnologías"])
 MOD = "modificar_tecnologias"
@@ -106,3 +112,51 @@ def buscar_cups(q: str = "", db: Session = Depends(get_db)):
 @router.get("/cum", dependencies=[Depends(require_permiso(MOD, "ver"))])
 def buscar_cum(q: str = "", db: Session = Depends(get_db)):
     return ok(CatalogoRepository(db).buscar_cum(q) if len(q) >= 2 else [])
+
+
+# ── Actualizar tarifas (pestaña de Modificar Tecnologías): VALOR UNITARIO por CUPS / COSTO UNITARIO por CUMS
+#    de las NT ya generadas, desde un Excel. Solo con permiso de edición del módulo. ──
+@router.get("/tarifas/plantilla", dependencies=[Depends(require_permiso(MOD, "editar"))])
+def plantilla_tarifas(tipo: str = "cups"):
+    """plantilla_tarifas_cups.xlsx / plantilla_tarifas_cums.xlsx (hoja y columnas exactas)."""
+    tipo = TarifasService.validar_tipo(tipo)
+    return StreamingResponse(io.BytesIO(TarifasService.plantilla_bytes(tipo)), media_type=XLSX,
+                             headers={"Content-Disposition": f'attachment; filename="{TIPOS_TARIFA[tipo]["archivo"]}"'})
+
+
+@router.post("/tarifas/procesar", dependencies=[Depends(require_permiso(MOD, "editar"))])
+async def procesar_tarifas(tipo: str = Form(...), anio: int = Form(...), modo: str = Form("validar"),
+                           archivo: UploadFile = File(...), claims: dict = Depends(get_current_claims),
+                           db: Session = Depends(get_db)):
+    """Valida (modo=validar: estructura → datos → cruce y resumen, sin guardar nada) o aplica (modo=aplicar:
+    valida de nuevo y, sin errores, actualiza las NT en una sola transacción).
+    Responde en streaming NDJSON, como la Carga de Bases: líneas { success, data, message, code } con
+    data.tipo = 'progreso' y, al final, data.tipo = 'resultado'. Tipo, año y modo se validan antes (422)."""
+    servicio = TarifasService(db)
+    tipo, anio = servicio.validar_tipo(tipo), servicio.validar_anio(anio)
+    aplicar = (modo or "").strip().lower() == "aplicar"
+    contenido = await archivo.read()
+    nombre, actor = archivo.filename, int(claims["sub"])
+
+    def eventos():
+        try:
+            for ev in servicio.procesar(tipo, anio, nombre, contenido, actor, aplicar):
+                mensaje = ev["mensaje"] if ev["tipo"] == "progreso" else TarifasService.mensaje_resultado(ev)
+                yield linea_ndjson(ev, mensaje)
+        except Exception as ex:   # error inesperado: no se cambió nada
+            db.rollback()
+            yield linea_ndjson(None, f"Error interno; no se aplicó ninguna tarifa. Detalle: {ex}",
+                               success=False, code=500)
+        finally:
+            db.close()            # FastAPI cierra get_db antes de enviar el cuerpo (ver /admin/cargas/procesar)
+
+    return StreamingResponse(eventos(), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@router.post("/tarifas/resultado-excel", dependencies=[Depends(require_permiso(MOD, "editar"))])
+def resultado_tarifas_excel(resultado: dict = Body(...)):
+    """«Descargar resultado (Excel)»: el resultado que muestra la pantalla, una hoja por sección."""
+    nombre = f"resultado_{resultado.get('tipo_tarifa') or 'tarifas'}_{resultado.get('anio') or ''}.xlsx"
+    return StreamingResponse(io.BytesIO(TarifasService.resultado_excel_bytes(resultado)), media_type=XLSX,
+                             headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
