@@ -1,7 +1,9 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
-  listarServiciosNT, agregarServicioNT, catalogoServicios, poblacionServicioNT, actualizarTarifasCatalogoNT,
+  listarServiciosNT, agregarServicioNT, catalogoServicios, poblacionServicioNT,
 } from '../../api/notas';
+// Ítems sin tarifa (valor unitario 0): marca de la celda y ayuda (Actualizar tarifas)
+import { MarcaSinTarifa, sinTarifa as esSinTarifa, AYUDA_SIN_TARIFA } from './SinTarifa';
 // Formulario ÚNICO de servicio (el mismo de «Nuevo servicio» de Modificar Tecnologías)
 import FormServicio, { AvisosForm } from '../FormServicio';
 import ModalAsignarTarifa from './ModalAsignarTarifa';
@@ -32,7 +34,7 @@ const COLUMNAS = [
   ['Frec.Uso', 76, 'text-end', 'K · Frecuencia de uso = MIN(Período; REDONDEAR.MAS(Período / divisor))'],
   ['Interv.Anual', 96, 'text-end', 'L · N° de intervenciones a realizar anual = K × I'],
   ['Interv.Mes', 92, 'text-end', 'M · N° de intervenciones a realizar mensual = L / Período'],
-  ['Valor unit.', 104, 'text-end', 'N · Valor unitario (tarifa del catálogo por CUPS)'],
+  ['Valor unit.', 104, 'text-end', 'N · Valor unitario (se asigna con Actualizar tarifas o Asignar tarifa; la NT nace en 0)'],
   ['Valor total', 120, 'text-end', 'O · Valor total = N × L (suma al valor de la NT)'],
 ];
 const ANCHO_TOTAL = COLUMNAS.reduce((a, [, w]) => a + w, 0);
@@ -77,6 +79,8 @@ export function TablaServicios({ filas, calc, periodo, acciones = null, barra = 
   const limpiar = () => { setFPat(''); setFEst(''); setFCups(''); setFGpc(''); setFQ(''); };
   const conAcc = !!acciones;
   const nCols = COLUMNAS.length + (conAcc ? 1 : 0);
+  // Filas vigentes (no tachadas) sin tarifa: se informan en la barra
+  const nSinTarifa = filas.filter(s => !eliminados?.includes(s.id) && esSinTarifa(s.tarifa)).length;
 
   return (
     <div>
@@ -100,7 +104,10 @@ export function TablaServicios({ filas, calc, periodo, acciones = null, barra = 
                style={{ maxWidth: 220 }} value={fQ} onChange={e => setFQ(e.target.value)} />
         <button className="btn btn-xs btn-outline-secondary" onClick={limpiar}>Limpiar</button>
         {barra}
-        <span className="ms-auto small text-muted">{vis.length} filas</span>
+        {nSinTarifa > 0 && (
+          <span className="small text-muted ms-auto" title={AYUDA_SIN_TARIFA}>
+            <i className="fas fa-tag me-1"></i>{nSinTarifa.toLocaleString('es-CO')} sin tarifa</span>)}
+        <span className={`${nSinTarifa > 0 ? '' : 'ms-auto '}small text-muted`}>{vis.length} filas</span>
       </div>
 
       {/* Tabla ESTABLE al filtrar: table-layout fijo con anchos por columna (<colgroup>) y
@@ -143,8 +150,8 @@ export function TablaServicios({ filas, calc, periodo, acciones = null, barra = 
                   <td className="text-end tabular">{num(r.frecuencia_uso, 0)}</td>
                   <td className="text-end tabular">{num(r.intervenciones_anual, 0)}</td>
                   <td className="text-end tabular">{num(r.intervenciones_mensual, 2)}</td>
-                  {/* Valor unitario: solo lectura (texto) en todos los módulos */}
-                  <td className="text-end tabular">{cop(s.tarifa)}</td>
+                  {/* Valor unitario: solo lectura (texto) en todos los módulos; 0 = «Sin tarifa» */}
+                  <td className="text-end tabular">{esSinTarifa(s.tarifa) ? <MarcaSinTarifa /> : cop(s.tarifa)}</td>
                   <td className="text-end tabular" style={{ fontWeight: 600, color: r.valor_total > 0 ? '#155724' : '#6c757d' }}
                       title="Valor unitario × intervenciones anuales (suma al total de la NT)">{cop(r.valor_total)}</td>
                   {conAcc && <td className="text-nowrap">{acciones(s)}</td>}
@@ -188,7 +195,7 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
   const [tarifaCups, setTarifaCups] = useState(null);   // null | '' (elegir CUPS) | código CUPS preseleccionado
   const [aviso, setAviso] = useState('');
   const [periodoNt, setPeriodoNt] = useState(12);     // período guardado de la NT (lo envía el backend)
-  const [actualizando, setActualizando] = useState(false);   // «Actualizar valores unitarios del catálogo»
+  // (1.12.0) Se quitó «Actualizar valores unitarios del catálogo»: el catálogo ya no llena las NT
 
   const cargar = useCallback(() => {
     setCargando(true); setError('');
@@ -221,37 +228,14 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
   // Σ Valor total de las filas vigentes = total de servicios de la NT (cuadra con la columna)
   const totalServicios = useMemo(() => calc.reduce(
     (a, r, i) => a + (idsFuera.includes(items[i]?.id) ? 0 : r.valor_total), 0), [calc, items, idsFuera]);
-  // Filas vigentes con VALOR UNITARIO $0: suman 0 (O = N × L). Se informan para que el Resumen NT
-  // explique por qué el valor puede quedar bajo (tarifa sin asignar para ese CUPS).
-  const sinTarifa = useMemo(() => items.filter(s => !idsFuera.includes(s.id) && !(Number(s.tarifa) > 0)).length,
+  // Filas vigentes con VALOR UNITARIO $0 (sin tarifa): suman 0 (O = N × L). Se informan para el
+  // contador «N servicios y M medicamentos sin tarifa» de la NT.
+  const sinTarifa = useMemo(() => items.filter(s => !idsFuera.includes(s.id) && esSinTarifa(s.tarifa)).length,
     [items, idsFuera]);
   // Total + conteo de filas: vigentes (suman) y fuera (excluidas / marcadas), para el Resumen NT
   useEffect(() => {
     if (items.length) onTotalServicios?.(totalServicios, { vigentes: items.length - idsFuera.length, fuera: idsFuera.length, sinTarifa });
   }, [totalServicios, items.length, idsFuera.length, sinTarifa, onTotalServicios]);
-
-  // «Actualizar valores unitarios del catálogo» (solo ① Proyección: en proyección o devuelta): el VALOR
-  // UNITARIO de cada servicio pasa a ser la tarifa actual del catálogo y se recalculan los totales.
-  // Enviada, concertada o evaluada la NT conserva sus valores (el catálogo no la cambia).
-  async function actualizarTarifas() {
-    if (!window.confirm('El VALOR UNITARIO de todos los servicios de la NT se reemplazará por la tarifa '
-      + 'actual del catálogo (Modificar Tecnologías) y se recalcularán los totales.\n\nSi la NT tiene tarifas '
-      + 'cargadas con «Actualizar tarifas» (Modificar Tecnologías), se reemplazarán por las del catálogo.'
-      + '\n\n¿Desea continuar?')) return;
-    setActualizando(true); setError('');
-    try {
-      const r = await actualizarTarifasCatalogoNT(idNt);
-      if (!r.success) { setError(r.message); return; }
-      const d = r.data;
-      onResumen?.({ valor_total_servicios: d.valor_total_servicios,
-                    valor_total_medicamentos: d.valor_total_medicamentos, valor_total: d.valor_total });
-      cargar();
-      setAviso(d.filas_actualizadas
-        ? `Valores unitarios actualizados desde el catálogo: ${d.filas_actualizadas} fila(s).`
-        : 'Los valores unitarios ya son los del catálogo: no hubo cambios.');
-    } catch (e) { setError(e.response?.data?.message || e.message); }
-    finally { setActualizando(false); }
-  }
 
   // Sin edición en línea (igual que Nueva NT RCV y Concertación): Tarifa y Pob.Esp. son texto.
   // Pob.Esp. es calculada (población según patología/estadio); la tarifa solo se cambia en
@@ -280,12 +264,6 @@ export default function TablaServiciosNT({ idNt, editable = true, onResumen, enC
           {editable && !enConcertacion && (
             <button className="btn btn-xs btn-outline-info" onClick={() => setModal(true)}>
               <i className="fas fa-plus me-1"></i>Agregar tecnología
-            </button>)}
-          {editable && !enConcertacion && (
-            <button className="btn btn-xs btn-outline-primary" onClick={actualizarTarifas} disabled={actualizando}
-                    title="VALOR UNITARIO de los servicios = tarifa actual del catálogo (solo en proyección o devuelta)">
-              <i className={`fas fa-${actualizando ? 'spinner fa-spin' : 'rotate'} me-1`}></i>
-              Actualizar valores unitarios del catálogo
             </button>)}
         </>}
         acciones={editable ? (s) => (<>
@@ -410,7 +388,7 @@ function ModalAgregarServicio({ idNt, periodo, idsEnNT, onCerrar, onAgregado }) 
     if (err) { setMsg(err); return; }
     setMsg(''); setExito(''); setGuardando(true);
     try {
-      // Sin población ni tarifa: el backend usa la Pob.Esp. calculada y la tarifa del catálogo
+      // Sin población ni tarifa: el backend usa la Pob.Esp. calculada y el servicio entra sin tarifa (0)
       const r = await agregarServicioNT(idNt, { id_catalogo: Number(idSel) });
       if (r.success) {
         setAgregados(a => [...a, Number(idSel)]);
@@ -440,8 +418,13 @@ function ModalAgregarServicio({ idNt, periodo, idsEnNT, onCerrar, onAgregado }) 
         </div>
         <div className="modal-sontec-body">
           <AvisosForm exito={exito} onCerrarExito={() => setExito('')} error={msg} />
+          <div className="alert alert-light border py-1 px-2 mb-2 text-muted" style={{ fontSize: '.75rem' }}>
+            <i className="fas fa-tag me-1"></i>El servicio entra a la NT <strong>sin tarifa</strong> (valor unitario $0):
+            asígnela en Modificar Tecnologías › Actualizar tarifas.</div>
+          {/* Valor unitario en 0: ya no se toma el del catálogo */}
           <FormServicio
-            servicio={servicio} onCampo={onCampo} editables={['patologia', 'estadio']} mostrarEstado={false}
+            servicio={elegido ? { ...servicio, tarifa_referencia: 0 } : servicio} onCampo={onCampo}
+            editables={['patologia', 'estadio']} mostrarEstado={false}
             cups={{
               valor: idSel, onChange: onCups,
               opciones: opciones.map(o => ({ ...o, deshabilitado: enNT.has(Number(o.id)),

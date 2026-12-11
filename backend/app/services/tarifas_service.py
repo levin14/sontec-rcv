@@ -7,13 +7,20 @@ generadas de cada prestador, para el año elegido (año del Código NT).
 Se valida en 3 PASOS, como la Carga de Bases (reutiliza sus reglas: CargaService):
   Paso 1 · Estructura: hoja y columnas EXACTAS del tipo elegido (TARIFAS_CUPS / TARIFAS_CUMS), sin
            columnas de más ni de menos, archivo con filas. Si el archivo es del OTRO tipo, se dice.
-  Paso 2 · Datos por fila: todos obligatorios; departamento y municipio contra el catálogo único;
-           NIT, código de habilitación y código como texto (trim); tarifa numérica ≥ 0 (CUPS: entera,
-           porque la columna es INTEGER; CUMS: hasta 4 decimales, NUMERIC(14,4)); sin repetidos
-           (mismo prestador + código: con la misma tarifa es advertencia, con otra tarifa es error).
-  Paso 3 · Cruce con la base: el prestador existe (código de habilitación) y coinciden NIT, departamento
-           y municipio (la razón social distinta es advertencia); el código está en el catálogo (si no,
-           advertencia); NT del prestador en el año y en estados permitidos; el código dentro de cada NT.
+  Paso 2 · Datos por fila: obligatorios codigo_habilitacion, el código (CUPS / CUMS) y la tarifa; los
+           tres como texto sin espacios en los extremos (los ceros a la izquierda se conservan); tarifa
+           numérica ≥ 0 (CUPS: entera, porque la columna es INTEGER; CUMS: hasta 4 decimales,
+           NUMERIC(14,4)); sin repetidos (mismo código de habilitación + código: con la misma tarifa es
+           advertencia, con otra tarifa es error).
+           departamento, municipio, nit y prestador son de REFERENCIA: vacíos o fuera del catálogo de
+           departamentos y municipios son advertencia, nunca error.
+  Paso 3 · Cruce con la base SOLO por código de habilitación + código: el código de habilitación debe
+           existir en prestadores (si no, error); si departamento, municipio, NIT o razón social no
+           coinciden con los del prestador registrado, es advertencia. El código fuera del catálogo es
+           advertencia. Luego: NT del prestador en la VIGENCIA elegida (año del Código NT) y en estados
+           permitidos, y el código dentro de cada NT.
+El «Año de la tarifa» (por defecto 2026) es solo de referencia: se guarda en base_cargas.anio_tarifa
+(script 49) y en auditoria_log; NO filtra las NT.
 Al VALIDAR se arma el resumen (por NT, por ítem, filas sin NT, códigos que no están en la NT, NT no
 actualizadas por su estado) y se calculan los totales nuevos aplicando los cambios dentro de un
 SAVEPOINT que se revierte: no queda nada guardado.
@@ -40,6 +47,7 @@ from app.services.carga_service import CargaService, _cada, _estado_pasos, _fmt,
 # ② Concertación (sin contrato). Concertada, en evaluación, evaluada, anulada y liquidada: NO.
 ESTADOS_PERMITIDOS = ("EN_CREACION", "DEVUELTA", "REVISION_PSS")
 ANIO_INICIAL = 2027                 # primer año de SONTEC (como el filtro de año del frontend)
+ANIO_TARIFA_DEFECTO = 2026          # año de las tarifas que se cargan (referencia; no filtra las NT)
 LOTE = 500                          # ítems por sentencia UPDATE
 MAX_TARIFA_CUPS = 2_147_483_647     # máximo de INTEGER (nt_cv_servicios_nt.tarifa)
 MAX_COSTO_CUMS = Decimal("10000000000")   # NUMERIC(14,4): hasta 9.999.999.999,9999
@@ -65,6 +73,11 @@ def columnas(tipo: str) -> list[str]:
     """Columnas EXACTAS de la plantilla del tipo, en orden."""
     return ["departamento", "municipio", "nit", "codigo_habilitacion", "prestador",
             TIPOS[tipo]["col_codigo"], "tarifa"]
+
+
+# Columnas de REFERENCIA: van en la plantilla, pero no son condición del cruce (solo advertencias)
+COLS_REFERENCIA = ("departamento", "municipio", "nit", "prestador")
+AVISO_REFERENCIA = " Es solo referencia: el cruce se hace por código de habilitación y código."
 
 
 # Avance (barra del frontend): etapa → (paso, % inicial, % final). «aplicar» es el paso 4 (solo al aplicar).
@@ -150,9 +163,18 @@ class TarifasService:
 
     @staticmethod
     def validar_anio(anio) -> int:
+        """Vigencia de la NT (año del Código NT): filtra las NT que se actualizan."""
         a = anio_valido(anio)
         if a is None or a < ANIO_INICIAL:
-            raise ErrorNegocio(f"Año no válido: elija un año desde {ANIO_INICIAL}.", 422)
+            raise ErrorNegocio(f"Vigencia NT no válida: elija un año desde {ANIO_INICIAL}.", 422)
+        return a
+
+    @staticmethod
+    def validar_anio_tarifa(anio) -> int:
+        """Año de la tarifa (referencia que se guarda en base_cargas y auditoria_log; no filtra las NT)."""
+        a = anio_valido(anio)
+        if a is None:
+            raise ErrorNegocio("Año de la tarifa no válido.", 422)
         return a
 
     # ─────────────── plantilla ───────────────
@@ -187,15 +209,17 @@ class TarifasService:
 
     # ═══════════════════════ PROCESO ═══════════════════════
     def procesar(self, tipo: str, anio, nombre_archivo: str, contenido: bytes, actor: int,
-                 aplicar: bool = False):
+                 aplicar: bool = False, anio_tarifa=ANIO_TARIFA_DEFECTO):
         """GENERADOR: eventos {tipo:'progreso', …} y, al final, UN evento {tipo:'resultado', …}.
+        anio: vigencia de las NT (año del Código NT). anio_tarifa: año de las tarifas (solo referencia).
         aplicar=False → solo valida y arma el resumen (no guarda nada). aplicar=True → valida de nuevo
         y, sin errores, aplica los valores nuevos en una sola transacción."""
         tipo = self.validar_tipo(tipo)
         anio = self.validar_anio(anio)
-        resultado = yield from self._ejecutar(tipo, anio, nombre_archivo, contenido, actor, aplicar)
+        anio_tarifa = self.validar_anio_tarifa(anio_tarifa)
+        resultado = yield from self._ejecutar(tipo, anio, nombre_archivo, contenido, actor, aplicar, anio_tarifa)
         resultado.update({"tipo_tarifa": tipo, "nombre_tipo": TIPOS[tipo]["nombre"], "anio": anio,
-                          "modo": "aplicar" if aplicar else "validar"})
+                          "anio_tarifa": anio_tarifa, "modo": "aplicar" if aplicar else "validar"})
         resultado.setdefault("advertencias", [])
         resultado["total_advertencias"] = len(resultado["advertencias"])
         yield {"tipo": "resultado", **resultado}
@@ -227,7 +251,7 @@ class TarifasService:
         return (f"Validación correcta: {_fmt(r['items'])} ítem(s) cambiarían en {_fmt(r['nts'])} NT. "
                 "Revise el resumen y pulse Aplicar." + aviso_adv)
 
-    def _ejecutar(self, tipo, anio, nombre_archivo, contenido, actor, aplicar):
+    def _ejecutar(self, tipo, anio, nombre_archivo, contenido, actor, aplicar, anio_tarifa):
         cfg = TIPOS[tipo]
         # ── PASO 1 · ESTRUCTURA ──
         yield _progreso("estructura", 0, 1, "Paso 1 · Leyendo el archivo…")
@@ -277,14 +301,15 @@ class TarifasService:
 
         # ── APLICAR: una sola transacción (todo o nada) ──
         try:
-            id_carga = self.repo.crear_carga(cfg["tipo_base"], nombre_archivo, actor)
+            id_carga = self.repo.crear_carga(cfg["tipo_base"], nombre_archivo, actor, anio_tarifa=anio_tarifa)
             yield from self._actualizar(tipo, cambios, "aplicar")
             self._recalcular(ids_nt)
             self._poner_totales_nuevos(plan, self._totales(ids_nt))
-            self._auditar(tipo, cambios, id_carga, nombre_archivo, actor)
+            self._auditar(tipo, cambios, id_carga, nombre_archivo, actor, anio_tarifa)
             self.repo.cerrar_carga(id_carga, total, plan["filas_aplicadas"], 0)
             auditoria_service.registrar(self.db, actor, "base_cargas", id_carga, "CARGA_" + cfg["tipo_base"],
-                                        despues={"archivo": nombre_archivo, "anio": anio, "filas": total,
+                                        despues={"archivo": nombre_archivo, "anio": anio,
+                                                 "anio_tarifa": anio_tarifa, "filas": total,
                                                  "nts": len(ids_nt), "items": len(cambios)})
             self.db.commit()
         except Exception as ex:
@@ -384,13 +409,18 @@ class TarifasService:
             def raw(c, f=f):
                 return f[idx[c]] if idx[c] < len(f) else None
 
-            errs = [(c, "", "Campo obligatorio vacío.") for c in cols if CargaService._vacio(raw(c))]
-            vacias = {c for c, _, _ in errs}
+            vacias = {c for c in cols if CargaService._vacio(raw(c))}
+            # Obligatorios: código de habilitación, código y tarifa (las columnas del cruce)
+            errs = [(c, "", "Campo obligatorio vacío.") for c in cols
+                    if c in vacias and c not in COLS_REFERENCIA]
+            # Referencia: vacías o fuera del catálogo de departamentos y municipios → advertencia
+            advertencias.extend(_anotacion(n, c, "", "Campo vacío." + AVISO_REFERENCIA)
+                                for c in COLS_REFERENCIA if c in vacias)
             dep, mun = CargaService._txt(raw("departamento")), CargaService._txt(raw("municipio"))
             if not vacias & {"departamento", "municipio"}:
                 geo = CargaService._error_geo(dep, mun)
                 if geo:
-                    errs.append(geo)
+                    advertencias.append(_anotacion(n, geo[0], geo[1], geo[2] + AVISO_REFERENCIA))
             tarifa = None
             if "tarifa" not in vacias:
                 tarifa, motivo = self._tarifa(tipo, raw("tarifa"))
@@ -404,14 +434,15 @@ class TarifasService:
                     "codigo_habilitacion": CargaService._txt(raw("codigo_habilitacion")),
                     "prestador": CargaService._txt(raw("prestador")),
                     "codigo": CargaService._txt(raw(cfg["col_codigo"])).upper(), "tarifa": tarifa}
-            clave = (CargaService._nit_base(fila["nit"]), fila["codigo_habilitacion"], geo_catalogo.norm(dep),
-                     geo_catalogo.norm(mun), fila["codigo"])
+            # Repetidos: mismo código de habilitación + mismo código (las columnas del cruce)
+            clave = (fila["codigo_habilitacion"], fila["codigo"])
             if clave in vistos:
                 f0, t0 = vistos[clave]
                 if t0 != tarifa:
                     errores.append(_anotacion(n, "tarifa", _fmt_valor(tarifa),
                                               f"Registro repetido con otra tarifa: la fila {f0} trae el mismo "
-                                              f"prestador y {cfg['col_codigo']} con tarifa {_fmt_valor(t0)}."))
+                                              f"codigo_habilitacion y {cfg['col_codigo']} con tarifa "
+                                              f"{_fmt_valor(t0)}."))
                 else:
                     advertencias.append(_anotacion(n, cfg["col_codigo"], fila["codigo"],
                                                    f"Registro repetido (igual a la fila {f0}): se tiene en "
@@ -443,26 +474,25 @@ class TarifasService:
                 p = prestadores.get(cod.zfill(12))
             if p is None:
                 errores.append(_anotacion(n, "codigo_habilitacion", cod,
-                                          "El prestador no está registrado en la tabla prestadores."))
-            elif not p.activo:
-                errores.append(_anotacion(n, "codigo_habilitacion", cod, "El prestador está inactivo."))
+                                          "El código de habilitación no existe en la tabla prestadores."))
             else:
-                if CargaService._nit_base(fila["nit"]) != CargaService._nit_base(p.nit or ""):
-                    errores.append(_anotacion(n, "nit", fila["nit"],
-                                              f"El NIT no coincide con el prestador registrado (esperado: {p.nit})."))
-                if geo_catalogo.norm(fila["departamento"]) != geo_catalogo.norm(p.departamento):
-                    errores.append(_anotacion(n, "departamento", fila["departamento"],
-                                              f"El departamento no coincide con el del prestador registrado "
-                                              f"({p.departamento or '—'})."))
-                elif geo_catalogo.norm(fila["municipio"]) != geo_catalogo.norm(p.municipio):
-                    errores.append(_anotacion(n, "municipio", fila["municipio"],
-                                              f"El municipio no coincide con el del prestador registrado "
-                                              f"({p.municipio or '—'})."))
-                if CargaService._razon_comparable(fila["prestador"]) != CargaService._razon_comparable(p.razon_social):
-                    advertencias.append(_anotacion(n, "prestador", fila["prestador"],
-                                                   f"La razón social no coincide con la registrada "
-                                                   f"({p.razon_social}); se usa el prestador del código de "
-                                                   "habilitación."))
+                # Referencia: si no coinciden con el prestador registrado, solo se advierte
+                def aviso(col, valor, motivo, n=n):
+                    advertencias.append(_anotacion(n, col, valor, motivo + AVISO_REFERENCIA))
+                if not p.activo:
+                    aviso("codigo_habilitacion", cod, "El prestador está inactivo en la tabla prestadores.")
+                if fila["nit"] and CargaService._nit_base(fila["nit"]) != CargaService._nit_base(p.nit or ""):
+                    aviso("nit", fila["nit"], f"El NIT no coincide con el del prestador registrado ({p.nit or '—'}).")
+                if fila["departamento"] and geo_catalogo.norm(fila["departamento"]) != geo_catalogo.norm(p.departamento):
+                    aviso("departamento", fila["departamento"],
+                          f"El departamento no coincide con el del prestador registrado ({p.departamento or '—'}).")
+                if fila["municipio"] and geo_catalogo.norm(fila["municipio"]) != geo_catalogo.norm(p.municipio):
+                    aviso("municipio", fila["municipio"],
+                          f"El municipio no coincide con el del prestador registrado ({p.municipio or '—'}).")
+                if (fila["prestador"] and CargaService._razon_comparable(fila["prestador"])
+                        != CargaService._razon_comparable(p.razon_social)):
+                    aviso("prestador", fila["prestador"],
+                          f"La razón social no coincide con la registrada ({p.razon_social}).")
                 fila["id_prestador"], fila["razon_social"] = p.id, p.razon_social
                 fila["codigo_habilitacion"] = p.codigo_habilitacion.strip()
             if fila["codigo"] not in catalogo:
@@ -589,8 +619,10 @@ class TarifasService:
             if id_nt in nuevos:
                 r["total_nuevo"] = nuevos[id_nt]
 
-    def _auditar(self, tipo: str, cambios: list, id_carga: int, archivo: str, actor: int) -> None:
-        """Un registro de auditoria_log por ítem cambiado: usuario, fecha, código NT, código y valores."""
+    def _auditar(self, tipo: str, cambios: list, id_carga: int, archivo: str, actor: int,
+                 anio_tarifa: int | None = None) -> None:
+        """Un registro de auditoria_log por ítem cambiado: usuario, fecha, código NT, código, valores y
+        año de la tarifa (referencia)."""
         cfg = TIPOS[tipo]
         col = cfg["col_codigo"]
         filas = [{"u": actor, "t": cfg["tabla"], "r": c["id"], "a": cfg["accion"],
@@ -598,7 +630,8 @@ class TarifasService:
                                                      cfg["columna"]: c["valor_anterior"]}),
                   "despues": auditoria_service._dumps({"codigo_nt": c["codigo_nt"], col: c["codigo"],
                                                        cfg["columna"]: c["valor_nuevo"], "id_carga": id_carga,
-                                                       "archivo": archivo, "origen": "Actualizar tarifas"})}
+                                                       "anio_tarifa": anio_tarifa, "archivo": archivo,
+                                                       "origen": "Actualizar tarifas"})}
                  for c in cambios]
         for i in range(0, len(filas), LOTE):
             self.db.execute(text("""

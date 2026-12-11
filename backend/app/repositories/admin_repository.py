@@ -179,7 +179,13 @@ class AdminRepository:
             FROM base_cargas bc LEFT JOIN usuarios u ON u.id = bc.uploaded_by
             ORDER BY bc.created_at DESC LIMIT 50"""))]
 
-    def crear_carga(self, tipo: str, nombre: str, uploaded_by: int) -> int:
+    def crear_carga(self, tipo: str, nombre: str, uploaded_by: int, anio_tarifa: int | None = None) -> int:
+        """Registra la carga. anio_tarifa (solo «Actualizar tarifas», script 49): año de las tarifas cargadas."""
+        if anio_tarifa is not None:
+            return int(self.db.execute(text("""
+                INSERT INTO base_cargas (tipo_base, nombre_archivo, estado, uploaded_by, created_at, anio_tarifa)
+                VALUES (:t,:n,'PROC',:u, NOW(), :a) RETURNING id"""),
+                {"t": tipo, "n": nombre, "u": uploaded_by, "a": anio_tarifa}).scalar())
         return int(self.db.execute(text("""
             INSERT INTO base_cargas (tipo_base, nombre_archivo, estado, uploaded_by, created_at)
             VALUES (:t,:n,'PROC',:u, NOW()) RETURNING id"""),

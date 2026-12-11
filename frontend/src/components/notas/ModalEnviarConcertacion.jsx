@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { resumenEnvioNT, enviarConcertacion } from '../../api/notas';
 // Piezas del detalle compartidas con el modal «Contrato» de Concertación (un solo diseño)
 import { EncabezadoNT, CondicionesNT, TablaPatEstadio, CostosNT } from './DetalleNT';
+import { ContadorSinTarifa, AYUDA_SIN_TARIFA } from './SinTarifa';
 
 /**
  * Modal de confirmación «Enviar a concertación» (Notas Técnicas RCV). Reemplaza el confirm nativo
@@ -62,6 +63,16 @@ export default function ModalEnviarConcertacion({ nota, onCerrar, onEnviada }) {
             {!d.puede_enviar && (
               <div className="alert alert-warning py-2 px-3" style={{ fontSize: '.8rem' }}>
                 <i className="fas fa-lock me-2"></i>{d.motivo}</div>)}
+            {/* ADVERTENCIA (no bloquea): ítems vigentes con valor / costo unitario 0 */}
+            {d.puede_enviar && (d.servicios_sin_tarifa > 0 || d.medicamentos_sin_tarifa > 0) && (
+              <div className="alert alert-warning py-2 px-3 d-flex align-items-center flex-wrap gap-2" style={{ fontSize: '.8rem' }}>
+                <i className="fas fa-triangle-exclamation"></i>
+                <span>La NT tiene ítems sin tarifa: suman $0 al valor de la NT. Puede enviarla; asigne las tarifas
+                  en Modificar Tecnologías › Actualizar tarifas.</span>
+                <ContadorSinTarifa servicios={d.servicios_sin_tarifa} medicamentos={d.medicamentos_sin_tarifa}
+                                   className="" />
+                <span className="visually-hidden">{AYUDA_SIN_TARIFA}</span>
+              </div>)}
 
             {/* ── Condiciones de la NT: tres columnas (dos filas) ── */}
             <CondicionesNT d={d} />

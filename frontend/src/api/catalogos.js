@@ -19,9 +19,11 @@ export const eliminarCatalogo   = (tipo, id) => api.delete(`/catalogos/${tipo}/$
 export const descargarPlantillaTarifas = (tipo) =>
   api.get('/catalogos/tarifas/plantilla', { params: { tipo }, responseType: 'blob' });
 // modo: 'validar' (solo resumen, no guarda) | 'aplicar'. Streaming NDJSON con el avance (como la Carga de Bases)
-export function procesarTarifas(tipo, anio, modo, file, callbacks = {}) {
+// anio: vigencia de las NT (filtra las NT) · anioTarifa: año de las tarifas (solo referencia, se guarda en la carga)
+export function procesarTarifas(tipo, anio, anioTarifa, modo, file, callbacks = {}) {
   const fd = new FormData();
-  fd.append('tipo', tipo); fd.append('anio', anio); fd.append('modo', modo); fd.append('archivo', file);
+  fd.append('tipo', tipo); fd.append('anio', anio); fd.append('anio_tarifa', anioTarifa);
+  fd.append('modo', modo); fd.append('archivo', file);
   return procesarNDJSON('/catalogos/tarifas/procesar', fd, callbacks);
 }
 // «Descargar resultado (Excel)»: el resultado que muestra la pantalla, una hoja por sección

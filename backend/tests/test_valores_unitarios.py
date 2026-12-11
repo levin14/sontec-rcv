@@ -1,7 +1,8 @@
 """VALOR UNITARIO (nt_cv_servicios_nt.tarifa) y COSTO UNITARIO (nt_cv_medicamentos_nt.costo_unitario):
 fuente única para la pantalla y el Excel «Descargar NT-RCCVM (Excel)», y totales de la NT siempre al día
-(trigger del script 46), también tras un UPDATE directo por SQL. Un cambio del catálogo solo lo toman
-las NT en proyección o devueltas al recalcular; una NT concertada no cambia."""
+(trigger del script 46), también tras un UPDATE directo por SQL. Las NT nacen con valores en 0 y un
+cambio del catálogo no las cambia, ni siquiera al recalcular (los valores se asignan con «Actualizar
+tarifas» o «Asignar tarifa»)."""
 import io
 from pathlib import Path
 
@@ -180,8 +181,12 @@ def test_trigger_calcula_igual_que_la_aplicacion(client, db, h_admin, nt_nueva):
 
 
 # ───────────────────── 3) Cambio del catálogo ─────────────────────
-def test_catalogo_lo_toma_la_nt_en_proyeccion_al_recalcular_y_no_la_concertada(client, db, h_admin,
-                                                                               nt_nueva):  # noqa: F811
+def test_cambio_del_catalogo_no_cambia_las_nt_ni_al_recalcular(client, db, h_admin, nt_nueva):  # noqa: F811
+    """El catálogo es solo referencia: cambiarlo no cambia los valores de una NT en proyección (ni con
+    «Recalcular población de medicamentos») ni de una concertada. «Actualizar valores unitarios del
+    catálogo» ya no existe."""
+    from tests.test_costos_servicios import asignar_tarifas
+    asignar_tarifas(db, nt_nueva)
     _medicamentos_qa(client, db, h_admin, nt_nueva)
     cups = _cups_con_poblacion(db, nt_nueva)
     cambiar_catalogo = lambda tarifa, costo: (  # noqa: E731
@@ -196,26 +201,23 @@ def test_catalogo_lo_toma_la_nt_en_proyeccion_al_recalcular_y_no_la_concertada(c
         "SELECT m.costo_unitario FROM nt_cv_medicamentos_nt m JOIN nt_cv_catalogo_medicamentos c ON c.id = m.id_catalogo "
         "WHERE m.id_nota_tecnica = :i AND c.codigo_cum = 'QA-MED-1'"), {"i": nt_nueva}).scalar())
 
-    # a) Cambiar el catálogo no cambia la NT existente…
+    antes_tarifas, antes_costo, antes_totales = tarifas(), costo(), _guardados(db, nt_nueva)
+    assert antes_tarifas and 0 not in antes_tarifas and antes_costo == pytest.approx(51.8075)
+    # a) Cambiar el catálogo no cambia la NT en proyección, ni siquiera al recalcular
     cambiar_catalogo(55555, 70.5)
-    assert tarifas() != {55555} and costo() != 70.5
-    # …hasta que se recalcula en proyección (servicios y medicamentos)
-    d = assert_estandar(client.post(f"/api/notas/{nt_nueva}/servicios/actualizar-tarifas", headers=h_admin), 200)["data"]
-    assert d["filas_actualizadas"] >= 1
     assert_estandar(client.post(f"/api/notas/{nt_nueva}/medicamentos/recalcular-poblacion", headers=h_admin), 200)
-    assert tarifas() == {55555} and costo() == 70.5
+    assert (tarifas(), costo()) == (antes_tarifas, antes_costo)
     svc, med = _esperado(db, nt_nueva)
-    assert (d["valor_total_servicios"], _guardados(db, nt_nueva)) == (svc, (svc, med, svc + med))
-    # Segunda vez: ya son los del catálogo
-    assert assert_estandar(client.post(f"/api/notas/{nt_nueva}/servicios/actualizar-tarifas",
-                                       headers=h_admin), 200)["data"]["filas_actualizadas"] == 0
+    # (la POBLACION de los medicamentos sí se recuenta desde la base; el total de servicios no cambia)
+    assert _guardados(db, nt_nueva) == (svc, med, svc + med) and svc == antes_totales[0]
+    # El endpoint «Actualizar valores unitarios del catálogo» ya no existe
+    assert client.post(f"/api/notas/{nt_nueva}/servicios/actualizar-tarifas", headers=h_admin).status_code in (404, 405)
 
     # b) NT concertada: el catálogo nuevo no la cambia y no se puede recalcular
     assert_estandar(client.post(f"/api/notas/{nt_nueva}/enviar-concertacion", headers=h_admin), 200)
     db.execute(text("UPDATE notas_tecnicas SET estado = 'CONCERTADA' WHERE id = :i"), {"i": nt_nueva})
     congelado = _guardados(db, nt_nueva)
     cambiar_catalogo(99999, 12.25)
-    assert_estandar(client.post(f"/api/notas/{nt_nueva}/servicios/actualizar-tarifas", headers=h_admin), 409)
     assert_estandar(client.post(f"/api/notas/{nt_nueva}/medicamentos/recalcular-poblacion", headers=h_admin), 409)
-    assert tarifas() == {55555} and costo() == 70.5
+    assert (tarifas(), costo()) == (antes_tarifas, antes_costo)
     assert _guardados(db, nt_nueva) == congelado

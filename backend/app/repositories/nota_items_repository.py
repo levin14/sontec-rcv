@@ -46,7 +46,7 @@ class NotaItemsRepository:
 
     def catalogo_servicio(self, id_cat: int) -> dict | None:
         r = self.db.execute(text(
-            "SELECT id, patologia, estadio, sexo, codigo_cups, frec_anual, frec_mensual, tarifa_referencia "
+            "SELECT id, patologia, estadio, sexo, codigo_cups, frec_anual, frec_mensual "
             "FROM nt_cv_catalogo_servicios WHERE id = :id AND activo = TRUE"), {"id": id_cat}).first()
         return dict(r._mapping) if r else None
 
@@ -62,19 +62,18 @@ class NotaItemsRepository:
             "SELECT patologia, estadio AS estadio_erc, sexo AS genero FROM nt_cv_base_susceptible "
             "WHERE id_nota_tecnica = :id"), {"id": id_nt})]
 
-    def agregar_servicio(self, id_nt: int, id_cat: int, pob: int, tarifa: int,
-                         fa, fm) -> int:
-        """Inserta (o actualiza si ya existe) un servicio del catálogo en la NT."""
+    def agregar_servicio(self, id_nt: int, id_cat: int, pob: int, fa, fm) -> int:
+        """Inserta un servicio del catálogo en la NT con VALOR UNITARIO 0 (se asigna con «Actualizar
+        tarifas»). Si ya existiera, solo se actualiza la población: su tarifa asignada se conserva."""
         return int(self.db.execute(text("""
             INSERT INTO nt_cv_servicios_nt
                 (id_nota_tecnica, id_catalogo, poblacion_esperada,
                  frec_anual_cache, frec_mensual_cache, tarifa)
-            VALUES (:id, :cat, :pob, :fa, :fm, :tar)
+            VALUES (:id, :cat, :pob, :fa, :fm, 0)
             ON CONFLICT (id_nota_tecnica, id_catalogo)
-            DO UPDATE SET poblacion_esperada = EXCLUDED.poblacion_esperada,
-                          tarifa = EXCLUDED.tarifa
+            DO UPDATE SET poblacion_esperada = EXCLUDED.poblacion_esperada
             RETURNING id
-        """), {"id": id_nt, "cat": id_cat, "pob": pob, "tar": tarifa, "fa": fa, "fm": fm}).scalar())
+        """), {"id": id_nt, "cat": id_cat, "pob": pob, "fa": fa, "fm": fm}).scalar())
 
     def asignar_tarifa_cups(self, id_nt: int, codigo_cups: str, tarifa: int) -> int:
         """Asigna la misma tarifa a TODAS las filas de servicios de ESTA NT cuyo
@@ -87,18 +86,6 @@ class NotaItemsRepository:
                AND s.id_nota_tecnica = :id
                AND TRIM(c.codigo_cups) = TRIM(:cups)
         """), {"tar": tarifa, "id": id_nt, "cups": codigo_cups}).rowcount or 0
-
-    def tomar_tarifas_catalogo(self, id_nt: int) -> int:
-        """VALOR UNITARIO de cada servicio de ESTA NT = tarifa actual del catálogo (tarifa_referencia).
-        Solo cambia las filas cuya tarifa es distinta; no toca tarifa_enviada (versión enviada).
-        Devuelve cuántas filas cambió (los totales los recalcula recalcular_totales y el trigger)."""
-        return self.db.execute(text("""
-            UPDATE nt_cv_servicios_nt s SET tarifa = COALESCE(c.tarifa_referencia, 0)
-              FROM nt_cv_catalogo_servicios c
-             WHERE c.id = s.id_catalogo
-               AND s.id_nota_tecnica = :id
-               AND s.tarifa IS DISTINCT FROM COALESCE(c.tarifa_referencia, 0)
-        """), {"id": id_nt}).rowcount or 0
 
     def eliminar_servicio(self, id_nt: int, id_item: int) -> int:
         return self.db.execute(text(
@@ -128,19 +115,21 @@ class NotaItemsRepository:
 
     def catalogo_medicamento(self, id_cat: int) -> dict | None:
         r = self.db.execute(text(
-            "SELECT id, frec_mensual, costo_unitario_referencia "
-            "FROM nt_cv_catalogo_medicamentos WHERE id = :id AND activo = TRUE"), {"id": id_cat}).first()
+            "SELECT id, frec_mensual FROM nt_cv_catalogo_medicamentos WHERE id = :id AND activo = TRUE"),
+            {"id": id_cat}).first()
         return dict(r._mapping) if r else None
 
-    def agregar_medicamento(self, id_nt: int, id_cat: int, pob: int, cu: float, fm) -> int:
+    def agregar_medicamento(self, id_nt: int, id_cat: int, pob: int, fm) -> int:
+        """Inserta un medicamento del catálogo en la NT con COSTO UNITARIO 0 (se asigna con «Actualizar
+        tarifas»). Si ya existiera, solo se actualiza la población: su costo asignado se conserva."""
         return int(self.db.execute(text("""
             INSERT INTO nt_cv_medicamentos_nt
                 (id_nota_tecnica, id_catalogo, poblacion, frec_mensual_cache, costo_unitario)
-            VALUES (:id, :cat, :pob, :fm, :cu)
+            VALUES (:id, :cat, :pob, :fm, 0)
             ON CONFLICT (id_nota_tecnica, id_catalogo)
-            DO UPDATE SET poblacion = EXCLUDED.poblacion, costo_unitario = EXCLUDED.costo_unitario
+            DO UPDATE SET poblacion = EXCLUDED.poblacion
             RETURNING id
-        """), {"id": id_nt, "cat": id_cat, "pob": pob, "cu": cu, "fm": fm}).scalar())
+        """), {"id": id_nt, "cat": id_cat, "pob": pob, "fm": fm}).scalar())
 
     def eliminar_medicamento(self, id_nt: int, id_item: int) -> int:
         return self.db.execute(text(

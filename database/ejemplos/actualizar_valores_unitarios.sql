@@ -8,7 +8,7 @@
 -- de aquí):
 --   · VALOR UNITARIO de un servicio de una NT ........ nt_cv_servicios_nt.tarifa         (ENTERO, pesos)
 --   · COSTO UNITARIO de un medicamento de una NT ..... nt_cv_medicamentos_nt.costo_unitario (con decimales)
---   · Valores de referencia del catálogo (para NT nuevas o recalculadas en proyección / devueltas):
+--   · Valores de referencia del catálogo (solo referencia: las NT NO los toman):
 --       nt_cv_catalogo_servicios.tarifa_referencia       (por código CUPS)
 --       nt_cv_catalogo_medicamentos.costo_unitario_referencia (por código CUMS)
 --
@@ -19,10 +19,9 @@
 --
 -- NO tocar: tarifa_enviada ni snapshot_enviado (versión enviada a Concertación: es el histórico).
 --
--- Cambiar el catálogo NO cambia ninguna NT existente: las NT nuevas toman el valor del catálogo y
--- las que están en proyección o devueltas lo toman al pulsar «Actualizar valores unitarios del
--- catálogo» (servicios) o «Recalcular población y costo de medicamentos» (medicamentos). Las
--- enviadas, concertadas o evaluadas nunca cambian por el catálogo.
+-- Desde la 1.12.0 las NT nacen con VALOR UNITARIO y COSTO UNITARIO en 0: se asignan con «Actualizar
+-- tarifas» (Modificar Tecnologías) o «Asignar tarifa» (Concertación). Cambiar el catálogo NO cambia
+-- ninguna NT, ni siquiera al recalcular (ningún recálculo reemplaza los valores asignados).
 --
 -- Estados de la NT: EN_CREACION (en proyección), DEVUELTA, REVISION_PSS (concertación),
 -- CONCERTADA, EN_EVALUACION, EVALUADA.
@@ -139,7 +138,7 @@ ORDER BY nt.estado, nt.codigo_nt;
 
 
 -- ════════════════════════════════════════════════════════════════════════════
--- C) CATÁLOGO · valores de referencia (solo NT nuevas o recalculadas en proyección / devueltas)
+-- C) CATÁLOGO · valores de referencia (no los toma ninguna NT)
 -- ════════════════════════════════════════════════════════════════════════════
 -- Estos UPDATE no cambian ninguna NT existente ni sus totales.
 

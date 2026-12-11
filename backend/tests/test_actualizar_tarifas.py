@@ -1,7 +1,9 @@
 """«Actualizar tarifas» (Modificar Tecnologías): VALOR UNITARIO por CUPS y COSTO UNITARIO por CUMS de las NT ya
-generadas, desde un Excel validado en 3 pasos. Validar no guarda nada; Aplicar actualiza en una transacción,
-deja los totales al día (trigger del script 46), no toca tarifa_enviada ni el catálogo, audita cada ítem y
-registra la carga en base_cargas (script 48)."""
+generadas, desde un Excel validado en 3 pasos. El cruce es SOLO por código de habilitación + código (CUPS /
+CUMS); departamento, municipio, NIT y prestador son referencia (si no coinciden, advertencia). Validar no
+guarda nada; Aplicar actualiza en una transacción, deja los totales al día (trigger del script 46), no toca
+tarifa_enviada ni el catálogo, audita cada ítem y registra la carga en base_cargas (scripts 48 y 49, con
+el año de la tarifa). Ningún recálculo posterior borra los valores aplicados."""
 import io
 import json
 from pathlib import Path
@@ -10,6 +12,7 @@ import pytest
 from openpyxl import load_workbook
 from sqlalchemy import text
 
+from app.services import geo_catalogo
 from app.services.tarifas_service import columnas
 from tests.conftest import assert_estandar, crear_usuario, excel, prestador
 from tests.test_costos_servicios import COD, nt_nueva  # noqa: F401  (fixture: NT nueva en ① Proyección)
@@ -27,10 +30,11 @@ def sesion_abierta(db, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def scripts_46_48(db):
-    """Aplica los scripts 46 (trigger de totales) y 48 (tipos de carga) DENTRO de la transacción de la prueba."""
+def scripts_46_48_49(db):
+    """Aplica los scripts 46 (trigger de totales), 48 (tipos de carga) y 49 (año de la tarifa en base_cargas)
+    DENTRO de la transacción de la prueba."""
     cur = db.connection().connection.cursor()
-    for nombre in ("46_trigger_totales_nt.sql", "48_base_cargas_tarifas.sql"):
+    for nombre in ("46_trigger_totales_nt.sql", "48_base_cargas_tarifas.sql", "49_anio_tarifa_base_cargas.sql"):
         cuerpo = (RAIZ / nombre).read_text(encoding="utf-8").replace("\nBEGIN;\n", "\n").replace("\nCOMMIT;\n", "\n")
         cur.execute(cuerpo)
 
@@ -53,9 +57,18 @@ def _archivo(tipo, filas, hoja=None):
     return excel(columnas(tipo), filas, hoja or ("TARIFAS_CUPS" if tipo == "cups" else "TARIFAS_CUMS"))
 
 
-def _procesar(client, h, tipo, anio, contenido, modo="validar"):
+def _otro_municipio(p) -> str:
+    """Un municipio real del mismo departamento, distinto al del prestador registrado."""
+    return next(m for m in geo_catalogo.municipios(p["departamento"])
+                if geo_catalogo.norm(m) != geo_catalogo.norm(p["municipio"]))
+
+
+def _procesar(client, h, tipo, anio, contenido, modo="validar", anio_tarifa=None):
     """Llama al endpoint NDJSON y devuelve (eventos de avance, respuesta final)."""
-    r = client.post("/api/catalogos/tarifas/procesar", headers=h, data={"tipo": tipo, "anio": anio, "modo": modo},
+    datos = {"tipo": tipo, "anio": anio, "modo": modo}
+    if anio_tarifa is not None:
+        datos["anio_tarifa"] = anio_tarifa
+    r = client.post("/api/catalogos/tarifas/procesar", headers=h, data=datos,
                     files={"archivo": ("tarifas.xlsx", contenido,
                                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
     if r.headers.get("content-type", "").startswith("application/json"):
@@ -116,8 +129,10 @@ def test_datos_por_fila(client, db, h_admin):
         _fila(p, "890201", 1500.5),                         # 3: CUPS con decimales
         _fila(p, "890202", -1),                             # 4: negativa
         _fila(p, "890203", "abc"),                          # 5: no numérica
-        _fila(p, "890204", 1000, municipio="NO EXISTE"),    # 6: municipio fuera del catálogo
+        _fila(p, "890204", 1000, municipio="NO EXISTE"),    # 6: municipio fuera del catálogo (referencia)
         _fila(p, "890205", 1000), _fila(p, "890205", 2000),  # 7-8: repetido con otra tarifa
+        _fila(p, "890206", 1000, nit=None, prestador=None),  # 9: referencia vacía
+        _fila(p, "890207", 1000, codigo_habilitacion=None),  # 10: habilitación vacía (obligatoria)
     ]
     d = _procesar(client, h_admin, "cups", 2027, _archivo("cups", filas))[1]["data"]
     assert d["paso_fallido"] == 2
@@ -126,8 +141,22 @@ def test_datos_por_fila(client, db, h_admin):
     assert "entero" in por_fila[3]["motivo"]
     assert "negativa" in por_fila[4]["motivo"]
     assert "número" in por_fila[5]["motivo"]
-    assert por_fila[6]["columna"] == "municipio"
     assert "repetido" in por_fila[8]["motivo"]
+    assert por_fila[10]["columna"] == "codigo_habilitacion"
+    # Departamento, municipio, NIT y prestador son referencia: advertencias, no errores
+    assert 6 not in por_fila and 9 not in por_fila
+    adv = {(a["fila"], a["columna"]) for a in d["advertencias"]}
+    assert {(6, "municipio"), (9, "nit"), (9, "prestador")} <= adv
+
+
+def test_misma_habilitacion_y_codigo_con_otra_tarifa_es_error_aunque_cambie_la_referencia(client, db, h_admin):
+    p = prestador(db, COD)
+    filas = [_fila(p, "890205", 1000), _fila(p, " 890205 ", 2000, municipio=_otro_municipio(p), nit="111")]
+    d = _procesar(client, h_admin, "cups", 2027, _archivo("cups", filas))[1]["data"]
+    assert d["paso_fallido"] == 2 and "repetido" in d["errores"][0]["motivo"] and d["errores"][0]["fila"] == 3
+    # Igual tarifa: no es error (fila repetida sin conflicto)
+    filas = [_fila(p, "890205", 1000), _fila(p, "890205", 1000, nit="111")]
+    assert _procesar(client, h_admin, "cups", 2027, _archivo("cups", filas))[1]["data"]["paso_fallido"] != 2
 
 
 def test_cums_admite_4_decimales_y_no_5(client, db, h_admin):
@@ -139,9 +168,25 @@ def test_cums_admite_4_decimales_y_no_5(client, db, h_admin):
 # ───────────────────────────── paso 3 ─────────────────────────────
 def test_cruce_prestador_y_catalogo(client, db, h_admin, nt_nueva):  # noqa: F811
     p = prestador(db, COD)
+    # Código de habilitación que no está en prestadores: error (bloquea)
     malo = _procesar(client, h_admin, "cups", _anio(db, nt_nueva),
-                     _archivo("cups", [_fila(p, "890201", 1000, nit="111")]))[1]["data"]
-    assert malo["paso_fallido"] == 3 and malo["errores"][0]["columna"] == "nit"
+                     _archivo("cups", [_fila(p, "890201", 1000, codigo_habilitacion="999999999998")]))[1]["data"]
+    assert malo["paso_fallido"] == 3 and malo["errores"][0]["columna"] == "codigo_habilitacion"
+    assert "no existe" in malo["errores"][0]["motivo"] and not malo["aplicado"]
+    # NIT, departamento y municipio distintos: advertencias, no bloquean
+    d = _procesar(client, h_admin, "cups", _anio(db, nt_nueva),
+                  _archivo("cups", [_fila(p, "890201", 1000, nit="111", municipio=_otro_municipio(p))]))[1]["data"]
+    assert d["validado"], d["errores"]
+    assert {a["columna"] for a in d["advertencias"]} >= {"nit", "municipio"}
+    assert all("solo referencia" in a["motivo"] for a in d["advertencias"] if a["columna"] in ("nit", "municipio"))
+    # Habilitación escrita como número (Excel quitó el cero) o con espacios: se encuentra
+    if COD.startswith("0"):
+        d = _procesar(client, h_admin, "cups", _anio(db, nt_nueva),
+                      _archivo("cups", [_fila(p, "890201", 1000, codigo_habilitacion=int(COD))]))[1]["data"]
+        assert d["validado"], d["errores"]
+    d = _procesar(client, h_admin, "cups", _anio(db, nt_nueva),
+                  _archivo("cups", [_fila(p, "890201", 1000, codigo_habilitacion=f" {COD} ")]))[1]["data"]
+    assert d["validado"], d["errores"]
     # razón social distinta y código fuera del catálogo: advertencias, no bloquean
     d = _procesar(client, h_admin, "cups", _anio(db, nt_nueva),
                   _archivo("cups", [_fila(p, "QA-NO-EXISTE", 1000, prestador="OTRO NOMBRE")]))[1]["data"]
@@ -175,6 +220,7 @@ def test_validar_no_guarda_y_aplicar_actualiza_cups(client, db, h_admin, nt_nuev
     db.execute(text("UPDATE nt_cv_servicios_nt SET tarifa_enviada = 777 WHERE id = ANY(:ids)"),
                {"ids": [f.id for f in antes]})
     total_antes = sum(_guardados(db, nt_nueva)[:2])
+    assert {f.tarifa for f in antes} == {0}            # la NT nace sin tarifa
     nueva = int(antes[0].tarifa or 0) + 12345
     archivo = _archivo("cups", [_fila(p, cups, nueva)])
     catalogo_antes = db.execute(text("SELECT tarifa_referencia FROM nt_cv_catalogo_servicios WHERE codigo_cups = :c"),
@@ -208,8 +254,10 @@ def test_validar_no_guarda_y_aplicar_actualiza_cups(client, db, h_admin, nt_nuev
     aud = db.execute(text("""SELECT antes, despues FROM auditoria_log WHERE accion = 'ACTUALIZAR_TARIFA'
         AND tabla = 'nt_cv_servicios_nt' AND id_registro = ANY(:ids)"""), {"ids": [f.id for f in antes]}).all()
     assert len(aud) == len(antes) and aud[0].despues["tarifa"] == nueva and aud[0].despues["codigo_cups"] == cups
-    carga = db.execute(text("SELECT tipo_base, estado FROM base_cargas WHERE id = :i"), {"i": d["id_carga"]}).first()
-    assert tuple(carga) == ("TARIFAS_CUPS", "OK")
+    assert aud[0].despues["anio_tarifa"] == 2026                     # año de la tarifa por defecto
+    carga = db.execute(text("SELECT tipo_base, estado, anio_tarifa FROM base_cargas WHERE id = :i"),
+                       {"i": d["id_carga"]}).first()
+    assert tuple(carga) == ("TARIFAS_CUPS", "OK", 2026)
     # Aplicar otra vez el mismo archivo: nada cambia y no se registra otra carga
     d2 = _procesar(client, h_admin, "cups", anio, archivo, "aplicar")[1]["data"]
     assert not d2["aplicado"] and d2["resumen"]["items"] == 0 and d2["resumen"]["sin_cambio"] == len(antes)
@@ -248,6 +296,155 @@ def test_sin_permiso_de_edicion_no_accede(client, db):
 
 def test_parametros_invalidos(client, h_admin):
     assert_estandar(client.get("/api/catalogos/tarifas/plantilla", headers=h_admin, params={"tipo": "x"}), 422)
-    r = client.post("/api/catalogos/tarifas/procesar", headers=h_admin, data={"tipo": "cups", "anio": 2020},
-                    files={"archivo": ("t.xlsx", b"x", "application/octet-stream")})
-    assert_estandar(r, 422)
+    for datos in ({"tipo": "cups", "anio": 2020}, {"tipo": "cups", "anio": 2027, "anio_tarifa": 1990}):
+        r = client.post("/api/catalogos/tarifas/procesar", headers=h_admin, data=datos,
+                        files={"archivo": ("t.xlsx", b"x", "application/octet-stream")})
+        assert_estandar(r, 422)
+
+
+# ───────────────────────────── referencia distinta: se aplica con advertencia ─────────────────────────────
+def test_municipio_o_nit_distintos_se_aplican_con_advertencia(client, db, h_admin, nt_nueva):  # noqa: F811
+    """Habilitación + CUPS correctos con municipio y NIT distintos al prestador: se aplica, con advertencia,
+    y la carga guarda el año de la tarifa elegido (solo referencia: no filtra las NT)."""
+    p = prestador(db, COD)
+    cups, filas = _cups_de_nt(db, nt_nueva)
+    archivo = _archivo("cups", [_fila(p, cups, 4567, municipio=_otro_municipio(p), nit="900000001")])
+    _, fin = _procesar(client, h_admin, "cups", _anio(db, nt_nueva), archivo, "aplicar", anio_tarifa=2025)
+    d = fin["data"]
+    assert d["aplicado"], fin["message"]
+    assert d["anio_tarifa"] == 2025 and "advertencia" in fin["message"]
+    assert {a["columna"] for a in d["advertencias"]} >= {"nit", "municipio"}
+    assert set(db.execute(text("SELECT tarifa FROM nt_cv_servicios_nt WHERE id = ANY(:ids)"),
+                          {"ids": [f.id for f in filas]}).scalars()) == {4567}
+    assert db.execute(text("SELECT anio_tarifa FROM base_cargas WHERE id = :i"), {"i": d["id_carga"]}).scalar() == 2025
+
+
+def test_habilitacion_inexistente_se_rechaza_sin_aplicar(client, db, h_admin, nt_nueva):  # noqa: F811
+    p = prestador(db, COD)
+    cups, filas = _cups_de_nt(db, nt_nueva)
+    cargas = db.execute(text("SELECT COUNT(*) FROM base_cargas")).scalar()
+    archivo = _archivo("cups", [_fila(p, cups, 4567), _fila(p, cups, 4567, codigo_habilitacion="999999999998")])
+    _, fin = _procesar(client, h_admin, "cups", _anio(db, nt_nueva), archivo, "aplicar")
+    d = fin["data"]
+    assert not d["aplicado"] and d["paso_fallido"] == 3
+    assert [(e["fila"], e["columna"]) for e in d["errores"]] == [(3, "codigo_habilitacion")]
+    assert set(db.execute(text("SELECT tarifa FROM nt_cv_servicios_nt WHERE id = ANY(:ids)"),
+                          {"ids": [f.id for f in filas]}).scalars()) == {0}          # nada se aplicó
+    assert db.execute(text("SELECT COUNT(*) FROM base_cargas")).scalar() == cargas
+
+
+# ───────────────────────────── los recálculos no borran lo aplicado ─────────────────────────────
+def test_recalculos_y_cambio_de_periodo_no_borran_las_tarifas_aplicadas(client, db, h_admin, nt_nueva):  # noqa: F811
+    """Tras «Actualizar tarifas», «Actualizar población», «Recalcular población de medicamentos», Guardar, el
+    envío a Concertación y el cambio de período («Calcular» / «Guardar ajustes») conservan el VALOR UNITARIO y
+    el COSTO UNITARIO aplicados; solo cambian los totales por el período."""
+    _medicamentos_qa(client, db, h_admin, nt_nueva)
+    db.execute(text("UPDATE nt_cv_medicamentos_nt SET costo_unitario = 0 WHERE id_nota_tecnica = :i"),
+               {"i": nt_nueva})                                     # como una NT nueva: sin costo
+    anio, p = _anio(db, nt_nueva), prestador(db, COD)
+    cups, filas_cups = _cups_de_nt(db, nt_nueva)
+    for tipo, contenido in (("cups", _archivo("cups", [_fila(p, cups, 8888)])),
+                            ("cums", _archivo("cums", [_fila(p, "QA-MED-1", "60,1234")]))):
+        _, fin = _procesar(client, h_admin, tipo, anio, contenido, "aplicar")
+        assert fin["data"]["aplicado"], fin["message"]
+    ids = [f.id for f in filas_cups]
+    valores = lambda: (  # noqa: E731
+        set(db.execute(text("SELECT tarifa FROM nt_cv_servicios_nt WHERE id = ANY(:ids)"), {"ids": ids}).scalars()),
+        float(db.execute(text("""SELECT m.costo_unitario FROM nt_cv_medicamentos_nt m
+            JOIN nt_cv_catalogo_medicamentos c ON c.id = m.id_catalogo
+            WHERE m.id_nota_tecnica = :i AND c.codigo_cum = 'QA-MED-1'"""), {"i": nt_nueva}).scalar()))
+    assert valores() == ({8888}, pytest.approx(60.1234))
+    # ① Proyección: Actualizar población (confirmar), Recalcular población de medicamentos y Guardar
+    assert_estandar(client.post(f"/api/notas/{nt_nueva}/actualizar", headers=h_admin, json={"confirmar": True}), 200)
+    assert_estandar(client.post(f"/api/notas/{nt_nueva}/medicamentos/recalcular-poblacion", headers=h_admin), 200)
+    assert_estandar(client.post(f"/api/notas/{nt_nueva}/guardar", headers=h_admin, json={}), 200)
+    assert valores() == ({8888}, pytest.approx(60.1234))
+    assert _guardados(db, nt_nueva)[:2] == _esperado(db, nt_nueva)
+    # Concertación: envío y cambio de período (los totales se recalculan con los mismos valores unitarios)
+    assert_estandar(client.post(f"/api/notas/{nt_nueva}/enviar-concertacion", headers=h_admin), 200)
+    assert_estandar(client.put(f"/api/notas/{nt_nueva}/ajustes-concertacion", headers=h_admin,
+                               json={"periodo_meses": 6}), 200)
+    assert db.execute(text("SELECT periodo_meses FROM nt_cv_datos_basicos WHERE id_nota_tecnica = :i"),
+                      {"i": nt_nueva}).scalar() == 6
+    assert valores() == ({8888}, pytest.approx(60.1234))
+    assert _guardados(db, nt_nueva)[:2] == _esperado(db, nt_nueva)
+
+
+# ───────────────────────────── script 50: NT existentes en 0 ─────────────────────────────
+def _script_50(db):
+    """Ejecuta database/50 DENTRO de la transacción de la prueba (sin su BEGIN / COMMIT: se revierte)."""
+    sql = (RAIZ / "50_tarifas_en_cero_nt_proyeccion.sql").read_text(encoding="utf-8").replace("\r\n", "\n")
+    cuerpo = sql.replace("\nBEGIN;\n", "\n").replace("\nCOMMIT;\n", "\n")
+    assert "\nBEGIN;" not in cuerpo and "\nCOMMIT;" not in cuerpo     # nunca confirma en la prueba
+    cur = db.connection().connection.cursor()
+    cur.execute("DROP TABLE IF EXISTS tmp_tarifas_en_cero")
+    cur.execute(cuerpo)
+
+
+def test_script_50_pone_en_0_solo_las_nt_en_proyeccion_y_devueltas(client, db, h_admin, nt_nueva):  # noqa: F811
+    from tests.test_costos_servicios import asignar_tarifas
+    asignar_tarifas(db, nt_nueva)
+    _medicamentos_qa(client, db, h_admin, nt_nueva)                    # costos > 0
+    valores = lambda: db.execute(text("""SELECT  -- servicios y medicamentos con valor > 0
+        (SELECT COUNT(*) FROM nt_cv_servicios_nt WHERE id_nota_tecnica = :i AND tarifa > 0),
+        (SELECT COUNT(*) FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :i AND costo_unitario > 0)"""),
+        {"i": nt_nueva}).one()
+    enviadas = lambda: dict(db.execute(text(  # noqa: E731
+        "SELECT id, tarifa_enviada FROM nt_cv_servicios_nt WHERE id_nota_tecnica = :i"), {"i": nt_nueva}).all())
+    # En Concertación: el script no la toca
+    assert_estandar(client.post(f"/api/notas/{nt_nueva}/enviar-concertacion", headers=h_admin), 200)
+    antes, env, totales = valores(), enviadas(), _guardados(db, nt_nueva)
+    assert antes[0] > 0 and antes[1] == 3 and set(env.values()) != {0}
+    _script_50(db)
+    assert (valores(), enviadas(), _guardados(db, nt_nueva)) == (antes, env, totales)
+    # Devuelta: valores y totales en 0; la versión enviada (tarifa_enviada) no cambia; queda auditada
+    db.execute(text("UPDATE notas_tecnicas SET estado = 'DEVUELTA' WHERE id = :i"), {"i": nt_nueva})
+    _script_50(db)
+    assert tuple(valores()) == (0, 0) and enviadas() == env
+    assert _guardados(db, nt_nueva) == (0, 0, 0) == (*_esperado(db, nt_nueva), 0)
+    aud = db.execute(text("SELECT despues FROM auditoria_log WHERE accion = 'TARIFAS_EN_CERO' AND id_registro = :i"),
+                     {"i": nt_nueva}).scalars().all()
+    assert len(aud) == 1 and (aud[0]["servicios_en_cero"], aud[0]["medicamentos_en_cero"]) == tuple(antes)
+    # Idempotente: otra ejecución no cambia nada ni audita de nuevo
+    _script_50(db)
+    assert db.execute(text("SELECT COUNT(*) FROM auditoria_log WHERE accion = 'TARIFAS_EN_CERO' "
+                           "AND id_registro = :i"), {"i": nt_nueva}).scalar() == 1
+
+
+# ───────────────────────────── Excel «Descargar NT-RCCVM (Excel)» ─────────────────────────────
+def test_excel_de_la_nt_refleja_lo_aplicado_con_actualizar_tarifas(client, db, h_admin, nt_nueva):  # noqa: F811
+    """Tras aplicar tarifas CUPS y costos CUMS desde «Actualizar tarifas», el Excel descargado trae el VALOR
+    UNITARIO (N), el COSTO UNITARIO (L), la POBLACION de medicamentos (I) y los totales de la pantalla."""
+    from tests.test_valores_unitarios import _excel, _plantilla_o_skip
+    _plantilla_o_skip()
+    anio, p = _anio(db, nt_nueva), prestador(db, COD)
+    cups, filas_cups = _cups_de_nt(db, nt_nueva)
+    # Antes de asignar tarifas: la NT nueva sale en el Excel con VALOR UNITARIO 0 y totales en 0
+    x0 = _excel(client, h_admin, nt_nueva)
+    assert {n for _, _, n, _, _ in x0["servicios"]} == {0}
+    assert set(x0["medicamentos"].values()) <= {0}
+    assert (x0["total_servicios"], x0["total_medicamentos"], x0["valor"]) == (0, 0, 0)
+    casos = _medicamentos_qa(client, db, h_admin, nt_nueva)          # población asignada a los medicamentos
+    nueva_tarifa = int(filas_cups[0].tarifa or 0) + 4321
+    for tipo, contenido in (("cups", _archivo("cups", [_fila(p, cups, nueva_tarifa)])),
+                            ("cums", _archivo("cums", [_fila(p, "QA-MED-1", "60,1234"),
+                                                       _fila(p, "QA-MED-2", 7000)]))):
+        _, fin = _procesar(client, h_admin, tipo, anio, contenido, "aplicar")
+        assert fin["data"]["aplicado"], fin["message"]
+
+    x = _excel(client, h_admin, nt_nueva)
+    # Servicios: todas las filas del CUPS con el valor unitario nuevo (columna N)
+    assert {n for c, _, n, _, _ in x["servicios"] if c.strip() == cups} == {nueva_tarifa}
+    # Medicamentos: costo unitario nuevo (columna L) y población asignada (columna I)
+    assert x["medicamentos"]["QA-MED-1"] == pytest.approx(60.1234)
+    assert x["medicamentos"]["QA-MED-2"] == 7000
+    assert x["medicamentos"]["QA-MED-3"] == 162                       # sin cambio
+    r = client.get(f"/api/notas/{nt_nueva}/poblacion-excel", headers=h_admin)
+    wv = load_workbook(io.BytesIO(r.content), data_only=True)["NT_RCV"]
+    hm = next(f for f in range(1, wv.max_row + 1) if wv.cell(f, 1).value == "CODIGO CUMS")
+    poblacion = {wv.cell(f, 1).value: wv.cell(f, 9).value for f in range(hm + 1, hm + 1 + len(casos))}
+    assert poblacion == {cum: pob for cum, _, _, _, pob, _ in casos}
+    # Totales del Excel = totales guardados de la NT (los que muestra la pantalla)
+    svc, med, valor = _guardados(db, nt_nueva)
+    # (la celda de total de medicamentos es =SUM(N…) con decimales; la pantalla la redondea a pesos una vez)
+    assert (x["total_servicios"], int(x["total_medicamentos"] + 0.5), x["valor"]) == (svc, med, valor)

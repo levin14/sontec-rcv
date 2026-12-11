@@ -104,18 +104,19 @@ class NotaItemsService:
 
     def poblacion_servicio(self, id_nt: int, id_cat: int) -> dict:
         """Formulario «Agregar Servicio / Tecnología» (Editar NT): Pob.Esp. que tendría ese servicio
-        con la población de la NT (misma regla que Nueva NT), la tarifa del catálogo por CUPS y si ya está."""
+        con la población de la NT (misma regla que Nueva NT) y si ya está. La tarifa es 0: el servicio
+        entra sin tarifa y se asigna con «Actualizar tarifas»."""
         self._nt_o_404(id_nt)
         cat = self._catalogo_o_422(id_cat)
         return {"id_catalogo": id_cat,
                 "poblacion_esperada": poblacion_por_servicio(self.repo.filas_poblacion_nt(id_nt), cat),
-                "tarifa": int(cat["tarifa_referencia"] or 0),
+                "tarifa": 0,
                 "ya_en_nt": self.repo.catalogo_en_nt(id_nt, id_cat)}
 
-    def agregar_servicio(self, id_nt: int, id_cat: int, pob: int | None, tarifa: int | None) -> dict:
+    def agregar_servicio(self, id_nt: int, id_cat: int, pob: int | None, tarifa: int | None = None) -> dict:
         """Agrega un servicio del catálogo a ESTA NT. Sin población → se calcula con la población de
-        la NT (como en Nueva NT); sin tarifa → la del catálogo por CUPS. Si ya está → 409
-        (antes se sobrescribía en silencio su población y tarifa)."""
+        la NT (como en Nueva NT). VALOR UNITARIO: SIEMPRE 0 (se ignora `tarifa`; ya no se toma del
+        catálogo): se asigna con «Actualizar tarifas». Si ya está → 409."""
         self._nt_en_proyeccion(id_nt, "agregar servicios")
         cat = self._catalogo_o_422(id_cat)
         if self.repo.catalogo_en_nt(id_nt, id_cat):
@@ -123,9 +124,7 @@ class NotaItemsService:
                                f"{cat['estadio']}) ya está en esta NT.", 409)
         if pob is None:
             pob = poblacion_por_servicio(self.repo.filas_poblacion_nt(id_nt), cat)
-        tar = int(tarifa) if tarifa is not None else int(cat["tarifa_referencia"] or 0)
-        self.repo.agregar_servicio(id_nt, id_cat, max(0, int(pob or 0)), max(0, tar),
-                                   cat["frec_anual"], cat["frec_mensual"])
+        self.repo.agregar_servicio(id_nt, id_cat, max(0, int(pob or 0)), cat["frec_anual"], cat["frec_mensual"])
         return self._commit_y_resumen(id_nt)
 
     def asignar_tarifa_cups(self, id_nt: int, codigo_cups: str, tarifa: int, usuario: int) -> dict:
@@ -167,14 +166,14 @@ class NotaItemsService:
 
     def agregar_medicamento(self, id_nt: int, id_cat: int) -> dict:
         """Agrega un medicamento del catálogo a la NT. Ningún valor viene del navegador:
-        POBLACION calculada desde la Base de Medicamentos y COSTO UNITARIO del catálogo."""
+        POBLACION calculada desde la Base de Medicamentos y COSTO UNITARIO en 0 (se asigna con «Actualizar
+        tarifas»; ya no se toma del catálogo)."""
         self._nt_en_proyeccion(id_nt, "agregar medicamentos")
         cat = self.repo.catalogo_medicamento(id_cat)
         if not cat:
             raise ErrorNegocio("El medicamento del catálogo no existe o está inactivo.", 422)
-        costo = max(0.0, float(cat["costo_unitario_referencia"] or 0))   # con decimales, como la plantilla
         pob = poblacion_medicamentos.calcular_para_nt(self.db, id_nt)["por_catalogo"].get(int(id_cat), 0)
-        self.repo.agregar_medicamento(id_nt, id_cat, pob, costo, cat["frec_mensual"])
+        self.repo.agregar_medicamento(id_nt, id_cat, pob, cat["frec_mensual"])
         return self._commit_y_resumen(id_nt)
 
     def eliminar_medicamento(self, id_nt: int, id_item: int) -> dict:

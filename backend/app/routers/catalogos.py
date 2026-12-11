@@ -11,7 +11,7 @@ from app.core.deps import require_permiso, get_current_claims
 from app.core.responses import ok, linea_ndjson
 from app.services import geo_catalogo
 from app.services.catalogo_service import CatalogoService
-from app.services.tarifas_service import TarifasService, TIPOS as TIPOS_TARIFA
+from app.services.tarifas_service import ANIO_TARIFA_DEFECTO, TarifasService, TIPOS as TIPOS_TARIFA
 from app.repositories.catalogo_repository import CatalogoRepository
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -126,21 +126,24 @@ def plantilla_tarifas(tipo: str = "cups"):
 
 @router.post("/tarifas/procesar", dependencies=[Depends(require_permiso(MOD, "editar"))])
 async def procesar_tarifas(tipo: str = Form(...), anio: int = Form(...), modo: str = Form("validar"),
+                           anio_tarifa: int = Form(ANIO_TARIFA_DEFECTO),
                            archivo: UploadFile = File(...), claims: dict = Depends(get_current_claims),
                            db: Session = Depends(get_db)):
     """Valida (modo=validar: estructura → datos → cruce y resumen, sin guardar nada) o aplica (modo=aplicar:
     valida de nuevo y, sin errores, actualiza las NT en una sola transacción).
+    anio: vigencia de las NT (año del Código NT). anio_tarifa: año de las tarifas (referencia, no filtra).
     Responde en streaming NDJSON, como la Carga de Bases: líneas { success, data, message, code } con
     data.tipo = 'progreso' y, al final, data.tipo = 'resultado'. Tipo, año y modo se validan antes (422)."""
     servicio = TarifasService(db)
     tipo, anio = servicio.validar_tipo(tipo), servicio.validar_anio(anio)
+    anio_tarifa = servicio.validar_anio_tarifa(anio_tarifa)
     aplicar = (modo or "").strip().lower() == "aplicar"
     contenido = await archivo.read()
     nombre, actor = archivo.filename, int(claims["sub"])
 
     def eventos():
         try:
-            for ev in servicio.procesar(tipo, anio, nombre, contenido, actor, aplicar):
+            for ev in servicio.procesar(tipo, anio, nombre, contenido, actor, aplicar, anio_tarifa):
                 mensaje = ev["mensaje"] if ev["tipo"] == "progreso" else TarifasService.mensaje_resultado(ev)
                 yield linea_ndjson(ev, mensaje)
         except Exception as ex:   # error inesperado: no se cambió nada

@@ -29,11 +29,20 @@ def _valor_nt(db, id_nt):
         JOIN nt_cv_datos_basicos db ON db.id_nota_tecnica = nt.id WHERE nt.id = :i"""), {"i": id_nt}).first()
 
 
+def asignar_tarifas(db, id_nt):
+    """Las NT nacen con VALOR UNITARIO 0: asigna a cada servicio la tarifa del catálogo por CUPS directo en la
+    BD (como lo haría «Actualizar tarifas») y recalcula los totales. Se revierte al terminar la prueba."""
+    from app.repositories.nota_items_repository import NotaItemsRepository
+    db.execute(text("""UPDATE nt_cv_servicios_nt s SET tarifa = c.tarifa_referencia
+        FROM nt_cv_catalogo_servicios c WHERE c.id = s.id_catalogo AND s.id_nota_tecnica = :i"""), {"i": id_nt})
+    NotaItemsRepository(db).recalcular_totales(id_nt)
+
+
 @pytest.fixture
 def nt_nueva(client, db, h_admin):
     p = prestador(db, COD)
-    # El catálogo puede venir sin tarifas (recarga con tarifa 0): se asignan dentro de la
-    # transacción de la prueba (se revierten al terminar) para que el valor de la NT sea > 0
+    # Tarifas > 0 en el catálogo (dentro de la transacción de la prueba): la NT NO las toma (nace en 0);
+    # las pruebas que necesitan valores los asignan con asignar_tarifas o «Actualizar tarifas»
     db.execute(text("UPDATE nt_cv_catalogo_servicios SET tarifa_referencia = 1000 + id % 97 WHERE tarifa_referencia = 0"))
     h = cs.PLANTILLA_HEADERS["susceptible"]
     filas = [fila_susceptible(p, identificacion=f"QACOS{i}", patologia=pat, estadio_erc=est)
@@ -44,10 +53,33 @@ def nt_nueva(client, db, h_admin):
     return d["id"]
 
 
-def test_generar_usa_la_formula_de_la_plantilla(db, nt_nueva):
+def test_generar_deja_valores_unitarios_y_totales_en_0(client, db, h_admin, nt_nueva):
+    """La NT nueva nace con VALOR UNITARIO (servicios) y COSTO UNITARIO (medicamentos) en 0 aunque el catálogo
+    tenga valores, con los totales en 0 y el contador de ítems sin tarifa del resumen de envío."""
+    tarifas = db.execute(text("SELECT DISTINCT tarifa FROM nt_cv_servicios_nt WHERE id_nota_tecnica = :i"),
+                         {"i": nt_nueva}).scalars().all()
+    costos = db.execute(text("SELECT DISTINCT costo_unitario FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :i"),
+                        {"i": nt_nueva}).scalars().all()
+    assert tarifas == [0] and set(costos) <= {0}
+    assert db.execute(text("SELECT COUNT(*) FROM nt_cv_catalogo_servicios WHERE activo AND tarifa_referencia > 0")).scalar()
+    assert tuple(_valor_nt(db, nt_nueva)) == (0, 0) and _valor_esperado(db, nt_nueva) == 0
+    n_svc, n_med = db.execute(text("""SELECT
+        (SELECT COUNT(*) FROM nt_cv_servicios_nt WHERE id_nota_tecnica = :i AND NOT excluido_concertacion),
+        (SELECT COUNT(*) FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :i AND NOT excluido_concertacion)"""),
+        {"i": nt_nueva}).one()
+    r = assert_estandar(client.get(f"/api/notas/{nt_nueva}/resumen-envio", headers=h_admin), 200)["data"]
+    assert (r["servicios_sin_tarifa"], r["medicamentos_sin_tarifa"]) == (n_svc, n_med) and n_svc > 0
+    assert r["puede_enviar"]                         # sin tarifa se advierte, pero se puede enviar
+
+
+def test_con_tarifas_asignadas_usa_la_formula_de_la_plantilla(client, db, h_admin, nt_nueva):
+    asignar_tarifas(db, nt_nueva)
     esperado = _valor_esperado(db, nt_nueva)
     assert esperado > 0
-    assert tuple(_valor_nt(db, nt_nueva)) == (esperado, esperado)     # sin medicamentos: valor NT = servicios
+    assert tuple(_valor_nt(db, nt_nueva)) == (esperado, esperado)     # medicamentos en 0: valor NT = servicios
+    r = assert_estandar(client.get(f"/api/notas/{nt_nueva}/resumen-envio", headers=h_admin), 200)["data"]
+    assert r["servicios_sin_tarifa"] == db.execute(text(
+        "SELECT COUNT(*) FROM nt_cv_servicios_nt WHERE id_nota_tecnica = :i AND tarifa = 0"), {"i": nt_nueva}).scalar()
 
 
 def test_listado_de_servicios_trae_columnas_calculadas(client, h_admin, nt_nueva):
@@ -63,11 +95,16 @@ def test_listado_de_servicios_trae_columnas_calculadas(client, h_admin, nt_nueva
 
 
 def test_cambiar_periodo_en_concertacion_recalcula_con_roundup(client, db, h_admin, nt_nueva):
+    asignar_tarifas(db, nt_nueva)
+    tarifas = lambda: dict(db.execute(text(  # noqa: E731
+        "SELECT id, tarifa FROM nt_cv_servicios_nt WHERE id_nota_tecnica = :i"), {"i": nt_nueva}).all())
+    antes = tarifas()
     client.post(f"/api/notas/{nt_nueva}/enviar-concertacion", headers=h_admin)
     d = assert_estandar(client.put(f"/api/notas/{nt_nueva}/ajustes-concertacion", headers=h_admin,
                                    json={"periodo_meses": 6}), 200)["data"]
     esperado = _valor_esperado(db, nt_nueva)
-    assert d["valor_nota_tecnica"] == esperado == _valor_nt(db, nt_nueva)[1]
+    assert d["valor_nota_tecnica"] == esperado == _valor_nt(db, nt_nueva)[1] and esperado > 0
+    assert tarifas() == antes                       # el cambio de período no toca los valores unitarios
     # Las actividades ANUALES cuentan una vez en 6 meses: K = MIN(6; ROUNDUP(6/12)) = 1
     fa = db.execute(text("""SELECT DISTINCT s.frec_anual_cache FROM nt_cv_servicios_nt s JOIN nt_cv_catalogo_servicios c
         ON c.id = s.id_catalogo WHERE s.id_nota_tecnica = :i AND c.frec_gpc = 'ANUAL'"""), {"i": nt_nueva}).scalars().all()
@@ -238,7 +275,8 @@ def test_editar_servicio_inexistente_404(client, h_admin):
 
 # ───────── Editar NT · «Agregar Servicio / Tecnología» (formulario único con el catálogo) ─────────
 def test_agregar_servicio_calcula_poblacion_y_no_duplica(client, db, h_admin, nt_nueva):
-    """Pob.Esp. con la población de la NT (misma regla que Nueva NT), tarifa del catálogo por CUPS y 409 si ya está."""
+    """Pob.Esp. con la población de la NT (misma regla que Nueva NT), VALOR UNITARIO 0 (no se toma del catálogo
+    ni del navegador; se asigna con «Actualizar tarifas») y 409 si ya está."""
     items = assert_estandar(client.get(f"/api/notas/{nt_nueva}/servicios", headers=h_admin), 200)["data"]["items"]
     s = next(x for x in items if x["poblacion_esperada"] > 0)
     # Se quita de la NT y se vuelve a agregar con el formulario
@@ -247,15 +285,16 @@ def test_agregar_servicio_calcula_poblacion_y_no_duplica(client, db, h_admin, nt
                                       params={"id_catalogo": s["id_catalogo"]}), 200)["data"]
     tarifa_cat = db.execute(text("SELECT tarifa_referencia FROM nt_cv_catalogo_servicios WHERE id = :i"),
                             {"i": s["id_catalogo"]}).scalar()
+    assert tarifa_cat > 0                            # el catálogo conserva su valor de referencia
     assert info == {"id_catalogo": s["id_catalogo"], "poblacion_esperada": s["poblacion_esperada"],
-                    "tarifa": int(tarifa_cat), "ya_en_nt": False}
-    # Sin población ni tarifa: el backend usa la calculada y la del catálogo
+                    "tarifa": 0, "ya_en_nt": False}
+    # Sin población: el backend usa la calculada; la tarifa enviada se ignora (nace en 0)
     assert_estandar(client.post(f"/api/notas/{nt_nueva}/servicios", headers=h_admin,
-                                json={"id_catalogo": s["id_catalogo"]}), 200)
+                                json={"id_catalogo": s["id_catalogo"], "tarifa": 9999}), 200)
     fila = db.execute(text("SELECT poblacion_esperada, tarifa FROM nt_cv_servicios_nt "
                            "WHERE id_nota_tecnica = :n AND id_catalogo = :c"),
                       {"n": nt_nueva, "c": s["id_catalogo"]}).one()
-    assert tuple(fila) == (s["poblacion_esperada"], int(tarifa_cat))
+    assert tuple(fila) == (s["poblacion_esperada"], 0)
     # Repetir el mismo servicio: 409 (antes se sobrescribía en silencio)
     assert_estandar(client.post(f"/api/notas/{nt_nueva}/servicios", headers=h_admin,
                                 json={"id_catalogo": s["id_catalogo"]}), 409)

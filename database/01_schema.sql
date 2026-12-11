@@ -191,7 +191,9 @@ CREATE TABLE base_cargas (
     filas_error    INTEGER      NOT NULL DEFAULT 0,
     estado         VARCHAR(10)  NOT NULL DEFAULT 'OK',
     uploaded_by    INT          REFERENCES usuarios(id),
-    created_at     TIMESTAMP    NOT NULL DEFAULT NOW()
+    created_at     TIMESTAMP    NOT NULL DEFAULT NOW(),
+    -- Año de las tarifas de «Actualizar tarifas» (script 49); NULL en las demás cargas
+    anio_tarifa    SMALLINT     CHECK (anio_tarifa IS NULL OR anio_tarifa BETWEEN 2000 AND 2100)
 );
 
 -- Población SUSCEPTIBLE. IDENTIFICACION es VARCHAR (alfanumérica).

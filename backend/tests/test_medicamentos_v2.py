@@ -125,10 +125,10 @@ def test_script_41_actualiza_inserta_y_no_borra_los_usados(db):
 
 
 # ───────────────────── Nueva NT: población desde la Base de Medicamentos ─────────────────────
-def test_nueva_nt_toma_la_poblacion_de_la_base_y_el_costo_del_catalogo(db, nt_nueva):  # noqa: F811
+def test_nueva_nt_toma_la_poblacion_de_la_base_y_costo_unitario_0(db, nt_nueva):  # noqa: F811
     """Nueva NT agrega los medicamentos activos del catálogo con la POBLACION calculada desde la Base de
-    Medicamentos (0 si el CUMS no tiene registros para la NT) y el COSTO UNITARIO del catálogo. Ninguno
-    de los dos se recibe del formulario."""
+    Medicamentos (0 si el CUMS no tiene registros para la NT) y COSTO UNITARIO 0 (no se toma del catálogo;
+    se asigna con «Actualizar tarifas»). Ninguno de los dos se recibe del formulario."""
     from app.services import poblacion_medicamentos
     calculada = poblacion_medicamentos.calcular_para_nt(db, nt_nueva)["por_catalogo"]
     filas = db.execute(text("""SELECT m.id_catalogo, m.poblacion, m.costo_unitario, c.costo_unitario_referencia
@@ -137,13 +137,14 @@ def test_nueva_nt_toma_la_poblacion_de_la_base_y_el_costo_del_catalogo(db, nt_nu
     activos = db.execute(text("SELECT COUNT(*) FROM nt_cv_catalogo_medicamentos WHERE activo")).scalar()
     assert len(filas) == activos
     assert all(pob == calculada.get(cat, 0) for cat, pob, _, _ in filas)
-    assert all(cu == (ref or 0) for _, _, cu, ref in filas)
+    assert all(cu == 0 for _, _, cu, _ in filas)
 
 
 # ───────────────────── NT: pantalla, BD y Excel ─────────────────────
 def _medicamentos_qa(client, db, h, id_nt) -> list[dict]:
-    """La NT queda SOLO con 3 medicamentos de prueba (con decimales y valores grandes), agregados desde la API.
-    La POBLACION viene de la Base de Medicamentos: aquí se fija directo en la BD y se recalculan los totales."""
+    """La NT queda SOLO con 3 medicamentos de prueba (con decimales y valores grandes), agregados desde la API
+    (entran con COSTO UNITARIO 0). La POBLACION (Base de Medicamentos) y el COSTO UNITARIO («Actualizar
+    tarifas») se fijan aquí directo en la BD y se recalculan los totales."""
     from app.repositories.nota_items_repository import NotaItemsRepository
     db.execute(text("DELETE FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :n"), {"n": id_nt})
     casos = [("QA-MED-1", "C02CA01", 1, 30, 7, 51.8075),          # costo con decimales (PRAZOSINA)
@@ -156,9 +157,12 @@ def _medicamentos_qa(client, db, h, id_nt) -> list[dict]:
             "VALUES (:c, :a, :c, :c, 'TABLETA', '1 MG', 'ORAL', :fd, :fm, :cu) RETURNING id"),
             {"c": cum, "a": atc, "fd": fd, "fm": fm, "cu": cu}).scalar()
         assert_estandar(client.post(f"/api/notas/{id_nt}/medicamentos", headers=h,
-                                    json={"id_catalogo": cat}), 200)   # costo: el del catálogo
-        db.execute(text("UPDATE nt_cv_medicamentos_nt SET poblacion = :p WHERE id_nota_tecnica = :n AND id_catalogo = :c"),
-                   {"p": pob, "n": id_nt, "c": cat})
+                                    json={"id_catalogo": cat}), 200)   # costo: 0 (no el del catálogo)
+        assert db.execute(text("SELECT costo_unitario FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :n "
+                               "AND id_catalogo = :c"), {"n": id_nt, "c": cat}).scalar() == 0
+        db.execute(text("UPDATE nt_cv_medicamentos_nt SET poblacion = :p, costo_unitario = :cu "
+                        "WHERE id_nota_tecnica = :n AND id_catalogo = :c"),
+                   {"p": pob, "cu": cu, "n": id_nt, "c": cat})
     NotaItemsRepository(db).recalcular_totales(id_nt)
     return casos
 
@@ -188,7 +192,7 @@ def test_guardar_nt_no_cambia_poblacion_ni_costo_de_medicamentos(client, db, h_a
     m = next(x for x in meds if x["codigo_cum"] == "QA-MED-1")
     assert_estandar(client.post(f"/api/notas/{nt_nueva}/guardar", headers=h_admin, json={
         "medicamentos": [{"id": m["id"], "poblacion": 3, "costo_unitario": 12.3456}]}), 200)
-    # Población (Base de Medicamentos) y costo unitario con decimales (catálogo): no se editan a mano
+    # Población (Base de Medicamentos) y costo unitario con decimales (Actualizar tarifas): no se editan a mano
     assert tuple(db.execute(text("SELECT poblacion, costo_unitario FROM nt_cv_medicamentos_nt WHERE id = :i"),
                             {"i": m["id"]}).one()) == (7, Decimal("51.8075"))
 

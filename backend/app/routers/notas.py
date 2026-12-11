@@ -110,17 +110,12 @@ def actualizar(id_nt: int, body: ActualizarIn,
 @router.post("/{id_nt}/medicamentos/recalcular-poblacion", dependencies=[Depends(require_permiso("nt_cv", "editar"))])
 def recalcular_poblacion_medicamentos(id_nt: int, claims: dict = Depends(get_current_claims),
                                       db: Session = Depends(get_db)):
-    """Botón «Recalcular población y costo de medicamentos» (Editar NT, solo ① Proyección): vuelve a
-    contar los registros de la Base de Medicamentos, toma el costo unitario del catálogo y recalcula
-    costos y totales."""
+    """Botón «Recalcular población de medicamentos» (Editar NT, solo ① Proyección): vuelve a contar los
+    registros de la Base de Medicamentos y recalcula costos y totales. El costo unitario asignado se
+    conserva."""
     data = NotaTecnicaService(db).recalcular_poblacion_medicamentos(id_nt, int(claims["sub"]))
-    return ok(data, "Población y costo de medicamentos recalculados.")
+    return ok(data, "Población de medicamentos recalculada.")
 
 
-@router.post("/{id_nt}/servicios/actualizar-tarifas", dependencies=[Depends(require_permiso("nt_cv", "editar"))])
-def actualizar_tarifas_catalogo(id_nt: int, claims: dict = Depends(get_current_claims),
-                                db: Session = Depends(get_db)):
-    """Botón «Actualizar valores unitarios del catálogo» (Editar NT, solo ① Proyección): el VALOR
-    UNITARIO de cada servicio pasa a ser la tarifa actual del catálogo y se recalculan los totales."""
-    data = NotaTecnicaService(db).actualizar_tarifas_catalogo(id_nt, int(claims["sub"]))
-    return ok(data, f"Valores unitarios actualizados desde el catálogo ({data['filas_actualizadas']} fila(s)).")
+# (1.12.0) Se quitó POST /{id_nt}/servicios/actualizar-tarifas («Actualizar valores unitarios del
+# catálogo»): el VALOR UNITARIO de las NT ya no se toma del catálogo.

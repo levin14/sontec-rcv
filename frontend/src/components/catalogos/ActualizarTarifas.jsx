@@ -20,6 +20,10 @@ const MARCAS_VALIDAR = [
 ];
 const MARCAS_APLICAR = [...MARCAS_VALIDAR, { paso: 4, titulo: 'Aplicar', detalle: 'NT', icono: 'fa-file-invoice-dollar' }];
 
+// Año de las tarifas que se cargan (referencia: se guarda en la carga y la auditoría; NO filtra las NT)
+const ANIO_TARIFA_INICIAL = '2026';
+const ANIOS_TARIFA = Array.from({ length: 2035 - 2025 + 1 }, (_, i) => String(2025 + i));
+
 const num = (n) => Number(n || 0).toLocaleString('es-CO');
 // Valores en pesos con sus decimales si los tiene (el costo CUMS admite hasta 4)
 const cop = (n) => (n === null || n === undefined ? '—' : '$' + Number(n).toLocaleString('es-CO', { maximumFractionDigits: 4 }));
@@ -28,12 +32,16 @@ const difCop = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + cop(Math.abs(n || 0))
 /**
  * Pestaña «Actualizar tarifas» de Modificar Tecnologías: asigna desde un Excel el VALOR UNITARIO de los
  * servicios (por CUPS) o el COSTO UNITARIO de los medicamentos (por CUMS) de las NT ya generadas de cada
- * prestador, en el año elegido. «Validar» revisa el archivo en 3 pasos y muestra el resumen SIN guardar;
- * «Aplicar» (habilitado tras una validación sin errores) vuelve a validar y actualiza las NT.
+ * prestador, en la vigencia NT elegida. El cruce es SOLO por código de habilitación + código (CUPS / CUMS);
+ * departamento, municipio, NIT y prestador son referencia (si no coinciden, advertencia). «Año de la
+ * tarifa» es solo referencia (no filtra las NT). «Validar» revisa el archivo en 3 pasos y muestra el
+ * resumen SIN guardar; «Aplicar» (habilitado tras una validación sin errores) vuelve a validar y
+ * actualiza las NT.
  */
 export default function ActualizarTarifas() {
   const [tipo, setTipo] = useState('cups');
-  const [anio, setAnio] = useState(ANIO_INICIAL);
+  const [anio, setAnio] = useState(ANIO_INICIAL);                  // vigencia de las NT (filtra)
+  const [anioTarifa, setAnioTarifa] = useState(ANIO_TARIFA_INICIAL); // año de la tarifa (referencia)
   const [file, setFile] = useState(null);
   const [proceso, setProceso] = useState(null);          // 'validar' | 'aplicar' mientras corre
   const [avance, setAvance] = useState(null);
@@ -42,7 +50,7 @@ export default function ActualizarTarifas() {
   const enCurso = useRef(false);                         // candado contra el doble clic
 
   // Otro tipo, año o archivo: se descarta la validación anterior (Aplicar exige validar de nuevo)
-  useEffect(() => { setResultado(null); setAvance(null); setMsg(''); }, [tipo, anio, file]);
+  useEffect(() => { setResultado(null); setAvance(null); setMsg(''); }, [tipo, anio, anioTarifa, file]);
 
   const t = TIPOS[tipo];
   const ocupado = !!proceso;
@@ -61,7 +69,7 @@ export default function ActualizarTarifas() {
     if (modo === 'validar') setResultado(null);
     setAvance({ fase: 'subida', subida: 0, paso: 0, porcentaje: 0, estado: 'corriendo', mensaje: 'Enviando el archivo…' });
     try {
-      const r = await procesarTarifas(tipo, anio, modo, file, {
+      const r = await procesarTarifas(tipo, anio, anioTarifa, modo, file, {
         onSubida: (p) => setAvance(a => (a?.fase === 'subida'
           ? { ...a, subida: p, mensaje: p < 100 ? `Enviando el archivo… ${p} %` : 'Archivo enviado. Iniciando la validación…' }
           : a)),
@@ -90,8 +98,9 @@ export default function ActualizarTarifas() {
 
   function aplicar() {
     const r = resultado.resumen;
-    if (!window.confirm(`Se actualizará el ${t.valor} de ${num(r.items)} ítem(s) en ${num(r.nts)} NT del año ${anio} `
-      + `(${t.nombre}). Los totales de las NT se recalculan; el catálogo y la versión enviada a Concertación no cambian.`
+    if (!window.confirm(`Se actualizará el ${t.valor} de ${num(r.items)} ítem(s) en ${num(r.nts)} NT de la vigencia ${anio} `
+      + `(${t.nombre}, tarifas ${anioTarifa}). Los totales de las NT se recalculan; el catálogo y la versión enviada `
+      + 'a Concertación no cambian.'
       + '\n\n¿Desea continuar?')) return;
     ejecutar('aplicar');
   }
@@ -117,9 +126,15 @@ export default function ActualizarTarifas() {
             <option value="cups">Tarifas CUPS</option>
             <option value="cums">Tarifas CUMS</option>
           </select></div>
-        <div><label className="form-label-xs">Año</label>
+        <div><label className="form-label-xs">Año de la tarifa</label>
+          <select className="form-select form-select-sm" style={{ width: 100 }} value={anioTarifa} disabled={ocupado}
+                  onChange={e => setAnioTarifa(e.target.value)}
+                  title="Año de las tarifas del archivo (referencia: se guarda en la carga; no filtra las NT)">
+            {ANIOS_TARIFA.map(a => <option key={a} value={a}>{a}</option>)}
+          </select></div>
+        <div><label className="form-label-xs">Vigencia NT</label>
           <select className="form-select form-select-sm" style={{ width: 100 }} value={anio} disabled={ocupado}
-                  onChange={e => setAnio(e.target.value)} title="Año de la nota técnica (código NT)">
+                  onChange={e => setAnio(e.target.value)} title="Vigencia de la nota técnica (año del código NT): filtra las NT">
             {ANIOS_NT.map(a => <option key={a} value={a}>{a}</option>)}
           </select></div>
         <button className="btn btn-sm btn-outline-secondary" onClick={plantilla} disabled={ocupado}>
@@ -140,13 +155,15 @@ export default function ActualizarTarifas() {
         <i className="fas fa-circle-info me-1"></i>
         Use <strong>Descargar plantilla</strong> (<code>{t.archivo}</code>, hoja <strong>{t.hoja}</strong>) y diligénciela
         sin cambiar los encabezados. Cada fila asigna el {t.valor} de un <strong>{t.codigo}</strong> a las NT del
-        prestador (NIT, código de habilitación, departamento y municipio) del año elegido que están en{' '}
-        <strong>En proyección</strong>, <strong>Devuelta</strong> o <strong>Concertación</strong>; si el prestador tiene
-        varias NT en el año (régimen o modalidad), se actualizan todas.{' '}
+        prestador de la <strong>vigencia NT</strong> elegida que están en <strong>En proyección</strong>,{' '}
+        <strong>Devuelta</strong> o <strong>Concertación</strong>. El cruce es solo por <code>codigo_habilitacion</code>{' '}
+        y <code>{t.col}</code>; departamento, municipio, NIT y prestador son referencia (si no coinciden con el
+        prestador registrado, se advierte). Si el prestador tiene varias NT en la vigencia (régimen o modalidad), se
+        actualizan todas. El <strong>año de la tarifa</strong> queda registrado en la carga, pero no filtra las NT.{' '}
         {tipo === 'cups' ? 'La tarifa CUPS es un valor entero en pesos.' : 'El costo CUMS admite hasta 4 decimales.'}{' '}
         <strong>Validar</strong> no guarda nada; <strong>Aplicar</strong> actualiza las NT y sus totales (no cambia el
-        catálogo ni la versión enviada a Concertación). Ojo: en Proyección, «Actualizar valores unitarios del catálogo»
-        y «Recalcular población y costo de medicamentos» vuelven a tomar los valores del catálogo.
+        catálogo ni la versión enviada a Concertación). Las NT se generan sin tarifas (valor unitario $0) y ningún
+        recálculo reemplaza los valores asignados aquí.
       </div>
 
       {avance && <BarraAvanceCarga avance={avance} marcas={proceso === 'aplicar' || resultado?.modo === 'aplicar' ? MARCAS_APLICAR : MARCAS_VALIDAR}

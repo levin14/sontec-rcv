@@ -1,5 +1,5 @@
 """POBLACION de los medicamentos de la NT calculada desde la Base de Medicamentos cargada y COSTO
-UNITARIO tomado del catálogo; ninguno de los dos se recibe del navegador.
+UNITARIO en 0 al crear (se asigna con «Actualizar tarifas»); ninguno de los dos se recibe del navegador.
 
 POBLACION = registros (COUNT) de base_medicamentos con el CODIGO CUMS del medicamento que coinciden con
 la NT en código de habilitación, razón social, departamento, municipio, régimen, zona y ModalidadPago
@@ -96,12 +96,12 @@ def test_cuenta_solo_los_registros_del_municipio_codigo_y_modalidad_de_la_nt(cli
     _base(db, carga, "QA-PM-1", 5, COD, p["departamento"], p["municipio"], "Cápita")  # otra modalidad
     # Vista previa de Nueva NT (botón «Generar NT»)
     assert _preview(client, h_admin)["pob_por_medicamento"][str(cat)] == 10
-    # Guardada: la POBLACION queda en la BD y el costo con las fórmulas V2
+    # Guardada: la POBLACION queda en la BD y el costo con las fórmulas V2 (costo unitario 0: sin tarifa)
     d = _crear_nt(client, db, h_admin)
     assert _pob(db, d["id"], cat) == 10
     items = assert_estandar(client.get(f"/api/notas/{d['id']}/medicamentos", headers=h_admin), 200)["data"]["items"]
     m = next(x for x in items if x["id_catalogo"] == cat)
-    c = calcular_medicamento(10, 30, 51.8075, 12)
+    c = calcular_medicamento(10, 30, 0, 12)
     assert (m["poblacion"], m["total_mensual"], m["costo_periodo"]) == (10, c["total_mensual"], c["costo_periodo"])
 
 
@@ -163,16 +163,18 @@ def test_recalcular_en_proyeccion_y_congelada_al_enviar_o_concertar(client, db, 
     esperado = total_medicamentos(calcular_medicamento(a, b, c, 12)["costo_periodo"] for a, b, c in meds)
     assert r["valor_total_medicamentos"] == esperado == db.execute(text(
         "SELECT valor_total_medicamentos FROM notas_tecnicas WHERE id = :n"), {"n": d["id"]}).scalar()
-    # Costo cambiado en el catálogo (Modificar Tecnologías): «Recalcular» lo toma en ① Proyección
-    db.execute(text("UPDATE nt_cv_catalogo_medicamentos SET costo_unitario_referencia = 60.25 WHERE id = :c"),
-               {"c": cat})
-    assert_estandar(_recalcular(client, h_admin, d["id"]), 200)
-    assert _costo(db, d["id"], cat) == 60.25
-    # Medicamento borrado de la NT que tiene registros en la base: «Recalcular» lo vuelve a agregar
+    # Medicamento borrado de la NT que tiene registros en la base: «Recalcular» lo vuelve a agregar (costo 0)
     db.execute(text("DELETE FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :n AND id_catalogo = :c"),
                {"n": d["id"], "c": cat})
     assert assert_estandar(_recalcular(client, h_admin, d["id"]), 200)["data"]["agregados"] == 1
-    assert _pob(db, d["id"], cat) == 15
+    assert (_pob(db, d["id"], cat), _costo(db, d["id"], cat)) == (15, 0)
+    # Costo asignado (como «Actualizar tarifas»): «Recalcular» lo conserva aunque el catálogo cambie
+    db.execute(text("UPDATE nt_cv_medicamentos_nt SET costo_unitario = 60.25 WHERE id_nota_tecnica = :n "
+                    "AND id_catalogo = :c"), {"n": d["id"], "c": cat})
+    db.execute(text("UPDATE nt_cv_catalogo_medicamentos SET costo_unitario_referencia = 70 WHERE id = :c"),
+               {"c": cat})
+    assert_estandar(_recalcular(client, h_admin, d["id"]), 200)
+    assert (_pob(db, d["id"], cat), _costo(db, d["id"], cat)) == (15, 60.25)
     # Enviada a Concertación: congelada (otra carga no la cambia y no se puede recalcular)
     assert_estandar(client.post(f"/api/notas/{d['id']}/enviar-concertacion", headers=h_admin), 200)
     _base(db, _carga(db), "QA-PM-3", 7, COD, p["departamento"], p["municipio"], "PGP")
@@ -189,8 +191,8 @@ def test_recalcular_en_proyeccion_y_congelada_al_enviar_o_concertar(client, db, 
 # ───────────────────────── No editables desde el navegador ─────────────────────────
 def test_poblacion_y_costo_no_se_reciben_del_navegador(client, db, h_admin):
     """Ningún endpoint acepta POBLACION ni COSTO UNITARIO de un medicamento: Nueva NT (generar), Guardar,
-    Agregar y la antigua edición por fila (PUT, ya no existe) dejan la población de la base y el costo
-    del catálogo."""
+    Agregar y la antigua edición por fila (PUT, ya no existe) dejan la población de la base y el costo en 0
+    (ni el enviado ni el del catálogo)."""
     p = prestador(db, COD)
     cat, otro = _catalogo(db, "QA-PM-4", cu=51.8075), _catalogo(db, "QA-PM-5", cu=162)
     _base(db, _carga(db), "QA-PM-4", 6, COD, p["departamento"], p["municipio"], "PGP")
@@ -202,7 +204,7 @@ def test_poblacion_y_costo_no_se_reciben_del_navegador(client, db, h_admin):
     d = assert_estandar(client.post("/api/notas/generar", headers=h_admin, json={
         "filtros": {"cod": COD, "modalidad_pago": "PGP"}, "periodo_meses": 12, "modalidad_pago": "PGP",
         "medicamentos": [{"id_catalogo": cat, "poblacion": 99, "costo_unitario": 1}]}), 200)["data"]
-    assert (_pob(db, d["id"], cat), _costo(db, d["id"], cat)) == (6, Decimal("51.8075"))
+    assert (_pob(db, d["id"], cat), _costo(db, d["id"], cat)) == (6, Decimal("0"))
     item = db.execute(text("SELECT id FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :n AND id_catalogo = :c"),
                       {"n": d["id"], "c": cat}).scalar()
     # Edición por fila: el endpoint ya no existe (solo editaba población y costo)
@@ -212,13 +214,13 @@ def test_poblacion_y_costo_no_se_reciben_del_navegador(client, db, h_admin):
     # Guardar (Editar NT): ignora los valores enviados
     assert_estandar(client.post(f"/api/notas/{d['id']}/guardar", headers=h_admin, json={
         "medicamentos": [{"id": item, "poblacion": 1, "costo_unitario": 20}]}), 200)
-    assert (_pob(db, d["id"], cat), _costo(db, d["id"], cat)) == (6, Decimal("51.8075"))
-    # Agregar: población de la base y costo del catálogo, no los enviados
+    assert (_pob(db, d["id"], cat), _costo(db, d["id"], cat)) == (6, Decimal("0"))
+    # Agregar: población de la base y costo 0, no los enviados ni el del catálogo
     db.execute(text("DELETE FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :n AND id_catalogo = :c"),
                {"n": d["id"], "c": otro})
     assert_estandar(client.post(f"/api/notas/{d['id']}/medicamentos", headers=h_admin,
                                 json={"id_catalogo": otro, "poblacion": 50, "costo_unitario": 1}), 200)
-    assert (_pob(db, d["id"], otro), _costo(db, d["id"], otro)) == (2, 162)
+    assert (_pob(db, d["id"], otro), _costo(db, d["id"], otro)) == (2, 0)
 
 
 # ───────────────────────── Pantalla = Excel ─────────────────────────

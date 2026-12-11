@@ -72,9 +72,7 @@ export const eliminarServicioNT= (id, it)        => api.delete(`/notas/${id}/ser
 // Concertación: asigna una tarifa a TODAS las filas de la NT con ese código CUPS
 export const asignarTarifaCups = (id, codigo_cups, tarifa) =>
   api.put(`/notas/${id}/tarifa-cups`, { codigo_cups, tarifa }).then(r => r.data);
-// Editar NT (solo ① Proyección): VALOR UNITARIO de los servicios = tarifa actual del catálogo
-export const actualizarTarifasCatalogoNT = (id) =>
-  api.post(`/notas/${id}/servicios/actualizar-tarifas`).then(r => r.data);
+// (1.12.0) Se quitó actualizarTarifasCatalogoNT: el VALOR UNITARIO ya no se toma del catálogo
 
 // ── Ítems de la NT: Medicamentos ──
 export const listarMedicamentosNT = (id)          => api.get(`/notas/${id}/medicamentos`).then(r => r.data);

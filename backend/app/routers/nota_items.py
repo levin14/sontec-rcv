@@ -22,7 +22,7 @@ router = APIRouter(prefix="/api/notas", tags=["Ítems de la NT"])
 class ServicioAddIn(BaseModel):
     id_catalogo: int
     poblacion_esperada: int | None = None   # sin valor → se calcula con la población de la NT
-    tarifa: int | None = None               # sin valor → tarifa de referencia del catálogo
+    tarifa: int | None = None               # se ignora: el servicio entra con VALOR UNITARIO 0 (Actualizar tarifas)
 
 
 class TarifaCupsIn(BaseModel):

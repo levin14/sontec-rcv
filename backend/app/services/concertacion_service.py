@@ -59,8 +59,16 @@ class ConcertacionService:
             "SELECT COUNT(*) FILTER (WHERE NOT excluido_concertacion), COUNT(*) FILTER (WHERE excluido_concertacion) "
             "FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :i"), {"i": id_nt}).one()
         svc, med = int(nt.get("valor_total_servicios") or 0), int(nt.get("valor_total_medicamentos") or 0)
+        # Ítems vigentes SIN TARIFA (valor / costo unitario 0): el modal lo advierte, pero no bloquea el envío
+        sin_svc = self.db.execute(text(
+            "SELECT COUNT(*) FROM nt_cv_servicios_nt WHERE id_nota_tecnica = :i AND NOT excluido_concertacion "
+            "AND COALESCE(tarifa, 0) = 0"), {"i": id_nt}).scalar()
+        sin_med = self.db.execute(text(
+            "SELECT COUNT(*) FROM nt_cv_medicamentos_nt WHERE id_nota_tecnica = :i AND NOT excluido_concertacion "
+            "AND COALESCE(costo_unitario, 0) = 0"), {"i": id_nt}).scalar()
         return {
             "id": id_nt, "codigo_nt": nt["codigo_nt"],
+            "servicios_sin_tarifa": int(sin_svc or 0), "medicamentos_sin_tarifa": int(sin_med or 0),
             "estado": nt["estado"], "estado_destino": "REVISION_PSS",
             "puede_enviar": puede, "motivo": motivo,
             "prestador": nt.get("razon_social"), "codigo_habilitacion": nt.get("codigo_habilitacion"),

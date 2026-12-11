@@ -308,8 +308,9 @@ class NotaTecnicaService:
         self._insertar_curso_vida(id_nt, agg["curso_vida"])
         self._insertar_estadios(id_nt, agg["estadios"])
         self._insertar_snapshot(id_nt, id_prestador, filas)
-        # Mapa de valores editados en el formulario (población/tarifa de servicios por id de catálogo).
-        # Medicamentos: no se reciben valores del navegador (población de la base, costo del catálogo)
+        # Mapa de valores editados en el formulario (población de servicios por id de catálogo).
+        # VALOR UNITARIO y COSTO UNITARIO: la NT nace con 0 en todos los ítems; se asignan después con
+        # «Actualizar tarifas» (Modificar Tecnologías) o «Asignar tarifa» (Concertación)
         edit_svc = {int(e["id_catalogo"]): e for e in (servicios_edit or []) if e.get("id_catalogo")}
         self._poblar_servicios(id_nt, filas, edit_svc)
         pob_med = poblacion_medicamentos.calcular(self.db, f_np)
@@ -411,15 +412,15 @@ class NotaTecnicaService:
 
     # ─────────── RECALCULAR POBLACIÓN DE MEDICAMENTOS (Editar NT, ① Proyección) ───────────
     def recalcular_poblacion_medicamentos(self, id_nt: int, id_usuario: int) -> dict:
-        """Botón «Recalcular población y costo de medicamentos»: vuelve a contar los registros de la Base
-        de Medicamentos para ESTA NT, guarda la POBLACION y el COSTO UNITARIO actual del catálogo y
-        recalcula costos y totales (fórmulas V2).
+        """Botón «Recalcular población de medicamentos»: vuelve a contar los registros de la Base de
+        Medicamentos para ESTA NT, guarda la POBLACION y recalcula costos y totales (fórmulas V2). El COSTO
+        UNITARIO asignado (Actualizar tarifas) se conserva: el recálculo nunca lo reemplaza.
         Solo en ① Proyección: enviada o concertada, la población queda congelada (la versión enviada
         se conserva en snapshot_enviado y la de Concertación no cambia con una carga nueva)."""
         nt = self.nts.por_id_detalle(id_nt)
         if not nt:
             raise ErrorNegocio(f"Nota técnica #{id_nt} no encontrada.", 404)
-        ciclo_nt.exigir_etapa(nt, ciclo_nt.PROYECCION, "recalcular la población y el costo de medicamentos")
+        ciclo_nt.exigir_etapa(nt, ciclo_nt.PROYECCION, "recalcular la población de medicamentos")
         pob_med = poblacion_medicamentos.calcular_para_nt(self.db, id_nt)
         res = poblacion_medicamentos.aplicar_a_nt(self.db, id_nt, pob_med)
         totales = NotaItemsRepository(self.db).recalcular_totales(id_nt)
@@ -433,27 +434,9 @@ class NotaTecnicaService:
                 "fuera_catalogo": pob_med["fuera_catalogo"], "repetidos": pob_med["repetidos"],
                 "advertencias": pob_med["advertencias"]}
 
-    # ─────────── VALORES UNITARIOS DEL CATÁLOGO (Editar NT, ① Proyección) ───────────
-    def actualizar_tarifas_catalogo(self, id_nt: int, id_usuario: int) -> dict:
-        """Botón «Actualizar valores unitarios del catálogo»: el VALOR UNITARIO de cada servicio de la NT
-        pasa a ser la tarifa ACTUAL del catálogo (tarifa_referencia) y se recalculan costos y totales.
-        Solo en ① Proyección (en proyección o devuelta): enviada, concertada o evaluada la NT conserva
-        sus valores (un cambio del catálogo nunca la afecta). Es la contraparte de «Recalcular población
-        y costo de medicamentos», que hace lo mismo con el costo unitario de los medicamentos."""
-        nt = self.nts.por_id_detalle(id_nt)
-        if not nt:
-            raise ErrorNegocio(f"Nota técnica #{id_nt} no encontrada.", 404)
-        ciclo_nt.exigir_etapa(nt, ciclo_nt.PROYECCION, "actualizar los valores unitarios del catálogo")
-        repo = NotaItemsRepository(self.db)
-        antes = {"valor_total_servicios": int(nt.get("valor_total_servicios") or 0)}
-        cambiadas = repo.tomar_tarifas_catalogo(id_nt)
-        totales = repo.recalcular_totales(id_nt)
-        auditoria_service.registrar(self.db, id_usuario, "notas_tecnicas", id_nt, "ACTUALIZAR_TARIFAS_CATALOGO",
-                                    antes=antes,
-                                    despues={"codigo_nt": nt["codigo_nt"], "filas_actualizadas": cambiadas,
-                                             **totales})
-        self.db.commit()
-        return {"filas_actualizadas": cambiadas, **totales}
+    # (1.12.0) Se quitó «Actualizar valores unitarios del catálogo» (actualizar_tarifas_catalogo): el
+    # catálogo ya no llena las NT; el VALOR UNITARIO solo se asigna con «Actualizar tarifas» (Modificar
+    # Tecnologías) o «Asignar tarifa» (Concertación), y ningún recálculo lo reemplaza.
 
     # ───────────────────────── Helpers de persistencia ─────────────────────────
     def _contar_objeto(self, f: dict) -> int:
@@ -539,31 +522,29 @@ class NotaTecnicaService:
 
     def _catalogo_servicios(self):
         return [dict(r._mapping) for r in self.db.execute(
-            text("SELECT id, patologia, estadio, sexo, frec_anual, frec_mensual, tarifa_referencia "
-                 "FROM nt_cv_catalogo_servicios WHERE activo = TRUE"))]
+            text("SELECT id, patologia, estadio, sexo, frec_anual, frec_mensual "
+                 "FROM nt_cv_catalogo_servicios WHERE activo = TRUE"))]   # sin tarifa: las NT nacen en 0
 
     def _pob_por_servicio(self, filas, svc) -> int:
         return poblacion_por_servicio(filas, svc)   # regla única (función del módulo)
 
     def _poblar_servicios(self, id_nt, filas, edits: dict | None = None):
-        """Inserta las filas de servicios de la NT. Si el formulario envió valores
-        editados (población/tarifa por id de catálogo) se guardan esos; si no, se usa
-        la población calculada por COUNTIFS y la tarifa del catálogo por CUPS (VALOR UNITARIO)."""
+        """Inserta las filas de servicios de la NT. Población: la editada en el formulario o la calculada
+        por COUNTIFS. VALOR UNITARIO: SIEMPRE 0 (ya no se toma del catálogo ni del navegador); se asigna
+        después con «Actualizar tarifas» o «Asignar tarifa». Si la fila ya existiera, su tarifa no cambia."""
         edits = edits or {}
         for svc in self._catalogo_servicios():
             ed = edits.get(int(svc["id"]), {})
             pob = int(ed["poblacion"]) if ed.get("poblacion") is not None else self._pob_por_servicio(filas, svc)
-            tar = int(ed["tarifa"]) if ed.get("tarifa") is not None else svc["tarifa_referencia"]
             self.db.execute(text("""
                 INSERT INTO nt_cv_servicios_nt
                     (id_nota_tecnica, id_catalogo, poblacion_esperada, frec_anual_cache,
                      frec_mensual_cache, tarifa)
-                VALUES (:id,:cat,:pob,:fa,:fm,:tar)
+                VALUES (:id,:cat,:pob,:fa,:fm,0)
                 ON CONFLICT (id_nota_tecnica, id_catalogo)
-                DO UPDATE SET poblacion_esperada = EXCLUDED.poblacion_esperada,
-                              tarifa = EXCLUDED.tarifa
+                DO UPDATE SET poblacion_esperada = EXCLUDED.poblacion_esperada
             """), {"id": id_nt, "cat": svc["id"], "pob": pob, "fa": svc["frec_anual"],
-                   "fm": svc["frec_mensual"], "tar": tar})
+                   "fm": svc["frec_mensual"]})
 
     def _repoblar_servicios(self, id_nt, filas):
         # Recalcula poblacion_esperada de los servicios ya presentes en la NT
@@ -578,20 +559,19 @@ class NotaTecnicaService:
         """Medicamentos activos del catálogo en la NT nueva. Ninguno de los dos valores se edita a mano:
           · POBLACION: la calculada desde la Base de Medicamentos (poblacion_medicamentos; 0 si el CUMS
             no tiene registros).
-          · COSTO UNITARIO: el del catálogo (costo_unitario_referencia, con decimales como la plantilla)."""
+          · COSTO UNITARIO: SIEMPRE 0 (ya no se toma del catálogo); se asigna con «Actualizar tarifas».
+            Si la fila ya existiera, su costo no cambia."""
         pob_calc = pob_calc or {}
         for med in self.db.execute(text(
-                "SELECT id, frec_mensual, COALESCE(costo_unitario_referencia, 0) "
-                "FROM nt_cv_catalogo_medicamentos WHERE activo = TRUE")):
+                "SELECT id, frec_mensual FROM nt_cv_catalogo_medicamentos WHERE activo = TRUE")):
             pob = int(pob_calc.get(int(med[0]), 0))
-            cu = med[2]
             self.db.execute(text("""
                 INSERT INTO nt_cv_medicamentos_nt
                     (id_nota_tecnica, id_catalogo, poblacion, frec_mensual_cache, costo_unitario)
-                VALUES (:id,:cat,:pob,:fm,:cu)
+                VALUES (:id,:cat,:pob,:fm,0)
                 ON CONFLICT (id_nota_tecnica, id_catalogo)
-                DO UPDATE SET poblacion = EXCLUDED.poblacion, costo_unitario = EXCLUDED.costo_unitario
-            """), {"id": id_nt, "cat": med[0], "pob": pob, "fm": med[1], "cu": cu})
+                DO UPDATE SET poblacion = EXCLUDED.poblacion
+            """), {"id": id_nt, "cat": med[0], "pob": pob, "fm": med[1]})
 
     def _recalcular_totales(self, id_nt):
         # Costos de servicios con las fórmulas de la plantilla (función única calculo_servicio)

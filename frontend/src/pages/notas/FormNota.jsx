@@ -5,6 +5,8 @@ import { detalleNota, previewNota, generarNota, actualizarNota, enviarConcertaci
 import TablaPrestadores from '../../components/notas/TablaPrestadores';
 import TablaServiciosNT, { TablaServicios } from '../../components/notas/TablaServiciosNT';
 import TablaMedicamentosNT from '../../components/notas/TablaMedicamentosNT';
+// Ítems sin tarifa (la NT nace con valores unitarios en 0): contador «N servicios y M medicamentos sin tarifa»
+import { ContadorSinTarifa, sinTarifa } from '../../components/notas/SinTarifa';
 import TablaPoblacionNT from '../../components/notas/TablaPoblacionNT';
 import Regimen from '../../components/Regimen';
 import { EDITABLE_EN, etiquetaEstado } from '../../utils/cicloNT';
@@ -303,23 +305,24 @@ export default function FormNota() {
       // (el régimen ya no se toma de la población: lo define el select y la población viene filtrada)
       setPob({ totales: d.totales, geo: d.geo, tipo: d.tipo, sexo: d.sexo,
         curso_vida: d.curso_vida, estadios: d.estadios });
-      // Servicios: población esperada del cálculo COUNTIFS; tarifa de referencia
+      // Servicios: población esperada del cálculo COUNTIFS; VALOR UNITARIO en 0 (se asigna con
+      // «Actualizar tarifas» de Modificar Tecnologías; ya no se toma del catálogo)
       setSvcRows((d.servicios || []).map(s => ({
         id: s.id, patologia: s.patologia, estadio: s.estadio, codigo_cups: s.codigo_cups,
         descripcion: s.descripcion, desc_agrupador: s.desc_agrupador, frec_gpc: s.frec_gpc,
         servicios_habilitados: Number(s.servicios_habilitados ?? 1),
         pob: Number(d.pob_por_servicio?.[s.id] ?? d.totales?.objeto ?? 0),
-        tarifa: Number(s.tarifa_referencia) || 0,
+        tarifa: 0,
       })));
       // Medicamentos: POBLACION = registros de la Base de Medicamentos con su CUMS para el prestador,
-      // departamento, municipio y modalidad (0 si no aparece); costo unitario de referencia
+      // departamento, municipio y modalidad (0 si no aparece); COSTO UNITARIO en 0 (Actualizar tarifas)
       setAvisosMed(d.advertencias_medicamentos || []);
       setMedRows((d.medicamentos || []).map(m => ({
         id: m.id, codigo_cum: m.codigo_cum, codigo_atc: m.codigo_atc, nombre: m.nombre,
         principio_activo: m.principio_activo, forma_farmaceutica: m.forma_farmaceutica,
         concentracion: m.concentracion, via_administracion: m.via_administracion,
         frec_diaria: Number(m.frec_diaria) || 0, frec_mensual: Number(m.frec_mensual) || 0,
-        pob: Number(d.pob_por_medicamento?.[m.id] ?? 0), costo_unitario: Number(m.costo_unitario_referencia) || 0,
+        pob: Number(d.pob_por_medicamento?.[m.id] ?? 0), costo_unitario: 0,
       })));
       setPobSus(d.pob_susceptible || []);
       setPobObj(d.pob_objeto || []);
@@ -342,8 +345,12 @@ export default function FormNota() {
     // llegue antes de que React vuelva a pintar no hace nada. El backend también lo impide.
     if (guardando.current) return;
     if (!generado || !filtros) { setMsg('Primero genere los datos de población.'); return; }
+    // La NT nueva nace sin tarifas: al enviarla se ADVIERTE (no se bloquea)
+    const avisoTarifas = `⚠️ La NT se guarda sin tarifas: ${svcRows.length.toLocaleString('es-CO')} servicio(s) y `
+      + `${medRows.length.toLocaleString('es-CO')} medicamento(s) con valor unitario $0. Asígnelas en `
+      + 'Modificar Tecnologías › Actualizar tarifas.\n\n';
     if (!window.confirm(enviar
-      ? '¿Enviar la Nota Técnica? Quedará disponible para concertación.'
+      ? avisoTarifas + '¿Enviar la Nota Técnica? Quedará disponible para concertación.'
       : '¿Guardar la Nota Técnica con los valores actuales?')) return;
     guardando.current = true;
     setProc(true); setMsg('');
@@ -351,9 +358,10 @@ export default function FormNota() {
       const payload = {
         filtros: { ...filtros, regimen, zona, modalidad_pago: modalidad },
         periodo_meses: Number(periodo), modalidad_pago: modalidad,
-        servicios: svcRows.map(s => ({ id_catalogo: s.id, poblacion: Math.round(s.pob), tarifa: Math.round(s.tarifa) })),
-        // Medicamentos: no se envían; el backend calcula la población (Base de Medicamentos) y toma el
-        // costo unitario del catálogo al guardar
+        // Servicios: solo la población (el VALOR UNITARIO lo pone el backend en 0)
+        servicios: svcRows.map(s => ({ id_catalogo: s.id, poblacion: Math.round(s.pob) })),
+        // Medicamentos: no se envían; el backend calcula la población (Base de Medicamentos) y deja el
+        // costo unitario en 0
       };
       const r = await generarNota(payload);
       if (!r.success) { setMsg(r.message); return; }
@@ -826,8 +834,7 @@ export default function FormNota() {
                     {cntSvc && <span title="Servicios / medicamentos vigentes (los excluidos no suman)">
                       {' · '}{cntSvc.vigentes} serv.{cntMed?.vigentes ? ` · ${cntMed.vigentes} med.` : ''}
                       {nExcluidos > 0 && ` · ${nExcluidos} excl.`}</span>}
-                    {cntSvc?.sinTarifa > 0 && <span title="Servicios vigentes con valor unitario $0 (suman $0)">
-                      <br /><i className="fas fa-tag me-1"></i>{cntSvc.sinTarifa} serv. sin tarifa</span>}
+                    {/* (Ítems sin tarifa: contador general en el encabezado «Servicios, Tecnologías y Medicamentos») */}
                     {calcPrevio && !periodoSinCalcular && (
                       <span title={Math.round(calcPrevio.total) === Math.round(totalView)
                         ? 'Mismo valor: la frecuencia de uso se redondea hacia arriba según la periodicidad' : undefined}>
@@ -881,7 +888,10 @@ export default function FormNota() {
       {/* ═══ PESTAÑAS EN EDICIÓN (gestión CRUD de ítems de la NT) ═══ */}
       {esEdicion && nt && (
         <div className="nt-section">
-          <div className="nt-sh"><i className="fas fa-table-list"></i>Servicios, Tecnologías y Medicamentos</div>
+          <div className="nt-sh"><i className="fas fa-table-list"></i>Servicios, Tecnologías y Medicamentos
+            {/* «N servicios y M medicamentos sin tarifa» (vigentes con valor unitario 0) */}
+            <ContadorSinTarifa servicios={cntSvc?.sinTarifa || 0} medicamentos={cntMed?.sinTarifa || 0} />
+          </div>
           <ul className="nav nav-tabs nt-tabs px-3 pt-2">
             <li className="nav-item"><button className={`nav-link${tab === 'svc' ? ' active' : ''}`} onClick={() => setTab('svc')}>
               <i className="fas fa-stethoscope me-1"></i>Servicios y Tecnologías</button></li>
@@ -928,7 +938,11 @@ export default function FormNota() {
       {/* ═══ SERVICIOS + MEDICAMENTOS + PESTAÑAS (solo creación con datos) ═══ */}
       {!esEdicion && generado && (
         <div className="nt-section">
-          <div className="nt-sh"><i className="fas fa-table-list"></i>Servicios, Tecnologías y Medicamentos</div>
+          <div className="nt-sh"><i className="fas fa-table-list"></i>Servicios, Tecnologías y Medicamentos
+            {/* La NT nueva nace sin tarifas: todos los ítems van en 0 */}
+            <ContadorSinTarifa servicios={svcRows.filter(s => sinTarifa(s.tarifa)).length}
+                               medicamentos={medRows.filter(m => sinTarifa(m.costo_unitario)).length} />
+          </div>
           <ul className="nav nav-tabs nt-tabs px-3 pt-2">
             <li className="nav-item"><button className={`nav-link${tab === 'svc' ? ' active' : ''}`} onClick={() => setTab('svc')}>
               <i className="fas fa-stethoscope me-1"></i>Servicios y Tecnologías <span className="badge bg-secondary ms-1">{svcRows.length}</span></button></li>
@@ -942,8 +956,8 @@ export default function FormNota() {
 
           <div className="px-3 pb-3">
             {/* TAB SERVICIOS: MISMA tabla que Editar NT y Concertación (componente compartido).
-                Todo es solo lectura: Población (calculada) y Valor unitario (la tarifa del catálogo por
-                CUPS, como texto). El Valor total se calcula con esa misma tarifa (svcCalc). */}
+                Todo es solo lectura: Población (calculada) y Valor unitario (0 = «Sin tarifa»: se asigna
+                con Actualizar tarifas). El Valor total se calcula con esa misma tarifa (svcCalc). */}
             {tab === 'svc' && (
               <TablaServicios filas={svcFilas} calc={svcCalc} periodo={periodo} />
             )}

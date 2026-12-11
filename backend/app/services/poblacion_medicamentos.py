@@ -18,11 +18,11 @@ Cruce con el catálogo (nt_cv_catalogo_medicamentos, activos):
 
 Un SOLO lugar para el cálculo: una consulta agrupada (GROUP BY CUMS) que usa el índice
 ix_basemed_cruce_nt (script 43). La usan la vista previa de Nueva NT, el guardado de la NT nueva,
-«Actualizar datos» y «Recalcular población y costo de medicamentos» de Editar NT.
+«Actualizar datos» y «Recalcular población de medicamentos» de Editar NT.
 
-COSTO UNITARIO: siempre el del catálogo (costo_unitario_referencia, Modificar Tecnologías). Se copia a
-la NT al crearla y al recalcular (solo en ① Proyección); ni la población ni el costo se reciben del
-navegador.
+COSTO UNITARIO: ya no viene del catálogo. Los medicamentos entran a la NT con costo 0 y se asigna con
+«Actualizar tarifas» (Modificar Tecnologías); recalcular la población NUNCA cambia el costo asignado.
+Ni la población ni el costo se reciben del navegador.
 """
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -113,35 +113,30 @@ def calcular_para_nt(db: Session, id_nt: int) -> dict:
 
 
 def aplicar_a_nt(db: Session, id_nt: int, resultado: dict) -> dict:
-    """Guarda la POBLACION calculada y el COSTO UNITARIO del catálogo en nt_cv_medicamentos_nt de
-    ESTA NT (sin commit).
+    """Guarda la POBLACION calculada en nt_cv_medicamentos_nt de ESTA NT (sin commit).
 
-      · Cada medicamento de la NT queda con sus registros de la base (0 si no aparece) y con el costo
-        unitario actual del catálogo (costo_unitario_referencia).
-      · Los medicamentos del catálogo con registros que faltan en la NT se agregan (con el costo
-        unitario del catálogo).
+      · Cada medicamento de la NT queda con sus registros de la base (0 si no aparece). Su COSTO
+        UNITARIO NO se toca: conserva el asignado con «Actualizar tarifas».
+      · Los medicamentos del catálogo con registros que faltan en la NT se agregan con costo 0.
     El llamador recalcula los totales (fórmulas V2) y confirma la transacción.
     """
     por_cat = resultado["por_catalogo"]
     ids, ns = list(por_cat.keys()), list(por_cat.values())
-    # Un solo UPDATE: solo las filas cuya población o costo cambia (costo_anual es GENERADA: no se escribe)
+    # Un solo UPDATE: solo las filas cuya población cambia (costo_anual es GENERADA: no se escribe)
     actualizados = db.execute(text("""
         UPDATE nt_cv_medicamentos_nt m
-        SET poblacion = COALESCE(v.registros, 0),
-            costo_unitario = COALESCE(c.costo_unitario_referencia, 0)
+        SET poblacion = COALESCE(v.registros, 0)
         FROM nt_cv_medicamentos_nt m2
-        JOIN nt_cv_catalogo_medicamentos c ON c.id = m2.id_catalogo
         LEFT JOIN unnest(CAST(:ids AS integer[]), CAST(:ns AS integer[])) AS v(id_catalogo, registros)
                ON v.id_catalogo = m2.id_catalogo
         WHERE m.id = m2.id AND m.id_nota_tecnica = :id
-          AND (m.poblacion IS DISTINCT FROM COALESCE(v.registros, 0)
-               OR m.costo_unitario IS DISTINCT FROM COALESCE(c.costo_unitario_referencia, 0))
+          AND m.poblacion IS DISTINCT FROM COALESCE(v.registros, 0)
     """), {"id": id_nt, "ids": ids, "ns": ns}).rowcount or 0
-    # Medicamentos del catálogo con registros que no están en la NT
+    # Medicamentos del catálogo con registros que no están en la NT (entran con costo 0)
     agregados = db.execute(text("""
         INSERT INTO nt_cv_medicamentos_nt
             (id_nota_tecnica, id_catalogo, poblacion, frec_mensual_cache, costo_unitario)
-        SELECT :id, c.id, v.registros, c.frec_mensual, COALESCE(c.costo_unitario_referencia, 0)
+        SELECT :id, c.id, v.registros, c.frec_mensual, 0
         FROM unnest(CAST(:ids AS integer[]), CAST(:ns AS integer[])) AS v(id_catalogo, registros)
         JOIN nt_cv_catalogo_medicamentos c ON c.id = v.id_catalogo AND c.activo = TRUE
         WHERE v.registros > 0
