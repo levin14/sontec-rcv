@@ -338,10 +338,6 @@ def test_objeto_prestador_con_los_mensajes_de_la_susceptible(client, h_admin, ps
 
 
 # ──────────── Objeto: cruce contra la Población Susceptible (paso 3) ────────────
-MSG_EN_SUS = ("El usuario {} {} (fila {}) ya se encuentra en la base de Población Susceptible; "
-              "no debe cargarse en Población Objeto.")
-
-
 def _cargar_susceptible(client, h_admin, pss, **cambios):
     """Deja un usuario en base_pob_suceptible (carga real) para cruzarlo con la población objeto."""
     data, err = _errores(subir_carga(client, h_admin, "susceptible", _sus([fila_susceptible(pss, **cambios)])))
@@ -358,42 +354,20 @@ def test_objeto_valido_no_esta_en_susceptible_y_trae_resumen_del_cruce(client, d
     assert data["resumen_cruce"] == {"total_filas": 2, "filas_validas": 2, "en_susceptible": 0, "otros_errores": 0}
 
 
-def test_objeto_usuario_en_susceptible_bloquea_la_carga_y_se_lista(client, db, h_admin, pss):
+def test_objeto_se_carga_aunque_el_usuario_este_en_susceptible(client, db, h_admin, pss):
+    """(1.10.1) Ya no se valida el cruce con la Población Susceptible: el usuario se carga en la
+    Población Objeto aunque ya esté en la susceptible (también con espacios y minúsculas)."""
     _cargar_susceptible(client, h_admin, pss, identificacion="QAENSUS1", tipo_id="CC")
     antes = db.execute(text("SELECT COUNT(*) FROM base_pob_objeto")).scalar()
-    filas = [_fila_obj(pss, identificacion="QAOBJOK"),                                         # fila 2: válida
-             _fila_obj(pss, identificacion="QAENSUS1", nombre_completo="USUARIO REPETIDO"),     # fila 3: en susceptible
-             _fila_obj(pss, identificacion="QAOBJMAL", cod_habilitacion="000000000000")]        # fila 4: otro error
-    data, err = _errores(subir_carga(client, h_admin, "objeto", _obj(filas)))
-    assert data["cargado"] is False and data["paso_fallido"] == 3, data
-    assert ("IDENTIFICACION", MSG_EN_SUS.format("CC", "QAENSUS1", 3)) in err, err
-    assert data["en_susceptible"] == [{
-        "fila": 3, "tipo_id": "CC", "identificacion": "QAENSUS1", "nombre": "USUARIO REPETIDO",
-        "razon_social": pss["razon_social"].strip(), "cod_habilitacion": pss["codigo_habilitacion"].strip()}]
-    assert data["resumen_cruce"] == {"total_filas": 3, "filas_validas": 1, "en_susceptible": 1, "otros_errores": 1}
-    assert "1 usuario(s) ya están en la Población Susceptible" in subir_carga(
-        client, h_admin, "objeto", _obj(filas)).json()["message"]
-    assert db.execute(text("SELECT COUNT(*) FROM base_pob_objeto")).scalar() == antes     # no se cargó nada
-
-
-def test_objeto_en_susceptible_con_espacios_y_minusculas(client, h_admin, pss):
-    """Tipo de documento e identificación se comparan sin espacios en los extremos y en mayúsculas."""
-    _cargar_susceptible(client, h_admin, pss, identificacion="QAENSUS2", tipo_id="CC")
     data, err = _errores(subir_carga(client, h_admin, "objeto", _obj([
-        _fila_obj(pss, identificacion="  qaensus2 ", tipo_id=" cc ")])))
-    assert data["cargado"] is False and data["paso_fallido"] == 3, data
-    assert [(u["fila"], u["tipo_id"], u["identificacion"]) for u in data["en_susceptible"]] == [(2, "cc", "qaensus2")]
-    assert ("IDENTIFICACION", MSG_EN_SUS.format("cc", "qaensus2", 2)) in err, err
-
-
-def test_procesar_objeto_en_susceptible_informa_avance_y_resumen(client, h_admin, pss):
-    _cargar_susceptible(client, h_admin, pss, identificacion="QAENSUS3")
-    _, lineas = _procesar(client, h_admin, "objeto", _obj([_fila_obj(pss, identificacion="QAENSUS3")]))
-    final = lineas[-1]["data"]
-    assert final["cargado"] is False and final["paso_fallido"] == 3
-    assert [p["estado"] for p in final["pasos"]] == ["validado", "validado", "con_errores"]
-    assert final["resumen_cruce"]["en_susceptible"] == 1 and len(final["en_susceptible"]) == 1
-    assert any("Población Susceptible" in j["data"]["mensaje"] for j in lineas[:-1])
+        _fila_obj(pss, identificacion="QAOBJOK"),
+        _fila_obj(pss, identificacion="QAENSUS1", nombre_completo="USUARIO REPETIDO"),
+        _fila_obj(pss, identificacion="  qaensus1 ", tipo_id=" cc ")])))
+    assert data["cargado"] is True, err
+    assert data["en_susceptible"] == []
+    assert data["resumen_cruce"]["en_susceptible"] == 0
+    assert db.execute(text("SELECT COUNT(*) FROM base_pob_objeto")).scalar() > antes
+    assert db.execute(text("SELECT COUNT(*) FROM base_pob_objeto WHERE identificacion = 'QAENSUS1'")).scalar() >= 1
 
 
 def test_susceptible_no_cambia_ni_se_cruza_con_objeto(client, db, h_admin, pss):

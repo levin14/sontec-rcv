@@ -283,9 +283,6 @@ OBJ_MAXLEN = {"codigoSiris": 15, "tipo_id": 5, "identificacion": 25, "nombre_com
 #  reemplazaron por las reglas compartidas con la población susceptible: ver «Reglas por columna
 #  COMPARTIDAS» en CargaService.)
 OBJ_REGIMEN = {"S": "Subsidiado", "C": "Contributivo"}   # el archivo trae S/C; se guarda el nombre completo
-# Paso 3 (población objeto): usuario que ya está en la Población Susceptible
-MSG_EN_SUSCEPTIBLE = ("El usuario {tipo_id} {identificacion} (fila {fila}) ya se encuentra en la base de "
-                      "Población Susceptible; no debe cargarse en Población Objeto.")
 # Columnas del Excel «Descargar listado» de esos usuarios: (clave, encabezado)
 LISTADO_EN_SUSCEPTIBLE = [
     ("fila", "Fila"), ("tipo_id", "Tipo documento"), ("identificacion", "Identificación"),
@@ -1183,14 +1180,10 @@ class CargaService:
             if problema:
                 err(*problema)
 
-        # Usuarios que ya están en la Población Susceptible: bloquean la carga como cualquier otro error
-        yield _progreso("cruce", total, total, "Paso 3 · Comparando con la base de Población Susceptible…")
-        en_susceptible = self._en_susceptible(normalizadas)
-        for u in en_susceptible:
-            errores.append({"fila": u["fila"], "columna": OBJ_ETIQUETA["identificacion"],
-                            "valor": u["identificacion"], "motivo": MSG_EN_SUSCEPTIBLE.format(**u)})
+        # (1.10.1) Se quitó la validación «usuario(s) ya están en la Población Susceptible»: la Población
+        # Objeto se carga aunque sus usuarios crucen con la Población Susceptible (ya no bloquea ni se lista)
         errores.sort(key=lambda e: e["fila"])        # los errores de cada fila quedan juntos
-        return errores, en_susceptible
+        return errores, []
 
     @staticmethod
     def _clave_documento(tipo_id, identificacion) -> tuple[str, str]:
