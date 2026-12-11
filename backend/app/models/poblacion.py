@@ -93,6 +93,9 @@ class BasePobObjeto(Base):
     codigoSiris = Column("codigoSiris", String(15))
     nombre_completo = Column(String(250))
     direccion = Column(String(250))
+    # Modalidad de pago del registro: 'Cápita' o 'PGP' (script 44). Filtra la Población Objeto de la NT
+    # como en la susceptible; los registros cargados antes del script quedan en NULL.
+    modalidad_pago = Column("ModalidadPago", String(20))
 
 
 class BaseMedicamento(Base):

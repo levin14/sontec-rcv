@@ -1,4 +1,4 @@
-"""Lógica de negocio de la Nota Técnica NT-RCV: generar y actualizar.
+"""Lógica de negocio de la Nota Técnica NT-RCCVM: generar y actualizar.
 
 Son funciones SEPARADAS:
   - generar(): crea una NT nueva a partir de la población filtrada (pendiente).
@@ -16,7 +16,7 @@ from app.core.responses import ErrorNegocio
 from app.repositories.poblacion_repository import PoblacionRepository, ESTADIO_MAP
 from app.repositories.nota_tecnica_repository import NotaTecnicaRepository
 from app.repositories.nota_items_repository import NotaItemsRepository
-from app.services import auditoria_service, poblacion_medicamentos
+from app.services import auditoria_service, filtro_prestador, poblacion_medicamentos
 from app.services.zona import zona_de_nt
 
 GRUPOS = ["0-5", "6-11", "12-17", "18-26", "27-59", "60+"]
@@ -157,12 +157,12 @@ class NotaTecnicaService:
 
         # Datos del prestador (de 'prestadores' o derivados de la población)
         pss = self._datos_prestador(cod_efectivo)
-        pob_objeto_cnt = self._contar_objeto(cod_efectivo)
-        # POBLACION de medicamentos: registros de la Base de Medicamentos por CUMS para el prestador,
-        # departamento, municipio y modalidad (misma modalidad por defecto con que se guarda la NT)
-        pob_med = poblacion_medicamentos.calcular(
-            self.db, cod_efectivo, pss.get("departamento"), pss.get("municipio"),
-            filtros.get("modalidad_pago") or "CAPITA")
+        # Población Objeto y Base de Medicamentos: filtro ÚNICO (filtro_prestador) con lo elegido en
+        # pantalla: código, razón social, departamento, municipio, régimen, zona y modalidad de pago
+        f_np = filtro_prestador.desde_pantalla({**filtros, "cod": cod_efectivo}, pss)
+        pob_objeto_cnt = self._contar_objeto(f_np)
+        # POBLACION de medicamentos: registros de la Base de Medicamentos por CUMS con ese filtro
+        pob_med = poblacion_medicamentos.calcular(self.db, f_np)
         extra_med = {"pob_por_medicamento": pob_med["por_catalogo"],
                      "medicamentos_fuera_catalogo": pob_med["fuera_catalogo"],
                      "advertencias_medicamentos": pob_med["advertencias"]}
@@ -208,7 +208,7 @@ class NotaTecnicaService:
             "servicios": servicios, "medicamentos": self._catalogo_medicamentos_full(),
             "pob_por_servicio": pob_por_servicio, **extra_med,
             "pob_susceptible": self._filas_vista(filas),
-            "pob_objeto": self._filas_objeto(cod_efectivo),
+            "pob_objeto": self._filas_objeto(f_np),
         }
 
     def _datos_prestador(self, cod: str) -> dict:
@@ -252,16 +252,13 @@ class NotaTecnicaService:
             "tfg": r.get("tfg"), "estadio": r.get("estadio_erc"),
         } for r in filas]
 
-    def _filas_objeto(self, cod: str) -> list[dict]:
-        try:
-            rows = self.db.execute(text(
-                "SELECT tipo_id AS tipo, identificacion, genero AS sexo, fecha_nacimiento, "
-                "cod_habilitacion AS codigo_habilitacion, razon_social AS ips_primaria, "
-                "departamento, municipio, regimen, estado "
-                "FROM base_pob_objeto WHERE TRIM(cod_habilitacion)=TRIM(:c) ORDER BY id"), {"c": cod})
-            return [dict(r._mapping) for r in rows]
-        except Exception:
-            return []
+    def _filas_objeto(self, f: dict) -> list[dict]:
+        """Población Objeto de la NT con el filtro ÚNICO (filtro_prestador). Sin try/except: si falta
+        la columna ModalidadPago (script 44 sin aplicar) se informa el error en vez de mostrar 0."""
+        return filtro_prestador.filas_objeto(
+            self.db, f, "tipo_id AS tipo, identificacion, genero AS sexo, fecha_nacimiento, "
+                        "cod_habilitacion AS codigo_habilitacion, razon_social AS ips_primaria, "
+                        "departamento, municipio, regimen, estado")
 
     # ───────────────────────── GENERAR (btnGenerar) ─────────────────────────
     def generar(self, filtros: dict, periodo_meses: int, id_usuario: int,
@@ -289,6 +286,10 @@ class NotaTecnicaService:
         agg = self._agregados(filas)
         regimen = self._regimen_predominante(filas)
         pm = max(1, min(12, int(periodo_meses or 12)))
+        # Población Objeto y Base de Medicamentos con el MISMO filtro de «Generar NT» (lo elegido en
+        # pantalla), para que la NT guardada tenga lo que se vio en la vista previa
+        f_np = filtro_prestador.desde_pantalla({**filtros, "cod": cod_efectivo},
+                                               self._datos_prestador(cod_efectivo))
 
         # ── Insertar NT ──
         codigo = self.nts.generar_codigo_nt()
@@ -302,7 +303,7 @@ class NotaTecnicaService:
         """), {"cod": codigo, "pss": id_prestador, "ini": p_ini, "fin": p_fin, "u": id_usuario}).scalar()
 
         self._insertar_datos_basicos(id_nt, id_prestador, regimen, pm, agg,
-                                     pob_objeto=self._contar_objeto(cod_efectivo),
+                                     pob_objeto=self._contar_objeto(f_np),
                                      modalidad=modalidad_pago)
         self._insertar_curso_vida(id_nt, agg["curso_vida"])
         self._insertar_estadios(id_nt, agg["estadios"])
@@ -311,7 +312,7 @@ class NotaTecnicaService:
         # Medicamentos: no se reciben valores del navegador (población de la base, costo del catálogo)
         edit_svc = {int(e["id_catalogo"]): e for e in (servicios_edit or []) if e.get("id_catalogo")}
         self._poblar_servicios(id_nt, filas, edit_svc)
-        pob_med = poblacion_medicamentos.calcular_para_nt(self.db, id_nt)
+        pob_med = poblacion_medicamentos.calcular(self.db, f_np)
         self._poblar_medicamentos(id_nt, pob_med["por_catalogo"])
         self._recalcular_totales(id_nt)
 
@@ -433,13 +434,11 @@ class NotaTecnicaService:
                 "advertencias": pob_med["advertencias"]}
 
     # ───────────────────────── Helpers de persistencia ─────────────────────────
-    def _contar_objeto(self, cod: str) -> int:
-        try:
-            return int(self.db.execute(
-                text("SELECT COUNT(*) FROM base_pob_objeto WHERE TRIM(cod_habilitacion)=TRIM(:c)"),
-                {"c": cod}).scalar() or 0)
-        except Exception:
-            return 0
+    def _contar_objeto(self, f: dict) -> int:
+        """Población Objeto de la NT con el filtro ÚNICO (filtro_prestador): código, razón social,
+        departamento, municipio, régimen, zona, modalidad de pago y sin user_asignado. Sin try/except:
+        si falta la columna ModalidadPago (script 44 sin aplicar) se informa el error en vez de contar 0."""
+        return filtro_prestador.contar_objeto(self.db, f)
 
     def _insertar_datos_basicos(self, id_nt, id_pss, regimen, pm, agg, pob_objeto, modalidad=None):
         mod = (modalidad or "CAPITA").upper()[:20]

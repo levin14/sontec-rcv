@@ -1,4 +1,4 @@
-"""Modelos de la Nota Técnica NT-RCV y sus tablas hijas,
+"""Modelos de la Nota Técnica NT-RCCVM y sus tablas hijas,
 mapeados a las tablas EXISTENTES."""
 from sqlalchemy import (
     Column, Integer, SmallInteger, BigInteger, String, Text, Date,

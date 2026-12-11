@@ -1,4 +1,4 @@
-"""Acceso a datos de los catálogos de servicios y medicamentos NT-RCV,
+"""Acceso a datos de los catálogos de servicios y medicamentos NT-RCCVM,
 y de los catálogos de referencia CUPS / CUM-IUM."""
 from sqlalchemy import text
 from sqlalchemy.orm import Session

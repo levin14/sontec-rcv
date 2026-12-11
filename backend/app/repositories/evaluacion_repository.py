@@ -25,7 +25,7 @@ class EvaluacionRepository:
     def notas_evaluables(self, anio: int | None = None, estado: str | None = None,
                          depto: str | None = None, mun: str | None = None) -> list[dict]:
         """NT contratadas con datos del prestador y contrato, y el resumen de sus evaluaciones.
-        anio (opcional): año de la NT según su código (NT-RCV-2027… → 2027); las evaluaciones
+        anio (opcional): año de la NT según su código (NT-RCCVM-2027… → 2027); las evaluaciones
         trimestrales de cada NT conservan su propio año/trimestre.
         estado (opcional): un estado real ya validado (EN_EVALUACION o EVALUADA).
         depto / mun (opcionales): del prestador, comparados normalizados (catálogo único)."""

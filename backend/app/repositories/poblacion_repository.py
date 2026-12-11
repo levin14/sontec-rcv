@@ -79,7 +79,7 @@ class PoblacionRepository:
         if f.get("identificacion"):
             cond.append("identificacion ILIKE :ident"); params["ident"] = f"%{f['identificacion']}%"
         # Filtro por AÑO (solo Consulta Población lo envía): año de la NT a la que está asignado
-        # el registro (user_asignado guarda el código NT-RCV-AAAA…). La población SIN asignar
+        # el registro (user_asignado guarda el código NT-RCCVM-AAAA…). La población SIN asignar
         # (pendiente) no pertenece a ningún año: se muestra siempre, porque puede asignarse a
         # una NT de cualquier año. (Sin " AND " en esta condición: consultar() parte el WHERE por ahí.)
         if anio_valido(f.get("anio")):

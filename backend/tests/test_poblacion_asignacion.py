@@ -16,7 +16,7 @@ COD_QA = "QA-ASIG-0001"      # código de habilitación ficticio: solo existe de
 def poblacion_qa(db, admin):
     """3 registros de un prestador ficticio: 2 pendientes ('' y NULL) y 1 asignado a una NT de 2027."""
     id_carga = AdminRepository(db).crear_carga("POB_SUCEPTIBLE", "qa.xlsx", admin["id"])
-    for ident, ua in (("QAZ1", None), ("QAZ2", ""), ("QAZ3", "NT-RCV-20279999")):
+    for ident, ua in (("QAZ1", None), ("QAZ2", ""), ("QAZ3", "NT-RCCVM-20279999")):
         db.execute(text("""INSERT INTO base_pob_suceptible (id_carga, identificacion, cod_habilitacion,
                                                            regimen, user_asignado)
                            VALUES (:c, :i, :cod, 'Subsidiado', :ua)"""),
@@ -36,7 +36,7 @@ def test_consulta_devuelve_conteos_que_suman_el_total(client, h_admin, poblacion
     asig = _get(client, h_admin, "/api/poblacion/consulta", cod=poblacion_qa, estado="asignada")
     assert pend["total"] == 2 and asig["total"] == 1
     assert pend["conteos"] == asig["conteos"] == d["conteos"]
-    assert {r["user_asignado"] for r in asig["data"]} == {"NT-RCV-20279999"}
+    assert {r["user_asignado"] for r in asig["data"]} == {"NT-RCCVM-20279999"}
 
 
 def test_consulta_conteos_respetan_el_anio(client, h_admin, poblacion_qa):
@@ -78,7 +78,7 @@ def poblacion_geo(db, admin):
     """Prestador ficticio con población escrita de formas distintas ('Nariño' / 'NARIÑO',
     'Túquerres' / 'TUQUERRES') en 2 municipios de NARIÑO y 1 de CALDAS; 1 registro asignado."""
     id_carga = AdminRepository(db).crear_carga("POB_SUCEPTIBLE", "qa_geo.xlsx", admin["id"])
-    filas = [("QAG1", "Nariño", "Túquerres", None), ("QAG2", "NARIÑO", "TUQUERRES", "NT-RCV-20279998"),
+    filas = [("QAG1", "Nariño", "Túquerres", None), ("QAG2", "NARIÑO", "TUQUERRES", "NT-RCCVM-20279998"),
              ("QAG3", "NARIÑO", "IPIALES", None), ("QAG4", "Caldas", "Manizales", None)]
     for ident, dep, mun, ua in filas:
         db.execute(text("""INSERT INTO base_pob_suceptible (id_carga, identificacion, cod_habilitacion, departamento,

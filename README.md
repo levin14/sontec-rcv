@@ -1,14 +1,15 @@
 # SONTEC (FastAPI + React + PostgreSQL)
 
 Reconstrucción desacoplada de SONTEC enfocada **solo** en la Nota Técnica
-**NT-RCV (Riesgo Cerebro Cardiovascular)**. Esta es la **Fase 1: fundación**
+**NT-RCCVM (Riesgo Cerebro Cardiovascular)**. Esta es la **Fase 1: fundación**
 (conexión a la BD existente, autenticación JWT/RBAC y frontend con login + layout).
 Los modelos **mapean tablas que YA existen**: no se crean ni se recrean tablas.
 
 > **Nombre del proyecto:** el proyecto se llamaba `sontec-rcv` y ahora se llama **SONTEC**
 > (carpeta, títulos, `package.json` y textos). La **base de datos** también se renombró:
 > antes era `sontec_rcv` y ahora es **`sontec`** (`ALTER DATABASE sontec_rcv RENAME TO sontec`).
-> "NT-RCV" sigue siendo el nombre de la Nota Técnica (y el prefijo de sus códigos).
+> La Nota Técnica se llama **"NT-RCCVM"** (antes "NT-RCV"), que también es el prefijo de sus
+> códigos: NT-RCCVM-20270001. Los códigos anteriores se convierten con `database/45_prefijo_codigo_nt_rccvm.sql`.
 
 ## Arquitectura (3 capas desacopladas)
 ```
@@ -100,7 +101,7 @@ Si alguna columna real difiere, ajusta el modelo correspondiente (o refléjalo c
 `sqlalchemy` autoload) — no se ejecuta `create_all`, así que los modelos nunca
 modifican la BD.
 
-## Plan de fases siguientes (NT-RCV)
+## Plan de fases siguientes (NT-RCCVM)
 - **Fase 2 — Catálogos y bases:** repos/servicios y endpoints de catálogo de
   servicios, medicamentos, CUPS/CUM y carga de población.
 - **Fase 3 — Gestión de la NT:** crear/actualizar NT y tablas hijas en transacción
@@ -121,7 +122,7 @@ del frontend. `.env` fuera de Git.
 
 ---
 
-## FASE 2 — Módulo NT-RCV (crear / actualizar)
+## FASE 2 — Módulo NT-RCCVM (crear / actualizar)
 
 ### Endpoints nuevos (backend)
 | Método | Ruta | Permiso | Descripción |
@@ -261,7 +262,7 @@ Respuesta (`data`): `total_nt`, `nt_concertadas`, `costo_total`, `por_estado[]`,
 
 ## Estado del proyecto
 Fases completadas: **1** (fundación), **2** (NT crear/actualizar), **3** (concertación),
-**4** (catálogos de tecnologías), **5** (dashboard). El núcleo funcional de NT-RCV
+**4** (catálogos de tecnologías), **5** (dashboard). El núcleo funcional de NT-RCCVM
 está cubierto de extremo a extremo.
 
 ---

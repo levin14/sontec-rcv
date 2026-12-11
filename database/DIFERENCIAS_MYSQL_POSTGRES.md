@@ -16,7 +16,7 @@
 | Comillas de identificador | backtick `` `col` `` | comillas dobles `"col"` (se evitan usando nombres en minúscula) |
 | Secuencias tras seed | implícito | `setval(pg_get_serial_sequence(...))` tras insertar ids explícitos |
 
-## Decisiones de tipos relevantes para NT-RCV
+## Decisiones de tipos relevantes para NT-RCCVM
 
 - **`identificacion` es `VARCHAR(25)`** en `base_pob_suceptible`, `base_pob_objeto` y
   `nt_cv_base_susceptible`, porque contiene valores **alfanuméricos** (ej. `91798I2932`).

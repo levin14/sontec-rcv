@@ -28,7 +28,7 @@ CLAVE_PRUEBA = "Prueba2026"          # contraseña de los usuarios que crean las
 def carpeta_plantillas(tmp_path_factory):
     """Las pruebas usan una carpeta TEMPORAL de plantillas (PLANTILLAS_DIR): no tocan la del sistema.
     Cada plantilla registrada en plantillas_nt queda representada por la plantilla versionada
-    (app/data/plantillas_nt), para que «Descargar NT-RCV (Excel)» encuentre su archivo."""
+    (app/data/plantillas_nt), para que «Descargar NT-RCCVM (Excel)» encuentre su archivo."""
     from app.core.config import settings
     from app.services.plantilla_nt_service import archivo_de_plantilla
     carpeta = tmp_path_factory.mktemp("plantillas_nt")

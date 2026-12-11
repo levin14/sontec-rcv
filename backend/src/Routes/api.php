@@ -10,7 +10,7 @@ use Slim\App;
 
 /**
  * Registro central de rutas de la API. En fases siguientes se añadirán
- * aquí los grupos de NT-RCV, concertación, catálogos, etc.
+ * aquí los grupos de NT-RCCVM, concertación, catálogos, etc.
  */
 return function (App $app): void {
 

@@ -1,6 +1,6 @@
 """Llenado de la PLANTILLA de Nota Técnica ASIGNADA AL PRESTADOR (PLANTILLA 1, 2 o 3).
 
-Genera el .xlsx de descarga "Descargar NT-RCV (Excel)" a partir del archivo de la
+Genera el .xlsx de descarga "Descargar NT-RCCVM (Excel)" a partir del archivo de la
 plantilla guardado en app/data/plantillas_nt/ (PLANTILLA N = archivo que empieza por «N.»):
 
   · BASE POBLACION SUCEPTIBLE  → se llena desde la fila 2 con la población de la NT

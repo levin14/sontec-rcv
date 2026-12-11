@@ -1,4 +1,4 @@
-"""Lógica de negocio del flujo de concertación de la NT-RCV.
+"""Lógica de negocio del flujo de concertación de la NT-RCCVM.
 
 Las transiciones de estado siguen el CICLO DE VIDA definido en app/core/ciclo_nt.py:
   ① Proyección → (enviar_a_concertacion) → ② Concertación

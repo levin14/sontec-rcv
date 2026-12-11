@@ -1,4 +1,4 @@
-"""Plantillas Excel de Nota Técnica NT-RCV.
+"""Plantillas Excel de Nota Técnica NT-RCCVM.
 
 Las plantillas son archivos Excel (.xlsx, .xlsm o .xls) guardados en app/data/plantillas_nt/.
 Para publicar una nueva plantilla (o actualizar una existente) basta con

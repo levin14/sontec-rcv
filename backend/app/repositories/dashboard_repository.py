@@ -1,4 +1,4 @@
-"""Consultas agregadas para el dashboard NT-RCV."""
+"""Consultas agregadas para el dashboard NT-RCCVM."""
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 

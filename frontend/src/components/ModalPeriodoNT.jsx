@@ -6,7 +6,7 @@ const fmtFecha = (s) => (s ? new Date(s).toLocaleString('es-CO', { day: '2-digit
 
 /**
  * Ventana modal «Fijar período NT» (Administración → debajo de Carga de Bases).
- * Fija el AÑO con el que se genera el Código NT (NT-RCV-{año}{consecutivo}) en lugar del año
+ * Fija el AÑO con el que se genera el Código NT (NT-RCCVM-{año}{consecutivo}) en lugar del año
  * del servidor. Configuración del sistema (aplica a todos los usuarios); el consecutivo es por
  * año: al fijar un año nuevo, su numeración empieza en 0001.
  * Antes de guardar pide confirmación dentro de la misma ventana. Se cierra con «Cerrar»,
@@ -85,7 +85,7 @@ export default function ModalPeriodoNT({ onCerrar }) {
                   {datos.anios.map(a => <option key={a} value={a}>{a}</option>)}
                 </select>
               </div>
-              <div className="col-7 small text-muted pb-1">Los nuevos códigos serán <code>NT-RCV-{anio}xxxx</code></div>
+              <div className="col-7 small text-muted pb-1">Los nuevos códigos serán <code>NT-RCCVM-{anio}xxxx</code></div>
             </div>
             <div className="small text-muted mt-2">
               <i className="fas fa-circle-info me-1"></i>Cada año tiene su propia numeración (empieza en 0001). Las NT ya creadas conservan su código.
@@ -96,7 +96,7 @@ export default function ModalPeriodoNT({ onCerrar }) {
               <div className="alert alert-warning py-2 small mt-3 mb-0">
                 <i className="fas fa-triangle-exclamation me-1"></i>
                 ¿Fijar el período en <strong>{anio}</strong>? Las nuevas notas técnicas se generarán como
-                {' '}<code>NT-RCV-{anio}xxxx</code> en lugar de {datos.anio}.
+                {' '}<code>NT-RCCVM-{anio}xxxx</code> en lugar de {datos.anio}.
               </div>)}
           </>)}
         </div>

@@ -13,7 +13,7 @@ import { OPCIONES_ZONA_PRESTADOR, ZONA_TODAS, zonaPrestadorSelect } from '../../
 const vacio = { codigo_habilitacion: '', razon_social: '', nit: '',
   tipo: '', departamento: '', municipio: '', direccion: '', telefono: '', email: '', zona: ZONA_TODAS, id_plantilla: '', activo: true };
 // Plantilla Excel de NT del prestador (prestadores.id_plantilla → plantillas_nt, Administración ›
-// Control plantillas): la que se usa al «Descargar NT-RCV (Excel)» de sus NT. Sin elegir → la predeterminada.
+// Control plantillas): la que se usa al «Descargar NT-RCCVM (Excel)» de sus NT. Sin elegir → la predeterminada.
 
 export default function Prestadores() {
   const [lista, setLista] = useState([]);

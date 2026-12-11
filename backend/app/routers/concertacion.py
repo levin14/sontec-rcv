@@ -115,7 +115,7 @@ def listar_concertacion(estado: str | None = None, desde: str | None = None,
                         anio: int | None = None, depto: str | None = None,
                         mun: str | None = None, db: Session = Depends(get_db)):
     # estado: valor real de la lista canónica (REVISION_PSS, DEVUELTA, CONCERTADA…); vacío = todos
-    # codigo: búsqueda parcial por código de NT (ej. "0002" → NT-RCV-20260002)
+    # codigo: búsqueda parcial por código de NT (ej. "0002" → NT-RCCVM-20260002)
     # anio: año de la NT según su código (sin anio = todos los años)
     # depto / mun: departamento y municipio del prestador de la NT
     f = {"estado": estado, "desde": desde, "hasta": hasta, "codigo": codigo, "anio": anio,

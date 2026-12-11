@@ -1,4 +1,4 @@
-"""Endpoints de los ítems de una Nota Técnica NT-RCV:
+"""Endpoints de los ítems de una Nota Técnica NT-RCCVM:
 servicios/tecnologías, medicamentos y bases de población (susceptible/objeto).
 
 Rutas bajo /api/notas/{id_nt}/… — toda operación acotada a esa NT.

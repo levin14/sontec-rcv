@@ -142,7 +142,7 @@ def test_textos_no_validos_de_periodicidad(gpc):
 
 
 @pytest.mark.parametrize("periodo, k, l, m, o", [
-    # Fila real (NT-RCV-20270006): 890301 CONSULTA DE CONTROL… MEDICINA GENERAL, TRIMESTRAL, población 17,
+    # Fila real (NT-RCCVM-20270006): 890301 CONSULTA DE CONTROL… MEDICINA GENERAL, TRIMESTRAL, población 17,
     # valor unitario 50.000. K = MIN(P; REDONDEAR.MAS(P / 3)) → 10, 11 y 12 meses dan K = 4.
     (12, 4, 68, 5.6667, 3400000),
     (11, 4, 68, 6.1818, 3400000),        # mismo valor que 12 meses: solo cambia M (L / P)

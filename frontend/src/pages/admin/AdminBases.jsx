@@ -132,12 +132,14 @@ export default function AdminBases() {
           {/* Reglas de la población objeto: las mismas de la susceptible en las columnas que comparten,
               más el cruce contra la Población Susceptible en el paso 3 */}
           {tipo === 'objeto' && (
-            <> Población objeto: hoja <strong>BASE POBLACÓN OBJETO</strong> con las 18 columnas en el orden de la
+            <> Población objeto: hoja <strong>BASE POBLACÓN OBJETO</strong> con las 19 columnas en el orden de la
               plantilla; se validan con las mismas reglas de la población susceptible (fecha de nacimiento{' '}
               <code>DD/MM/AAAA</code> o <code>AAAA-MM-DD</code>; sexo F/M; área R1, R2, U1 o U2; tipo de población{' '}
-              <strong>Indígena</strong> o <strong>No indígena</strong>; régimen S o C; el prestador —código, NIT e
-              IPS— debe estar registrado). En el paso 3 se cruza con la <strong>Población Susceptible</strong>: un
-              usuario (tipo de documento + identificación) que ya esté allí no puede cargarse en Población Objeto.
+              <strong>Indígena</strong> o <strong>No indígena</strong>; régimen S o C; <code>ModalidadPago</code>{' '}
+              <strong>Cápita</strong> o <strong>PGP</strong>; el prestador —código, NIT e IPS— debe estar
+              registrado). En el paso 3 se cruza con la <strong>Población Susceptible</strong>: un usuario (tipo de
+              documento + identificación) que ya esté allí no puede cargarse en Población Objeto. Los registros ya
+              cargados sin modalidad se completan con la del archivo (no se duplican).
               Si hay un solo error, no se carga ningún registro.</>)}
           {/* Base de medicamentos: CUMS y ATC sin formato obligatorio; los cruces con los catálogos son advertencias */}
           {tipo === 'medicamentos' && (

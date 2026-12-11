@@ -8,7 +8,7 @@ import { normGeo } from '../../hooks/useGeo';
 
 /**
  * Paso 1 de "Nueva Nota Técnica RCV": tabla de prestadores (public.prestadores)
- * + el número de NT-RCV creadas por prestador. Permite buscar, filtrar (depto,
+ * + el número de NT-RCCVM creadas por prestador. Permite buscar, filtrar (depto,
  * municipio, zona), ordenar y paginar, y crear una NT desde la fila (toma
  * depto/municipio/prestador de esa fila).
  *

@@ -1,4 +1,4 @@
-"""Acceso a datos de los ítems de una Nota Técnica NT-RCV:
+"""Acceso a datos de los ítems de una Nota Técnica NT-RCCVM:
 servicios/tecnologías, medicamentos y las bases de población (susceptible/objeto).
 
 Toda consulta/operación va acotada por el id de la NT (no afecta otras NT).
@@ -12,6 +12,7 @@ columna GENERADA en la BD (referencia a 12 meses, solo informativa: nunca se esc
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.services import filtro_prestador
 from app.services.calculo_servicio import (calcular_medicamento, calcular_servicio, periodo_valido,
                                            total_medicamentos)
 
@@ -299,32 +300,23 @@ class NotaItemsRepository:
             {"id": id_nt})]
         return {"patologias": pats, "estadios": ests}
 
-    # ══════════════════ POBLACIÓN OBJETO (base_pob_objeto por prestador) ══════════════════
-    def listar_objeto(self, cod_hab: str, pagina: int, por_pagina: int) -> dict:
-        cond = "TRIM(cod_habilitacion) = TRIM(:c)"
-        params = {"c": cod_hab}
-        total = int(self.db.execute(
-            text(f"SELECT COUNT(*) FROM base_pob_objeto WHERE {cond}"), params).scalar() or 0)
+    # ══════════ POBLACIÓN OBJETO (base_pob_objeto con el filtro ÚNICO de la NT, filtro_prestador) ══════════
+    def listar_objeto(self, f: dict, pagina: int, por_pagina: int) -> dict:
+        """f: filtro_prestador.de_nt (código, razón social, departamento, municipio, régimen, zona,
+        modalidad de pago y sin asignar a otra NT)."""
+        total = filtro_prestador.contar_objeto(self.db, f)
         off = (max(1, pagina) - 1) * por_pagina
-        p2 = dict(params, lim=por_pagina, off=off)
-        filas = [dict(r._mapping) for r in self.db.execute(text(f"""
-            SELECT id, tipo_id AS tipo_documento, identificacion, genero AS sexo,
-                   fecha_nacimiento, edad,
-                   -- La carga nueva guarda el nombre en nombre_completo; las anteriores, en partes
-                   COALESCE(NULLIF(TRIM(nombre_completo), ''),
-                            TRIM(CONCAT_WS(' ', nombre1, nombre2, apellido1, apellido2))) AS nombre,
-                   cod_habilitacion AS codigo_habilitacion, razon_social AS ips_primaria,
-                   departamento, municipio, regimen, estado
-            FROM base_pob_objeto WHERE {cond}
-            ORDER BY id LIMIT :lim OFFSET :off"""), p2)]
+        filas = filtro_prestador.filas_objeto(self.db, f, """
+            id, tipo_id AS tipo_documento, identificacion, genero AS sexo,
+            fecha_nacimiento, edad,
+            -- La carga nueva guarda el nombre en nombre_completo; las anteriores, en partes
+            COALESCE(NULLIF(TRIM(nombre_completo), ''),
+                     TRIM(CONCAT_WS(' ', nombre1, nombre2, apellido1, apellido2))) AS nombre,
+            cod_habilitacion AS codigo_habilitacion, razon_social AS ips_primaria,
+            departamento, municipio, regimen, estado""",
+            limite=por_pagina, desplazamiento=off)
         return {"total": total, "pagina": pagina,
                 "paginas": max(1, -(-total // por_pagina)), "data": filas}
 
-    def conteos_objeto(self, cod_hab: str) -> dict:
-        r = self.db.execute(text("""
-            SELECT COUNT(*) AS total,
-                   COUNT(*) FILTER (WHERE UPPER(TRIM(genero)) = 'F') AS femenino,
-                   COUNT(*) FILTER (WHERE UPPER(TRIM(genero)) = 'M') AS masculino
-            FROM base_pob_objeto WHERE TRIM(cod_habilitacion) = TRIM(:c)
-        """), {"c": cod_hab}).first()
-        return dict(r._mapping) if r else {"total": 0, "femenino": 0, "masculino": 0}
+    def conteos_objeto(self, f: dict) -> dict:
+        return filtro_prestador.conteos_objeto(self.db, f)

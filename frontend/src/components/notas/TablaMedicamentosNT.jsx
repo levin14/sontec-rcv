@@ -16,8 +16,8 @@ const entero = (n) => Math.round(Number(n) || 0).toLocaleString('es-CO');
 const chico = { fontSize: '.67rem' };
 
 /** Ayuda de la columna Población: se calcula desde la Base de Medicamentos cargada (no se edita a mano). */
-export const AYUDA_POBLACION_MED = 'Registros de la base de medicamentos con este CUMS para el prestador, '
-  + 'departamento, municipio y modalidad de la NT';
+export const AYUDA_POBLACION_MED = 'Registros de la base de medicamentos con este CUMS para el prestador '
+  + '(código y razón social), departamento, municipio, régimen, zona y modalidad de la NT';
 /** Ayuda de la columna Costo unitario: el del catálogo (Modificar Tecnologías), no se edita en la NT. */
 export const AYUDA_COSTO_MED = 'Costo unitario del catálogo de medicamentos (Modificar Tecnologías)';
 

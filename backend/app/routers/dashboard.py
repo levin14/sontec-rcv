@@ -1,4 +1,4 @@
-"""Endpoint de indicadores del dashboard NT-RCV."""
+"""Endpoint de indicadores del dashboard NT-RCCVM."""
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 

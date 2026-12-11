@@ -35,7 +35,7 @@ export default function App() {
             {/* Cada ruta exige el permiso "ver" (o la acción indicada) del módulo que la habilita */}
             <Route path="/dashboard" element={<ProtectedRoute tipo="EPS" modulo="dashboard"><Dashboard /></ProtectedRoute>} />
             <Route path="/prestador" element={<ProtectedRoute tipo="IPS" modulo="evaluacion"><RevisarNT /></ProtectedRoute>} />
-            {/* Módulo NT-RCV (Fase 2) */}
+            {/* Módulo NT-RCCVM (Fase 2) */}
             <Route path="/notas" element={<ProtectedRoute tipo="EPS" modulo="nt_cv"><ListaNotas /></ProtectedRoute>} />
             {/* key: al volver desde una NT guardada (/notas/:id) el formulario se monta LIMPIO,
                 sin arrastrar el estado de la NT anterior */}

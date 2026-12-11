@@ -1,5 +1,5 @@
 """Control plantillas (Administración): carga y validación de plantillas Excel de NT, administración
-(predeterminada, activar/inactivar, eliminar) e integración con Prestadores y con «Descargar NT-RCV (Excel)».
+(predeterminada, activar/inactivar, eliminar) e integración con Prestadores y con «Descargar NT-RCCVM (Excel)».
 
 Las pruebas usan la carpeta TEMPORAL de plantillas que fija conftest (PLANTILLAS_DIR) y la plantilla
 versionada de app/data/plantillas_nt como archivo de ejemplo."""
@@ -173,7 +173,7 @@ def test_prestador_con_plantilla_activa_e_inactiva(client, db, h_admin):
     assert db.execute(text("SELECT id_plantilla FROM prestadores WHERE id = :i"), {"i": id_p}).scalar() is None
 
 
-# ───────────────────────────── Descargar NT-RCV (Excel) ─────────────────────────────
+# ───────────────────────────── Descargar NT-RCCVM (Excel) ─────────────────────────────
 def _nt(db):
     r = db.execute(text("SELECT id, id_prestador FROM notas_tecnicas ORDER BY id LIMIT 1")).first()
     if not r:

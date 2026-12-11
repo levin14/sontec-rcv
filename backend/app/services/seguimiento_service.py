@@ -69,7 +69,7 @@ class SeguimientoService:
     def _notas(self, id_nt: int | None = None, anio: int | None = None) -> list[dict]:
         filtro = "WHERE nt.id = :id" if id_nt else "WHERE nt.estado IN :estados"
         params: dict = {}
-        # Año de la NT = el de su código (NT-RCV-2027… → 2027); sin año = todos
+        # Año de la NT = el de su código (NT-RCCVM-2027… → 2027); sin año = todos
         if not id_nt and anio_valido(anio):
             filtro += f" AND {sql_anio_codigo()} = :anio"; params["anio"] = anio_valido(anio)
         sql = text(f"""

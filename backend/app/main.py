@@ -12,8 +12,8 @@ from app.routers import (auth, health, poblacion, notas, nota_items,
 
 app = FastAPI(
     title="SONTEC API",
-    description="API REST para la Nota Técnica NT-RCV (Riesgo Cerebro Cardiovascular).",
-    version="1.5.1",
+    description="API REST para la Nota Técnica NT-RCCVM (Riesgo Cerebro Cardiovascular).",
+    version="1.7.0",
 )
 
 # ── CORS: permite que el frontend React consuma la API ──

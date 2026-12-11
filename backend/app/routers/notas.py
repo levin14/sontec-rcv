@@ -1,4 +1,4 @@
-"""Endpoints de la Nota Técnica NT-RCV (listado, detalle, generar, actualizar)."""
+"""Endpoints de la Nota Técnica NT-RCCVM (listado, detalle, generar, actualizar)."""
 from fastapi import APIRouter, Depends
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
@@ -23,7 +23,7 @@ def listar(codigo: str | None = None, estado: str | None = None,
     # estado: valor real de la lista canónica (ciclo_nt.ESTADOS_FILTRO["notas"]); vacío = todos
     f = {"codigo": codigo, "estado": ciclo_nt.estado_filtro(estado, "notas"),
          "depto": depto, "mun": mun, "anio": anio}
-    return ok(NotaTecnicaRepository(db).listar(f), "Listado de NT-RCV.")
+    return ok(NotaTecnicaRepository(db).listar(f), "Listado de NT-RCCVM.")
 
 
 @router.get("/prestadores", dependencies=[Depends(require_permiso("nt_cv", "ver"))])

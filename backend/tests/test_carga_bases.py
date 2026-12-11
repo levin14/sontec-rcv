@@ -234,7 +234,7 @@ def _fila_obj(p, **c):
             "tipo_poblacion": "No indígena", "telefono": "-", "nit_prestador": p["nit"],
             "cod_habilitacion": p["codigo_habilitacion"], "razon_social": p["razon_social"],
             "departamento": p["departamento"], "municipio": p["municipio"], "direccion": "NULL",
-            "regimen": "C", "estado": "Activo"}
+            "regimen": "C", "estado": "Activo", "ModalidadPago": "Cápita"}
     base.update(c)
     return [base[col] for _, col in cs.OBJ_COLUMNAS]
 
@@ -257,10 +257,42 @@ def test_objeto_valido(client, db, h_admin, pss):
     ({"genero": "Femenino"}, "SEXO", "Valor no permitido (solo F o M)."),
     ({"edad": 150}, "EDAD", "Edad fuera de rango (0 a 120)."),
     ({"identificacion": "12.345"}, "IDENTIFICACION", "Solo se permiten letras y números (sin espacios, puntos ni guiones)."),
+    # ModalidadPago (script 44): obligatoria y solo Cápita o PGP, como en la base de medicamentos
+    ({"ModalidadPago": None}, "ModalidadPago", "Campo obligatorio vacío."),
+    ({"ModalidadPago": "Evento"}, "ModalidadPago", "Valor no permitido (solo Cápita o PGP)."),
 ])
 def test_objeto_invalido(client, h_admin, pss, cambios, columna, motivo):
     data, err = _errores(subir_carga(client, h_admin, "objeto", _obj([_fila_obj(pss, **cambios)])))
     assert data["cargado"] is False and (columna, motivo) in err, err
+
+
+@pytest.mark.parametrize("valor, guardado", [("capita", "Cápita"), (" CÁPITA ", "Cápita"), ("pgp", "PGP")])
+def test_objeto_guarda_la_modalidad_de_pago_en_su_forma_canonica(client, db, h_admin, pss, valor, guardado):
+    data, err = _errores(subir_carga(client, h_admin, "objeto", _obj([_fila_obj(pss, ModalidadPago=valor)])))
+    assert data["cargado"] is True, err
+    assert db.execute(text('SELECT "ModalidadPago" FROM base_pob_objeto WHERE id_carga = :c'),
+                      {"c": data["id_carga"]}).scalar() == guardado
+
+
+def test_objeto_recargado_completa_la_modalidad_de_los_registros_anteriores(client, db, h_admin, pss):
+    """Registros cargados antes del script 44 (ModalidadPago NULL): al volver a cargar el archivo son
+    duplicados (no se insertan otra vez) y reciben la modalidad del archivo. Una modalidad ya cargada
+    no se cambia."""
+    filas = [_fila_obj(pss, identificacion="QAMODA1"), _fila_obj(pss, identificacion="QAMODA2")]
+    data, _ = _errores(subir_carga(client, h_admin, "objeto", _obj(filas)))
+    assert data["cargado"] is True
+    db.execute(text("""UPDATE base_pob_objeto SET "ModalidadPago" = NULL WHERE identificacion = 'QAMODA1'"""))
+
+    r = subir_carga(client, h_admin, "objeto", _obj([_fila_obj(pss, identificacion=i, ModalidadPago="PGP")
+                                                      for i in ("QAMODA1", "QAMODA2")]))
+    data, _ = _errores(r)
+    assert data["cargado"] is True and data["omitidos_duplicado"] == 2 and data["modalidad_completada"] == 1
+    assert "1 registro(s) ya cargado(s) completado(s) con su ModalidadPago" in r.json()["message"]
+    assert dict(db.execute(text("""SELECT identificacion, "ModalidadPago" FROM base_pob_objeto
+                                   WHERE identificacion IN ('QAMODA1', 'QAMODA2')""")).all()) == {
+        "QAMODA1": "PGP",          # estaba vacía: se completa
+        "QAMODA2": "Cápita",       # ya tenía modalidad: no cambia
+    }
 
 
 def test_objeto_estructura_incorrecta(client, h_admin, pss):

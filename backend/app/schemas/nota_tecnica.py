@@ -1,4 +1,4 @@
-"""Esquemas Pydantic para NT-RCV."""
+"""Esquemas Pydantic para NT-RCCVM."""
 from pydantic import BaseModel
 
 

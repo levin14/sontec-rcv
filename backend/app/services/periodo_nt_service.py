@@ -1,4 +1,4 @@
-"""«Fijar período NT»: año con el que se genera el Código NT (NT-RCV-{año}{consecutivo}).
+"""«Fijar período NT»: año con el que se genera el Código NT (NT-RCCVM-{año}{consecutivo}).
 
 El año se guarda en parametros_sistema (clave 'anio_codigo_nt'), no en la sesión: aplica a
 todos los usuarios. El consecutivo es POR AÑO (ver NotaTecnicaRepository.generar_codigo_nt):
@@ -9,6 +9,7 @@ from datetime import date
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.core import codigo_nt
 from app.core.responses import ErrorNegocio
 from app.services import auditoria_service
 
@@ -36,12 +37,12 @@ class PeriodoNTService:
         self.db = db
 
     def _siguiente_consecutivo(self, anio: int) -> int:
-        """Consecutivo que tendría la próxima NT de ese año (sin reservarlo)."""
-        prefijo = f"NT-RCV-{anio}"
+        """Consecutivo que tendría la próxima NT de ese año (sin reservarlo). Mismo criterio que
+        NotaTecnicaRepository.generar_codigo_nt: cuenta los prefijos NT-RCCVM- y NT-RCV-."""
         n = self.db.execute(text("""
-            SELECT COALESCE(MAX(CAST(SUBSTRING(codigo_nt FROM :ini) AS INTEGER)), 0)
+            SELECT COALESCE(MAX(CAST(SUBSTRING(codigo_nt FROM :patron) AS INTEGER)), 0)
             FROM notas_tecnicas WHERE codigo_nt ~ :patron"""),
-            {"ini": len(prefijo) + 1, "patron": f"^{prefijo}[0-9]{{4,}}$"}).scalar() or 0
+            {"patron": codigo_nt.patron_consecutivo(anio)}).scalar() or 0
         return int(n) + 1
 
     def estado(self) -> dict:
@@ -55,7 +56,7 @@ class PeriodoNTService:
             "anio": anio, "anio_min": ANIO_MIN, "anio_max": ANIO_MAX,
             "anios": list(range(ANIO_MIN, ANIO_MAX + 1)),
             "anio_servidor": date.today().year,
-            "proximo_codigo": f"NT-RCV-{anio}{self._siguiente_consecutivo(anio):04d}",
+            "proximo_codigo": codigo_nt.codigo(anio, self._siguiente_consecutivo(anio)),
             "actualizado_en": meta[0] if meta else None,
             "actualizado_por": meta[1] if meta else None,
         }

@@ -54,7 +54,7 @@ def test_preview_sin_prestador_422(client, h_admin):
 
 def test_generar_crea_nt_en_proyeccion(client, db, h_admin, poblacion_pgp):
     d = assert_estandar(_generar(client, h_admin), 200)["data"]
-    assert d["codigo_nt"].startswith("NT-RCV-") and d["pob_susceptible"] == 3
+    assert d["codigo_nt"].startswith("NT-RCCVM-") and d["pob_susceptible"] == 3
     assert _estado(db, d["id"]) == "EN_CREACION"
     # «Guardar Nota Técnica» deja la población ASIGNADA a la NT (userAsignado = código NT)
     marcados = {r[0] for r in db.execute(text("SELECT user_asignado FROM base_pob_suceptible "
@@ -91,12 +91,12 @@ def test_reservar_poblacion_rechaza_si_otra_nt_la_tomo(db, poblacion_pgp):
     svc = NotaTecnicaService(db)
     filas = svc.pob.filas_pendientes(FILTROS)
     assert len(filas) == 3
-    db.execute(text("UPDATE base_pob_suceptible SET user_asignado = 'NT-RCV-OTRA' WHERE id = :id"), {"id": filas[0]["id"]})
+    db.execute(text("UPDATE base_pob_suceptible SET user_asignado = 'NT-RCCVM-OTRA' WHERE id = :id"), {"id": filas[0]["id"]})
     with pytest.raises(ErrorNegocio) as e:
-        svc._reservar_poblacion("NT-RCV-QA", filas)
+        svc._reservar_poblacion("NT-RCCVM-QA", filas)
     assert e.value.code == 409
     # El mensaje dice a qué NT quedó asignada esa población
-    assert "NT-RCV-OTRA (1)" in e.value.message, e.value.message
+    assert "NT-RCCVM-OTRA (1)" in e.value.message, e.value.message
 
 
 def test_generar_sin_poblacion_pendiente_422(client, h_admin):
@@ -468,7 +468,7 @@ def test_migracion_0009_lleva_las_nt_de_concertacion_a_la_v2(client, db, h_admin
 
 # ───────── Excel de la NT desde Concertación = versión de Concertación ─────────
 def test_excel_de_concertacion_refleja_tarifa_por_cups_y_exclusiones(client, db, h_admin, poblacion_pgp):
-    """«Descargar NT-RCV (Excel)» en Concertación: la hoja NT_RCV de la Plantilla 2027 V2 (PLANTILLA 1)
+    """«Descargar NT-RCCVM (Excel)» en Concertación: la hoja NT_RCV de la Plantilla 2027 V2 (PLANTILLA 1)
     trae la tarifa asignada por CUPS como VALOR UNITARIO en TODAS las filas de ese CUPS, con su VALOR
     TOTAL (O = N × L) recalculado; NO trae los servicios excluidos; y el VALOR CONTRATADO = valor guardado.
     La versión enviada (snapshot / tarifa_enviada) no cambia."""

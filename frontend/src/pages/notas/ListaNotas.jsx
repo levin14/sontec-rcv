@@ -19,7 +19,7 @@ const fmtCOP = (n) => '$' + Math.round(n || 0).toLocaleString('es-CO');
 // Estados en los que la NT es EDITABLE y puede enviarse a concertación (① Proyección)
 const EDITABLES = EDITABLE_EN.PROYECCION;
 
-// Página de listado de NT-RCV con filtros y acciones.
+// Página de listado de NT-RCCVM con filtros y acciones.
 export default function ListaNotas() {
   const navigate = useNavigate();
   const { puede } = useAuth();

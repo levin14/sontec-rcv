@@ -243,7 +243,7 @@ SUS_CALCULADAS = {"edad", "curso_vida"}
 _INVISIBLES = dict.fromkeys(map(ord, "​‌‍⁠﻿"), None)
 
 
-# ═══════════════════ POBLACIÓN OBJETO: estructura ESTRICTA de 18 columnas ═══════════════════
+# ═══════════════════ POBLACIÓN OBJETO: estructura ESTRICTA de 19 columnas ═══════════════════
 # Hoja esperada del Excel (se escribe tal cual la usa el archivo fuente, "POBLACÓN" sin I).
 # También se acepta "BASE POBLACIÓN OBJETO" y, si el libro tiene una sola hoja, esa hoja.
 OBJ_HOJA = "BASE POBLACÓN OBJETO"
@@ -267,10 +267,13 @@ OBJ_COLUMNAS = [
     ("DIRECCION", "direccion"),
     ("REGIMEN", "regimen"),
     ("ESTADO", "estado"),
+    # Modalidad de pago (script 44): mismo encabezado y valores que en la susceptible y la base de
+    # medicamentos (Cápita o PGP); al final, para no mover las columnas anteriores
+    ("ModalidadPago", "ModalidadPago"),
 ]
 OBJ_ENCABEZADOS = [e for e, _ in OBJ_COLUMNAS]
 OBJ_ETIQUETA = {c: e for e, c in OBJ_COLUMNAS}          # columna real → encabezado (para el reporte)
-OBJ_OPCIONALES = {"telefono", "direccion"}             # las demás 16 son obligatorias (EDAD incluida)
+OBJ_OPCIONALES = {"telefono", "direccion"}             # las demás 17 son obligatorias (EDAD incluida)
 # Longitud máxima de cada columna de texto en base_pob_objeto (evita errores al insertar)
 OBJ_MAXLEN = {"codigoSiris": 15, "tipo_id": 5, "identificacion": 25, "nombre_completo": 250,
               "zona": 5, "tipo_poblacion": 120, "telefono": 30, "nit_prestador": 20,
@@ -345,7 +348,7 @@ class CargaService:
         sin las columnas autogeneradas/control (id, id_carga, etc.)."""
         if tipo not in PLANTILLA_HEADERS:
             raise ErrorNegocio("Tipo de base no válido (susceptible | objeto | medicamentos).", 422)
-        # Población objeto: los 18 encabezados exactos del archivo (estructura estricta)
+        # Población objeto: los 19 encabezados exactos del archivo (estructura estricta)
         if tipo == "objeto":
             return list(OBJ_ENCABEZADOS)
         # Base de medicamentos: los 20 encabezados exactos del archivo
@@ -363,7 +366,7 @@ class CargaService:
         from openpyxl.styles import Font, PatternFill
         wb = Workbook()
         ws = wb.active
-        # Población objeto: hoja y 18 encabezados exactos que exige la validación
+        # Población objeto: hoja y 19 encabezados exactos que exige la validación
         # Población susceptible: hoja POB_SUSCEPTIBLE con las 25 columnas oficiales (sin tipo_poblacion)
         # Base de medicamentos: hoja BASE MEDICAMENTOS con sus 20 columnas
         ws.title = {"susceptible": SUS_HOJA, "objeto": OBJ_HOJA, "medicamentos": MED_HOJA}[tipo]
@@ -821,6 +824,8 @@ class CargaService:
         return (f"Carga aceptada: {_fmt(data['filas_ok'])} registro(s) cargado(s), "
                 f"{_fmt(data.get('omitidos_duplicado', 0))} duplicado(s) omitido(s), "
                 f"{_fmt(data.get('total_cambios_ips', 0))} cambio(s) de IPS (id_carga {data['id_carga']})."
+                + (f" {_fmt(data['modalidad_completada'])} registro(s) ya cargado(s) completado(s) con su "
+                   "ModalidadPago." if data.get("modalidad_completada") else "")
                 + aviso_adv)
 
     @staticmethod
@@ -909,11 +914,14 @@ class CargaService:
             for r in registros:
                 r["id_carga"] = id_carga
             cargados = yield from self._insertar(modelo, registros)
+            # Población objeto: los duplicados exactos cargados antes del script 44 reciben su modalidad
+            completados = self._completar_modalidad_objeto(normalizadas, omitir) if tipo == "objeto" else 0
             self.repo.cerrar_carga(id_carga, total, cargados, 0)
             auditoria_service.registrar(self.db, actor, tabla, id_carga, "CARGA_EXCEL",
                                         despues={"archivo": nombre_archivo, "total": total, "ok": cargados,
                                                  "error": 0, "duplicados": len(duplicados),
-                                                 "cambios_ips": len(cambios_ips)})
+                                                 "cambios_ips": len(cambios_ips),
+                                                 "modalidad_completada": completados})
             self.db.commit()
         except Exception as ex:
             self.db.rollback()                         # todo o nada: no queda ninguna fila ni la carga
@@ -925,6 +933,7 @@ class CargaService:
             "cargado": True, "id_carga": id_carga, "paso_fallido": None, "pasos": _estado_pasos(None),
             "total_filas": total, "filas_ok": cargados, "filas_error": 0,
             "omitidos_duplicado": len(duplicados), "total_cambios_ips": len(cambios_ips),
+            "modalidad_completada": completados,
             "total_errores": 0, "errores": [], "duplicados": duplicados, "cambios_ips": cambios_ips,
             "error_insercion_ejemplo": None,
             "resumen": {"total": total, "cargados": cargados, "omitidos_duplicado": len(duplicados),
@@ -1080,7 +1089,7 @@ class CargaService:
                 errores_fila.append({"fila": nfila, "columna": OBJ_ETIQUETA.get(col, col),
                                      "valor": "" if valor is None else str(valor), "motivo": motivo})
 
-            # 1) Obligatorios no vacíos (las 16 columnas que no son TELEFONO ni DIRECCION).
+            # 1) Obligatorios no vacíos (las 17 columnas que no son TELEFONO ni DIRECCION).
             #    Vacío = celda vacía, nula, solo espacios, invisibles o "basura" (NULL, N/A, "-"…).
             vacios = {col for _, col in OBJ_COLUMNAS if col not in OBJ_OPCIONALES and self._vacio(t[col])}
             for col in [c for _, c in OBJ_COLUMNAS if c in vacios]:
@@ -1131,6 +1140,9 @@ class CargaService:
                 err("tipo_poblacion", t["tipo_poblacion"], motivo)
             if t["regimen"] and (motivo := self._motivo_regimen(t["regimen"])):
                 err("regimen", t["regimen"], motivo)
+            # ModalidadPago ∈ {Cápita, PGP}: misma regla y mensaje de la base de medicamentos
+            if t["ModalidadPago"] and t["ModalidadPago"].lower() not in MODALIDAD_CANON:
+                err("ModalidadPago", t["ModalidadPago"], "Valor no permitido (solo Cápita o PGP).")
 
             # (Prestador, departamento y municipio se cruzan con la base en el paso 3)
             errores.extend(errores_fila)
@@ -1233,7 +1245,32 @@ class CargaService:
             "direccion": t["direccion"] or None,
             "regimen": OBJ_REGIMEN[t["regimen"]],      # S/C → Subsidiado/Contributivo
             "estado": t["estado"],
+            "ModalidadPago": MODALIDAD_CANON[t["ModalidadPago"].lower()],   # 'Cápita' / 'PGP'
         }
+
+    def _completar_modalidad_objeto(self, normalizadas: list, omitir: set) -> int:
+        """Registros de Población Objeto cargados ANTES de la columna ModalidadPago (script 44) quedaron
+        en NULL. Al volver a cargar el archivo, esas filas son «duplicado exacto» (no se insertan otra
+        vez): aquí se les completa la modalidad del archivo, SOLO si la tenían vacía (nunca se cambia
+        una ya cargada). Mismo criterio del duplicado exacto (_clasificar_existentes): identificación +
+        departamento + municipio + código de habilitación. Una sola consulta; sin commit (va en la
+        transacción de la carga: todo o nada). Devuelve cuántos registros se completaron."""
+        filas = [normalizadas[pos] for pos in sorted(omitir)]
+        if not filas:
+            return 0
+        r = self.db.execute(text("""
+            UPDATE base_pob_objeto o SET "ModalidadPago" = v.modalidad
+            FROM unnest(CAST(:idents AS text[]), CAST(:deps AS text[]), CAST(:muns AS text[]),
+                        CAST(:cods AS text[]), CAST(:mods AS text[])) AS v(ident, dep, mun, cod, modalidad)
+            WHERE o.identificacion = v.ident
+              AND LOWER(TRIM(o.departamento)) = LOWER(v.dep)
+              AND LOWER(TRIM(o.municipio)) = LOWER(v.mun)
+              AND TRIM(o.cod_habilitacion) = v.cod
+              AND (o."ModalidadPago" IS NULL OR TRIM(o."ModalidadPago") = '')
+        """), {"idents": [t["identificacion"] for t in filas], "deps": [t["departamento"] for t in filas],
+               "muns": [t["municipio"] for t in filas], "cods": [t["cod_habilitacion"] for t in filas],
+               "mods": [MODALIDAD_CANON[t["ModalidadPago"].lower()] for t in filas]})
+        return int(r.rowcount or 0)
 
     # ═══════════════════════ BASE DE MEDICAMENTOS ═══════════════════════
     def _datos_medicamentos(self, datos: list):
@@ -1458,7 +1495,7 @@ class CargaService:
 
     @staticmethod
     def _curso_vida_por_edad(edad) -> str | None:
-        """Agrupa la edad en el curso de vida del Ministerio (grupos de la NT-RCV)."""
+        """Agrupa la edad en el curso de vida del Ministerio (grupos de la NT-RCCVM)."""
         if edad is None or edad == "":
             return None
         try:

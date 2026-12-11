@@ -7,8 +7,9 @@ import Kpi from '../../components/Kpi';
 import TotalFilas from '../../components/TotalFilas';
 import FiltroAnio, { ANIO_INICIAL, ANIOS_NT, conAnio } from '../../components/FiltroAnio';
 
-// Año del código de una NT (NT-RCV-2027… → '2027'); '' si no tiene el formato
-const anioDeCodigo = (c) => (/^NT-RCV-(\d{4})/i.exec(c || '') || [])[1] || '';
+// Año del código de una NT (NT-RCCVM-2027… → '2027'; también el prefijo anterior NT-RCV-);
+// '' si no tiene el formato
+const anioDeCodigo = (c) => (/^NT-(?:RCCVM|RCV)-(\d{4})/i.exec(c || '') || [])[1] || '';
 
 // ── Formatos (es-CO) ──
 const fFecha = (s) => (s ? new Date(s).toLocaleDateString('es-CO', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '—');
@@ -26,7 +27,7 @@ const fDias = (n) => (n == null ? '—' : n === 0 ? '< 1 día' : `${n.toLocaleSt
  *     · barra de avance (stepper): Creada → Concertación → Concertada →
  *       En evaluación → Evaluada (solo el nombre de cada hito y su estado: completado/actual/pendiente)
  *     · historial completo de cambios de estado
- * Se puede abrir directamente una NT con /seguimiento?nt=NT-RCV-20260001. Solo lectura.
+ * Se puede abrir directamente una NT con /seguimiento?nt=NT-RCCVM-20260001. Solo lectura.
  */
 export default function SeguimientoNT() {
   const [sp, setSp] = useSearchParams();

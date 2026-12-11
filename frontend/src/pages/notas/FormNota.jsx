@@ -225,7 +225,7 @@ export default function FormNota() {
       const resp = await descargarPoblacionExcel(id);
       const url = window.URL.createObjectURL(new Blob([resp.data]));
       const a = document.createElement('a');
-      // Nombre que envía el backend = código de la NT, ej. "NT-RCV-20260001.xlsx";
+      // Nombre que envía el backend = código de la NT, ej. "NT-RCCVM-20260001.xlsx";
       // si no llega, el mismo formato.
       const cd = resp.headers?.['content-disposition'] || '';
       const delServidor = cd.match(/filename="?([^";]+)"?/)?.[1];
@@ -611,7 +611,7 @@ export default function FormNota() {
                       : 'Plantilla 2027 V2 con los servicios, medicamentos y población de la NT'}>
               {descargando
                 ? <><span className="spinner-border spinner-border-sm me-1"></span>Generando…</>
-                : <><i className="fas fa-file-excel me-1"></i>Descargar NT-RCV (Excel)</>}
+                : <><i className="fas fa-file-excel me-1"></i>Descargar NT-RCCVM (Excel)</>}
             </button>
           )}
           <button className="btn btn-sm btn-outline-secondary" onClick={volver}

@@ -1,4 +1,4 @@
-"""Lógica de negocio de los ítems de una Nota Técnica NT-RCV.
+"""Lógica de negocio de los ítems de una Nota Técnica NT-RCCVM.
 
 Gestiona (CRUD) servicios/tecnologías y medicamentos de una NT, recalcula los
 costos tras cada cambio y entrega las bases de población (susceptible/objeto)
@@ -11,7 +11,7 @@ from app.core import ciclo_nt
 from app.core.responses import ErrorNegocio
 from app.repositories.nota_items_repository import NotaItemsRepository
 from app.repositories.nota_tecnica_repository import NotaTecnicaRepository
-from app.services import auditoria_service, geo_catalogo, poblacion_medicamentos
+from app.services import auditoria_service, filtro_prestador, geo_catalogo, poblacion_medicamentos
 from app.services.calculo_servicio import a_numero, calcular_medicamento, calcular_servicio
 # Regla única de Pob.Esp. por servicio (patología + estadio), la misma de Nueva NT
 from app.services.nota_tecnica_service import poblacion_por_servicio
@@ -230,13 +230,12 @@ class NotaItemsService:
         ausente → 409 «La plantilla X no se encuentra; vuelva a cargarla en Control plantillas».
 
         Susceptible: registros marcados con user_asignado = código de la NT.
-        Objeto: registros del prestador de la NT (cod_habilitacion)."""
+        Objeto: los de la pantalla (filtro ÚNICO de la NT, filtro_prestador.de_nt)."""
         from app.services import plantilla_nt_excel as plantilla
         from app.services.control_plantillas_service import ControlPlantillasService
 
         nt = self._nt_o_404(id_nt)
         codigo = nt["codigo_nt"]
-        cod_hab = nt.get("codigo_habilitacion") or ""
         periodo = self.repo.periodo_nt(id_nt)
 
         def _texto(v):
@@ -310,9 +309,9 @@ class NotaItemsService:
             r["direccion"],                # P  DIRECCION
             r["regimen"],                  # Q  REGIMEN
             r["estado"],                   # R  ESTADO
-        ] for r in self.db.execute(text(
-            "SELECT * FROM base_pob_objeto WHERE TRIM(cod_habilitacion) = TRIM(:c) ORDER BY id"),
-            {"c": cod_hab}).mappings()]
+        ] for r in filtro_prestador.filas_objeto(self.db, filtro_prestador.de_nt(self.db, id_nt) or {})]
+        # (Población Objeto con el filtro ÚNICO de la NT, el mismo de la pantalla: código, razón social,
+        #  departamento, municipio, régimen, zona, modalidad de pago y sin asignar a otra NT)
 
         # Plantilla asignada al PRESTADOR de la NT (prestadores.id_plantilla) y datos básicos de la NT
         # para el bloque C4:C16 de «NT_RCV OK» (el Código NT va en C4, «ID»)
@@ -368,16 +367,16 @@ class NotaItemsService:
             # El archivo se borró entre la verificación y la lectura
             raise ErrorNegocio(f"La plantilla «{nombre_plantilla}» no se encuentra; vuelva a cargarla en "
                                "Control plantillas.", 409)
-        # Nombre del archivo = código de la NT, ej. "NT-RCV-20260001.xlsx"
+        # Nombre del archivo = código de la NT, ej. "NT-RCCVM-20260001.xlsx"
         nombre = f"{codigo or f'NT-{id_nt}'}.xlsx"
         return contenido, nombre
 
     # ─────────────── POBLACIÓN SUSCEPTIBLE ───────────────
     def poblacion_susceptible(self, id_nt: int, f: dict, pagina: int, por_pagina: int) -> dict:
-        nt = self._nt_o_404(id_nt)
+        self._nt_o_404(id_nt)
         res = self.repo.listar_susceptible(id_nt, f, pagina, por_pagina)
         conteos = self.repo.conteos_susceptible(id_nt)
-        objeto = self.repo.conteos_objeto(nt.get("codigo_habilitacion") or "")
+        objeto = self.repo.conteos_objeto(filtro_prestador.de_nt(self.db, id_nt) or {})
         res["conteos"] = {
             "total": int(conteos.get("total") or 0),
             "susceptible": int(conteos.get("total") or 0),
@@ -390,10 +389,11 @@ class NotaItemsService:
 
     # ─────────────── POBLACIÓN OBJETO ───────────────
     def poblacion_objeto(self, id_nt: int, pagina: int, por_pagina: int) -> dict:
-        nt = self._nt_o_404(id_nt)
-        cod = nt.get("codigo_habilitacion") or ""
-        res = self.repo.listar_objeto(cod, pagina, por_pagina)
-        c = self.repo.conteos_objeto(cod)
+        self._nt_o_404(id_nt)
+        # Filtro ÚNICO de la NT (filtro_prestador), el mismo de «Generar NT» y del Excel
+        f = filtro_prestador.de_nt(self.db, id_nt) or {}
+        res = self.repo.listar_objeto(f, pagina, por_pagina)
+        c = self.repo.conteos_objeto(f)
         res["conteos"] = {"total": int(c.get("total") or 0),
                           "femenino": int(c.get("femenino") or 0),
                           "masculino": int(c.get("masculino") or 0)}

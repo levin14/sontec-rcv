@@ -2,8 +2,9 @@
 UNITARIO tomado del catálogo; ninguno de los dos se recibe del navegador.
 
 POBLACION = registros (COUNT) de base_medicamentos con el CODIGO CUMS del medicamento que coinciden con
-la NT en código de habilitación, departamento, municipio y ModalidadPago (sin espacios sobrantes,
-mayúsculas ni tildes). Se calcula al crear la NT y con «Recalcular población de medicamentos» (solo en
+la NT en código de habilitación, razón social, departamento, municipio, régimen, zona y ModalidadPago
+(sin espacios sobrantes, mayúsculas ni tildes; filtro ÚNICO de services/filtro_prestador, probado en
+test_filtros_objeto_medicamentos.py). Se calcula al crear la NT y con «Recalcular población de medicamentos» (solo en
 ① Proyección); enviada o concertada queda congelada. Pantalla y Excel muestran el mismo valor."""
 import io
 from decimal import Decimal
@@ -35,15 +36,20 @@ def _carga(db) -> int:
                            "VALUES ('MEDICAMENTOS', 'qa_medicamentos.xlsx') RETURNING id")).scalar()
 
 
-def _base(db, id_carga: int, cum: str, n: int, cod: str, dep: str, mun: str, mod: str):
-    """n registros de la Base de Medicamentos con ese CUMS para esos 4 campos (una sola consulta)."""
+def _base(db, id_carga: int, cum: str, n: int, cod: str, dep: str, mun: str, mod: str,
+          razon: str | None = None, regimen: str = "Subsidiado", zona: str = "U1"):
+    """n registros de la Base de Medicamentos con ese CUMS (una sola consulta). Razón social, régimen y
+    zona: por defecto los de la NT de prueba (prestador COD, población susceptible Subsidiado y U1)."""
     db.execute(text("""
         INSERT INTO base_medicamentos (id_carga, tipo_id, identificacion, fecha_prestacion, codigo_cum,
-            codigo_atc, nombre_medicamento, cod_habilitacion, departamento, municipio, "ModalidadPago")
+            codigo_atc, nombre_medicamento, cod_habilitacion, razon_social, departamento, municipio,
+            regimen, zona, "ModalidadPago")
         SELECT :carga, 'CC', 'QAMED' || g, CURRENT_DATE - 1, :cum, 'C09AA01', 'MEDICAMENTO QA',
-               :cod, :dep, :mun, :mod
+               :cod, :razon, :dep, :mun, :reg, :zona, :mod
         FROM generate_series(1, :n) g
-    """), {"carga": id_carga, "cum": cum, "n": n, "cod": cod, "dep": dep, "mun": mun, "mod": mod})
+    """), {"carga": id_carga, "cum": cum, "n": n, "cod": cod, "dep": dep, "mun": mun, "mod": mod,
+           "razon": razon if razon is not None else prestador(db, COD)["razon_social"],
+           "reg": regimen, "zona": zona})
 
 
 def _crear_nt(client, db, h, modalidad: str = "PGP") -> dict:

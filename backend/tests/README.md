@@ -35,6 +35,8 @@ V2.xlsx») sí se versiona, en su copia LIMPIA (sin pacientes): ver `scripts/lim
 | `test_evaluacion_excel.py` | Evaluación NT con RIPS, cierre y finalización, NT Evaluadas, Seguimiento, Excel por plantilla |
 | `test_carga_medicamentos.py` | Carga de la Base de Medicamentos: plantilla de 20 columnas, CODIGO CUMS y CODIGO ATC obligatorios sin formato (se normalizan), cruces con los catálogos como advertencias que no bloquean, duplicados |
 | `test_poblacion_medicamentos.py` | POBLACION de medicamentos de la NT desde la Base de Medicamentos: conteo por CUMS para código, departamento, municipio y modalidad (sin mayúsculas, tildes ni espacios), CUMS fuera del catálogo o repetidos, «Recalcular» solo en Proyección (congelada al enviar o concertar), no editable a mano, pantalla = Excel |
+| `test_filtros_objeto_medicamentos.py` | Filtro de «Generar NT» para Población Objeto y Base de Medicamentos (como la susceptible): código, razón social, departamento, municipio, régimen, zona y modalidad de pago (otra modalidad no cuenta); Objeto sin los asignados a otra NT; vista previa = Guardar = Editar NT = Excel |
+| `test_codigo_nt_rccvm.py` | Código NT con prefijo NT-RCCVM: NT nueva con la numeración del año (también la de las NT aún con NT-RCV), filtro por año con los dos prefijos, script 45 (convierte código, versión enviada, población asignada y auditoría; conserva contrato y evaluación; idempotente; se detiene ante un código repetido), nombres de los Excel y ningún «NT-RCV» visible |
 | `test_medicamentos_v2.py` | Medicamentos como la Plantilla 2027 V2: fórmulas iguales a Excel (3 medicamentos reales), decimales, catálogo de la plantilla (script 41), NT y Excel con los mismos totales que la pantalla |
 
 ## Fallos conocidos (`XFAIL`)

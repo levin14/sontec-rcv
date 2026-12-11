@@ -7,7 +7,7 @@ import TotalFilas from '../../components/TotalFilas';
 
 // Control plantillas (Administración, debajo de «Fijar período NT»): carga y administración de las
 // plantillas Excel de Nota Técnica. La plantilla asignada a cada prestador (o la predeterminada) es
-// la que usa «Descargar NT-RCV (Excel)». El backend valida el archivo y los permisos.
+// la que usa «Descargar NT-RCCVM (Excel)». El backend valida el archivo y los permisos.
 const MAX_MB = 20;
 const vacio = { nombre: '', descripcion: '' };
 

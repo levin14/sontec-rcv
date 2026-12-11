@@ -1,8 +1,9 @@
-"""Acceso a datos de la Nota Técnica NT-RCV y sus tablas hijas."""
+"""Acceso a datos de la Nota Técnica NT-RCCVM y sus tablas hijas."""
 from sqlalchemy import text, select
 from sqlalchemy.orm import Session
 from app.services.geo_catalogo import sql_norm
 
+from app.core import codigo_nt
 from app.core.anio_nt import anio_valido, sql_anio_codigo
 
 
@@ -22,7 +23,7 @@ class NotaTecnicaRepository:
             cond.append(f"{sql_norm('p.departamento')} = {sql_norm(':dep')}"); params["dep"] = f["depto"]
         if f.get("mun"):
             cond.append(f"{sql_norm('p.municipio')} = {sql_norm(':mun')}"); params["mun"] = f["mun"]
-        # Filtro por año: el del CÓDIGO de la NT (NT-RCV-2027… → 2027), no la fecha de creación
+        # Filtro por año: el del CÓDIGO de la NT (NT-RCCVM-2027… → 2027), no la fecha de creación
         if anio_valido(f.get("anio")):
             cond.append(f"{sql_anio_codigo()} = :anio"); params["anio"] = anio_valido(f["anio"])
         sql = text(f"""
@@ -97,24 +98,23 @@ class NotaTecnicaRepository:
         return {r[0] for r in self.db.execute(sql, {"id": id_nt})}
 
     def generar_codigo_nt(self) -> str:
-        """Genera NT-RCV-{año}{secuencia de 4 dígitos}, ej. NT-RCV-20270001.
+        """Genera NT-RCCVM-{año}{secuencia de 4 dígitos}, ej. NT-RCCVM-20270001.
         · Año: el FIJADO en «Fijar período NT» (parametros_sistema.anio_codigo_nt), ya no el
           año del servidor.
         · Consecutivo POR AÑO: toma el MAYOR consecutivo de ese año (no el conteo) para no
           repetir códigos si alguna NT fue eliminada; un año nuevo empieza en 0001.
+          Cuenta también los códigos con el prefijo anterior NT-RCV- (ver app/core/codigo_nt.py).
         · Bloqueo de transacción: si dos usuarios generan NT al mismo tiempo, el segundo espera
           a que el primero termine, y así no se calculan dos códigos iguales."""
         from app.services.periodo_nt_service import obtener_anio
         anio = obtener_anio(self.db)
         # Bloqueo por año, se libera solo al terminar la transacción (commit o rollback)
         self.db.execute(text("SELECT pg_advisory_xact_lock(hashtext('codigo_nt'), :anio)"), {"anio": anio})
-        prefijo = f"NT-RCV-{anio}"
         sql = text("""
-            SELECT COALESCE(MAX(CAST(SUBSTRING(codigo_nt FROM :ini) AS INTEGER)), 0)
+            SELECT COALESCE(MAX(CAST(SUBSTRING(codigo_nt FROM :patron) AS INTEGER)), 0)
             FROM notas_tecnicas WHERE codigo_nt ~ :patron""")
-        n = int(self.db.execute(sql, {"ini": len(prefijo) + 1,
-                                      "patron": f"^{prefijo}[0-9]{{4,}}$"}).scalar() or 0)
-        return f"{prefijo}{n + 1:04d}"
+        n = int(self.db.execute(sql, {"patron": codigo_nt.patron_consecutivo(anio)}).scalar() or 0)
+        return codigo_nt.codigo(anio, n + 1)
 
     def estado_actual(self, id_nt: int) -> dict | None:
         r = self.db.execute(text(
@@ -212,7 +212,7 @@ class NotaTecnicaRepository:
         """Bandeja de concertación: NT en los estados indicados, con los datos
         relevantes para la lista tipo inbox. Filtros opcionales: rango de fecha de
         envío (updated_at), código de NT (coincidencia parcial, sin mayúsculas),
-        año de la NT (el de su código: NT-RCV-2027… → 2027) y departamento /
+        año de la NT (el de su código: NT-RCCVM-2027… → 2027) y departamento /
         municipio del PRESTADOR de la NT."""
         cond = ["nt.estado = ANY(:estados)"]
         params: dict = {"estados": estados}
@@ -267,7 +267,7 @@ class NotaTecnicaRepository:
             {"id": id_nt, "u": id_usuario, "t": tipo_accion, "c": comentario})
 
     def prestadores_con_conteo(self) -> list[dict]:
-        """Todos los prestadores (todas sus columnas) + número de NT-RCV creadas
+        """Todos los prestadores (todas sus columnas) + número de NT-RCCVM creadas
         para cada uno (relación notas_tecnicas.id_prestador) + modalidades de pago de su
         población susceptible (para el filtro «Modalidad Pago» de Nueva NT).
         modalidades: lista con 'Cápita' y/o 'PGP' según la columna "ModalidadPago" de
